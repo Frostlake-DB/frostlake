@@ -321,6 +321,19 @@ public abstract class BuiltInFunction {
     }
 
     /**
+     * The refusal this position gives a VECTOR argument in a call of {@code argumentCount} arguments. One member's
+     * answer depends on the call's arity: the text conversion takes a vector alone and refuses one beside a format.
+     * Every other function answers the arity-blind question, which is what this consults by default.
+     *
+     * @param position the zero-based argument position being asked about
+     * @param argumentCount how many arguments the call carries
+     * @return the refusal this position gives a VECTOR value in a call of that arity
+     */
+    public SemiStructuredRejection vectorRejection(final int position, final int argumentCount) {
+        return vectorRejection(position);
+    }
+
+    /**
      * Whether this position holds a BINARY value to the width its argument's type declares, refusing a longer one
      * where the function reads it: HEX_ENCODE of a table function's BINARY(1) column holding two bytes is {@code
      * Binary value 'ABCD' is too long and would be truncated in 'HEX_ENCODE'} (live-verified). By default no position
@@ -482,6 +495,39 @@ public abstract class BuiltInFunction {
      * @return true for the functions naming an object's keys; false by default
      */
     public boolean namesStructuredKeysByLiteral() {
+        return false;
+    }
+
+    /**
+     * Whether every argument of a call within the function's argument count must be a GEOGRAPHY or a GEOMETRY:
+     * any other declared type, a text or a VARIANT among them, is refused as the statement compiles, at the call,
+     * "Invalid argument types for function 'ST_ASWKT': (VARCHAR(10))", while a bare NULL is taken. A function saying
+     * so usually refuses a call of no arguments by its types as well ({@link #refusesMissingArgumentsByType}).
+     *
+     * @return true for the functions reading only a geospatial value; false by default
+     */
+    public boolean takesGeoOnly() {
+        return false;
+    }
+
+    /**
+     * Whether the function relates its first two arguments, which must be two GEOGRAPHY or two GEOMETRY values: a
+     * call of any other types, one of each kind among them, is refused as the statement compiles, at the call,
+     * "Invalid argument types for function 'ST_COVERS': (VARCHAR(10), VARCHAR(10))", while a bare NULL is taken. A
+     * call of too few arguments is refused by its types as well ({@link #refusesMissingArgumentsByType}).
+     *
+     * @return true for the functions relating two geospatial values; false by default
+     */
+    public boolean relatesGeoValues() {
+        return false;
+    }
+
+    /**
+     * Whether a function relating two geospatial values (see {@link #relatesGeoValues}) takes GEOGRAPHY alone.
+     *
+     * @return true where it has no GEOMETRY form; false by default
+     */
+    public boolean relatesGeographyOnly() {
         return false;
     }
 

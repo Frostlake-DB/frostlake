@@ -64,8 +64,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "s:10:11:12",
                 "SELECT fs('10:11:12'::TIME)");
-            answer(
-                "SELECT fs('2024-03-05 10:11:12.345'::TIMESTAMP_NTZ)");
+            assertEngineAnswer("s:2024-03-05 10:11:12.345", "SELECT fs('2024-03-05 10:11:12.345'::TIMESTAMP_NTZ)");
             assertAnswer(
                 "s:null",
                 "SELECT fs(NULL)");
@@ -203,8 +202,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
                 "Function TSN successfully created.",
                 "CREATE OR REPLACE FUNCTION tsn(x TIMESTAMP_NTZ) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS "
                     + "$$ class H { public static String f(String x) { return \"[\" + x + \"]\"; } } $$");
-            answer(
-                "SELECT tsn('2024-03-05 10:11:12.345'::TIMESTAMP_NTZ)");
+            assertEngineAnswer("[2024-03-05 10:11:12.345]", "SELECT tsn('2024-03-05 10:11:12.345'::TIMESTAMP_NTZ)");
             assertAnswer(
                 "Function FTL successfully created.",
                 "CREATE OR REPLACE FUNCTION ftl(x TIMESTAMP_LTZ) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS "
@@ -217,7 +215,8 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
                 "Function TSL successfully created.",
                 "CREATE OR REPLACE FUNCTION tsl(x TIMESTAMP_LTZ) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS "
                     + "$$ class H { public static String f(String x) { return \"[\" + x + \"]\"; } } $$");
-            answer(
+            assertEngineAnswer(
+                "[2024-03-05 09:11:12.345 Z]",
                 "SELECT tsl('2024-03-05 10:11:12.345 +01:00'::TIMESTAMP_LTZ)");
             assertAnswer(
                 "Function FTZ successfully created.",
@@ -231,8 +230,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
                 "Function TSZ successfully created.",
                 "CREATE OR REPLACE FUNCTION tsz(x TIMESTAMP_TZ) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS "
                     + "$$ class H { public static String f(String x) { return \"[\" + x + \"]\"; } } $$");
-            answer(
-                "SELECT tsz('2024-03-05 10:11:12.345 +01:00'::TIMESTAMP_TZ)");
+            assertEngineListing("[<TIME>]", "SELECT tsz('2024-03-05 10:11:12.345 +01:00'::TIMESTAMP_TZ)");
             assertAnswer(
                 "Function FTIME successfully created.",
                 "CREATE OR REPLACE FUNCTION ftime(x TIME) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ "
@@ -255,8 +253,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "keys={a=[1,2], n=null}",
                 "SELECT fmap(OBJECT_CONSTRUCT('a', ARRAY_CONSTRUCT(1, 2), 'n', PARSE_JSON('null')))");
-            answer(
-                "SELECT fmap(NULL)");
+            assertRefusedHolding("java.lang.NullPointerException", "SELECT fmap(NULL)");
             assertAnswer(
                 "Function FOBJS successfully created.",
                 "CREATE OR REPLACE FUNCTION fobjs(x OBJECT) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ "
@@ -285,18 +282,19 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "[[1,\"x\"]]",
                 "SELECT farrs(ARRAY_CONSTRUCT(1, 'x'))");
-            answer(
+            assertRefusedHolding(
+                "error: cannot find symbol",
                 "CREATE OR REPLACE FUNCTION fvar2(x VARIANT) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ "
                     + "import com.snowflake.snowpark_java.types.Variant; class H { public static String f(Variant x) "
                     + "{ return \"v=\" + x; } } $$");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | Unknown function FVAR2.",
                 "SELECT fvar2(PARSE_JSON('{\"a\": \"x\"}'))");
-            answer(
-                "SELECT fvar2(1.5)");
-            answer(
+            assertEngineAnswer("REFUSED SQL compilation error: | Unknown function FVAR2.", "SELECT fvar2(1.5)");
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | Unknown function FVAR2.",
                 "SELECT fvar2(TO_VARIANT('s'))");
-            answer(
-                "SELECT fvar2(NULL)");
+            assertEngineAnswer("REFUSED SQL compilation error: | Unknown function FVAR2.", "SELECT fvar2(NULL)");
             assertAnswer(
                 "Function FVARS successfully created.",
                 "CREATE OR REPLACE FUNCTION fvars(x VARIANT) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ "
@@ -311,7 +309,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
                 "[1.5]",
                 "SELECT fvars(1.5)");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }
@@ -423,16 +421,14 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "v=1.5",
                 "SELECT fvar2(1.5)");
-            answer(
-                "SELECT fvar2(TO_VARIANT('s'))");
+            assertEngineAnswer("v=s", "SELECT fvar2(TO_VARIANT('s'))");
             assertAnswer(
                 "v=null",
                 "SELECT fvar2(NULL)");
             assertAnswer(
                 "v=null",
                 "SELECT fvar2(PARSE_JSON('null'))");
-            answer(
-                "SELECT fvar2(ARRAY_CONSTRUCT(1, NULL))");
+            assertEngineAnswer("v=[1,undefined]", "SELECT fvar2(ARRAY_CONSTRUCT(1, NULL))");
             assertAnswer(
                 "Function FTHROW successfully created.",
                 "CREATE OR REPLACE FUNCTION fthrow(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ "
@@ -461,8 +457,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
                     + "class H { public static String f(int x) { try { Integer.parseInt(\"q\"); } catch "
                     + "(NumberFormatException e) { throw new RuntimeException(\"wrapped\", e); } return \"ok\"; } } "
                     + "$$");
-            answer(
-                "SELECT fthrow3(1)");
+            assertRefusedHolding("java.lang.RuntimeException: wrapped", "SELECT fthrow3(1)");
             assertAnswer(
                 "Function FTHROW4 successfully created.",
                 "CREATE OR REPLACE FUNCTION fthrow4(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ "
@@ -513,7 +508,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
                 "12",
                 "SELECT fret('12')");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }
@@ -665,7 +660,7 @@ public class JavaFunctionHandlerArgumentTest extends MeasuredCellsTestSupport {
                 "true",
                 "SELECT rrd('2024-07-01'::DATE) = '2024-07-01'::DATE");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

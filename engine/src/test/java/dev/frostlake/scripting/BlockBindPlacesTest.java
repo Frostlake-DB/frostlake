@@ -29,24 +29,28 @@ public class BlockBindPlacesTest extends MeasuredCellsTestSupport {
     @Test
     public void aRefusalIsPlacedInTheWrittenStatement() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fd(d DATE) RETURNS VARCHAR AS $$ 'date' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(n NUMBER) RETURNS VARCHAR AS $$ 'num' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(v VARCHAR) RETURNS VARCHAR AS $$ 'var' $$");
-            answer(
+            engine.execute(
                 "ALTER SESSION SET USE_CACHED_RESULT = FALSE");
-            answer(
+            assertEngineAnswer(
+                "VARCHAR[LOB]",
                 "DECLARE s VARCHAR(134217728); res RESULTSET; BEGIN res := (SELECT SYSTEM$TYPEOF(:s) AS c25); "
                     + "RETURN TABLE(res); END;");
-            answer(
+            assertEngineAnswer(
+                "VARCHAR[LOB]",
                 "DECLARE s VARCHAR(134217728); t VARCHAR; BEGIN SELECT SYSTEM$TYPEOF(:s) AS c27 INTO :t; RETURN "
                     + "t; END;");
-            answer(
+            assertEngineAnswer(
+                "VARCHAR[LOB]",
                 "DECLARE s VARCHAR(134217728); res RESULTSET; BEGIN res := (SELECT SYSTEM$TYPEOF(UPPER(:s)) AS "
                     + "c29); RETURN TABLE(res); END;");
-            answer(
+            assertEngineAnswer(
+                "VARCHAR[LOB]",
                 "DECLARE s VARCHAR(134217728); res RESULTSET; BEGIN res := (SELECT SYSTEM$TYPEOF(COALESCE(:s, "
                     + "'ab')) AS c30); RETURN TABLE(res); END;");
             assertAnswer(
@@ -84,7 +88,7 @@ public class BlockBindPlacesTest extends MeasuredCellsTestSupport {
                     + "'+': (ARRAY, NULL)",
                 "SELECT NULL::ARRAY + NULL AS q18");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET USE_CACHED_RESULT");
         }
     }
@@ -92,20 +96,23 @@ public class BlockBindPlacesTest extends MeasuredCellsTestSupport {
     @Test
     public void aUserFunctionsArgumentsAreJudgedInABlock() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fd(d DATE) RETURNS VARCHAR AS $$ 'date' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(n NUMBER) RETURNS VARCHAR AS $$ 'num' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(v VARCHAR) RETURNS VARCHAR AS $$ 'var' $$");
-            answer(
+            engine.execute(
                 "ALTER SESSION SET USE_CACHED_RESULT = FALSE");
             assertAnswer(
                 "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 52 : SQL compilation "
                     + "error: error line 1 at position 8 | Invalid argument types for function 'FD': (NUMBER(11,2))",
                 "DECLARE s NUMBER(10,2); res RESULTSET; BEGIN res := (SELECT fd(:s + 1) AS q28); RETURN "
                     + "TABLE(res); END;");
-            answer(
+            assertEngineAnswer(
+                "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 51 : SQL compilation "
+                    + "error: error line 1 at position 8 | too many arguments for function [FO(:s, 1)] expected 1, "
+                    + "got 2",
                 "DECLARE s VARCHAR(10); res RESULTSET; BEGIN res := (SELECT fo(:s, 1) AS q30); RETURN TABLE(res); "
                     + "END;");
             assertAnswer(
@@ -161,7 +168,7 @@ public class BlockBindPlacesTest extends MeasuredCellsTestSupport {
                     + "error: error line 1 at position 7 | Invalid argument types for function 'FD': (NUMBER(2,1))",
                 "BEGIN RETURN fd(1.5); END;");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET USE_CACHED_RESULT");
         }
     }

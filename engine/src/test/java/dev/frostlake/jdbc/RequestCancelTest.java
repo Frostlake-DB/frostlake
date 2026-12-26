@@ -19,11 +19,15 @@ import dev.frostlake.BaseJdbcTest;
 
 import org.junit.jupiter.api.Test;
 
+import java.sql.Connection;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.UUID;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * What a driver's query timeout and its cancel() do to a request of several statements (live-verified): they end it
@@ -70,23 +74,45 @@ public class RequestCancelTest extends BaseJdbcTest {
     @Test
     public void aCancelEndsAWholeRequest() throws Exception {
         final Statement canceled = connection.createStatement();
-        try {
+        try (Connection watcher = newSession()) {
             statement.execute("ALTER SESSION SET MULTI_STATEMENT_COUNT = 0");
+            final String first = "SELECT 'first " + UUID.randomUUID() + "'";
             final String[] answered = new String[1];
             final Thread runner = new Thread(new Runnable() {
                 @Override
                 public void run() {
-                    answered[0] = walk(canceled, "SELECT SYSTEM$WAIT(2); SELECT SYSTEM$WAIT(8); SELECT 'done'");
+                    answered[0] = walk(canceled, first + "; SELECT SYSTEM$WAIT(30); SELECT 'done'");
                 }
             });
             runner.start();
-            Thread.sleep(4000L);
-            canceled.cancel();
-            runner.join(30000L);
+            // The cancel comes once the request's first statement has run, so it lands on a later one; a cancel
+            // between two statements cancels nothing, so it is repeated until the request has ended.
+            awaitSucceeded(watcher, first);
+            while (runner.isAlive()) {
+                canceled.cancel();
+                runner.join(100L);
+            }
             assertEquals(CANCELED, answered[0]);
         } finally {
             canceled.close();
             statement.execute("ALTER SESSION UNSET MULTI_STATEMENT_COUNT");
         }
+    }
+
+    /** Waits, for up to 20 seconds, until QUERY_HISTORY lists a statement of the text as having run. */
+    private static void awaitSucceeded(final Connection watcher, final String text)
+            throws SQLException, InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (System.nanoTime() < deadline) {
+            try (Statement st = watcher.createStatement(); ResultSet rows = st.executeQuery("""
+                    SELECT COUNT(*) FROM TABLE(test_db.INFORMATION_SCHEMA.QUERY_HISTORY())
+                    WHERE execution_status = 'SUCCESS' AND query_text = '""" + text.replace("'", "''") + "'")) {
+                if (rows.next() && rows.getInt(1) > 0) {
+                    return;
+                }
+            }
+            Thread.sleep(50L);
+        }
+        fail("the statement " + text + " was never listed as having run");
     }
 }

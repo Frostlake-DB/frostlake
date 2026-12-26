@@ -16,16 +16,19 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.metastore.model.JoinedRelations;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.values.ValueRange;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * Whether a correlated filter settles over the statistics of the relations it reads. Live's planner answers
@@ -50,6 +53,17 @@ final class CorrelatedFilterFold {
      *                  each is reached by
      */
     CorrelatedFilterFold(final QueryExecutor executor, final Map<String, Table> relations) {
+        this(executor, relations, Collections.<Table>emptySet());
+    }
+
+    /**
+     * @param executor  the executor whose catalog the relations are read from
+     * @param relations the relations in scope keyed by the name each is reached by
+     * @param extended  those of them an outer join extends with NULLs, whose columns may answer one whatever their
+     *                  tables hold
+     */
+    CorrelatedFilterFold(final QueryExecutor executor, final Map<String, Table> relations,
+                         final Set<Table> extended) {
         final Map<String, Table> keyed = new LinkedHashMap<>();
         final List<Table> tables = new ArrayList<>();
         for (final Map.Entry<String, Table> relation : relations.entrySet()) {
@@ -61,17 +75,17 @@ final class CorrelatedFilterFold {
                 tables.add(relation.getValue());
             }
         }
-        this.scope = new ExpressionEvaluator(unextendedRelation(tables),
+        this.scope = new ExpressionEvaluator(joinedRelation(tables, extended),
             executor.getFunctionRegistry(), executor.getCatalog(), executor);
         this.scope.setMultiTableContext(keyed, tables);
     }
 
     /**
-     * The relations as one relation none of them is NULL-extended in: a filter's statistics are the ones
-     * each relation holds, since nothing here joins them. Without the record every column of a scope of
+     * The relations as one relation in which only those an outer join extends are NULL-extended: of every other a
+     * filter's statistics are the ones the relation holds. Without the record every column of a scope of
      * several relations would be read as one a join may extend, which settles nothing.
      */
-    private static Table unextendedRelation(final List<Table> tables) {
+    private static Table joinedRelation(final List<Table> tables, final Set<Table> extended) {
         if (tables.isEmpty()) {
             return null;
         }
@@ -83,11 +97,13 @@ final class CorrelatedFilterFold {
         Table record = tables.get(0);
         for (int i = 1; i < tables.size(); i++) {
             final Table next = new Table("joined", new ArrayList<TableColumn>(), false);
-            next.setJoinedRelations(JoinedRelations.joining(record, tables.get(i), false, false));
+            next.setJoinedRelations(JoinedRelations.joining(record, tables.get(i),
+                i == 1 && extended.contains(tables.get(0)), extended.contains(tables.get(i))));
             record = next;
         }
         merged.setJoinedRelations(tables.size() == 1
-            ? JoinedRelations.joining(tables.get(0), tables.get(0), false, false) : record.getJoinedRelations());
+            ? JoinedRelations.joining(tables.get(0), tables.get(0), extended.contains(tables.get(0)),
+                extended.contains(tables.get(0))) : record.getJoinedRelations());
         return merged;
     }
 
@@ -100,7 +116,16 @@ final class CorrelatedFilterFold {
      */
     Boolean settles(final String conditionText) {
         try {
-            return scope.settledCondition(ExpressionEvaluator.parse(conditionText));
+            return settles(ExpressionEvaluator.parse(conditionText));
+        } catch (final RuntimeException unreadable) {
+            return null;
+        }
+    }
+
+    /** {@link #settles(String)} of a condition already parsed. */
+    Boolean settles(final Expression condition) {
+        try {
+            return scope.settledCondition(condition);
         } catch (final RuntimeException unreadable) {
             return null;
         }

@@ -20,6 +20,7 @@ import dev.frostlake.executor.operators.ResultSetProvider;
 import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
+import dev.frostlake.metastore.RetentionChain;
 import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.model.CortexSearchService;
 import dev.frostlake.metastore.model.Database;
@@ -66,9 +67,6 @@ final class ShowPipelineExecutor {
 
     /** Snowflake's default MAX_DATA_EXTENSION_TIME_IN_DAYS, which bounds how long a stream stays fresh. */
     private static final int MAX_DATA_EXTENSION_DAYS = 14;
-
-    /** Snowflake's default DATA_RETENTION_TIME_IN_DAYS. */
-    private static final int DEFAULT_RETENTION_DAYS = 1;
 
     private final Catalog catalog;
 
@@ -279,14 +277,14 @@ final class ShowPipelineExecutor {
         final StringBuilder json = new StringBuilder("{");
         if (task.isFinalizer()) {
             json.append("\"FinalizedRootTask\":\"")
-                .append(qualifiedSourceName(dbName, scName, task.getFinalizedRootTask())).append("\",");
+                .append(qualifiedTaskJson(dbName, scName, task.getFinalizedRootTask())).append("\",");
         }
         json.append("\"Predecessors\":").append(predecessorsJson(task, dbName, scName, false));
         final Schema schema = catalog.databaseExact(dbName).schemaExact(scName);
         final Task finalizer = schema == null || task.isFinalizer() ? null : TaskGraphs.finalizerOf(schema, task);
         if (finalizer != null) {
             json.append(",\"FinalizerTask\":\"")
-                .append(qualifiedSourceName(dbName, scName, finalizer.getName())).append('"');
+                .append(qualifiedTaskJson(dbName, scName, finalizer.getName())).append('"');
         }
         return json.append('}').toString();
     }
@@ -298,7 +296,7 @@ final class ShowPipelineExecutor {
     private String predecessorsJson(final Task task, final String dbName, final String scName, final boolean sorted) {
         final List<String> names = new ArrayList<>();
         for (final String predecessor : task.getPredecessors()) {
-            names.add(qualifiedSourceName(dbName, scName, predecessor));
+            names.add(qualifiedTaskJson(dbName, scName, QualifiedName.parse(predecessor).last()));
         }
         if (sorted) {
             Collections.sort(names);
@@ -311,6 +309,16 @@ final class ShowPipelineExecutor {
             json.append('"').append(name).append('"');
         }
         return json.append(']').toString();
+    }
+
+    /**
+     * A task's fully qualified name inside a JSON string: each part quoted where an identifier needs its quotes, so
+     * a task created as {@code "kid"} reads {@code DB.S."kid"}, the quotes escaped for the JSON text.
+     */
+    private static String qualifiedTaskJson(final String dbName, final String scName, final String taskName) {
+        final String qualified = SqlIdentifiers.spellCanonicalEscaped(dbName) + "."
+            + SqlIdentifiers.spellCanonicalEscaped(scName) + "." + SqlIdentifiers.spellCanonicalEscaped(taskName);
+        return qualified.replace("\\", "\\\\").replace("\"", "\\\"");
     }
 
     /** SHOW TASKS IN ACCOUNT: every database's tasks, in database order. */
@@ -513,17 +521,14 @@ final class ShowPipelineExecutor {
         if (base == null) {
             return null;
         }
-        int retention = DEFAULT_RETENTION_DAYS;
+        int retention = RetentionChain.ACCOUNT_DEFAULT_DAYS;
         int extension = MAX_DATA_EXTENSION_DAYS;
         final Table table = stream.getSourceType() == StreamSourceType.TABLE && home != null
             ? StreamSources.sourceOf(catalog, home, stream) : null;
         if (table != null) {
             final Schema holder = StreamSources.holderOf(catalog, table);
             final Database database = holder == null ? null : catalog.findDatabase(holder.getDatabaseName());
-            retention = days(table.getDataRetentionTimeInDays(),
-                holder == null ? null : holder.getDataRetentionTimeInDays(),
-                database == null ? null : database.getDataRetentionTimeInDays(),
-                catalog.getAccountParameters().get("DATA_RETENTION_TIME_IN_DAYS"), DEFAULT_RETENTION_DAYS);
+            retention = RetentionChain.effectiveDays(catalog, database, holder, table);
             extension = days(table.getMaxDataExtensionTimeInDays(),
                 parsedDays(holder == null ? null : holder.getParameters().get("MAX_DATA_EXTENSION_TIME_IN_DAYS")),
                 parsedDays(database == null ? null : database.getParameters().get("MAX_DATA_EXTENSION_TIME_IN_DAYS")),
@@ -852,8 +857,9 @@ final class ShowPipelineExecutor {
             nameArrayText(service.getPrimaryKeyColumns()),
             Long.valueOf(0L),
             service.getAutoSuspend() == null ? null : Long.valueOf(service.getAutoSuspend().longValue()),
-            "AUTO",
-            nameArrayText(new ArrayList<String>())
+            service.getRefreshMode() == null ? "AUTO" : service.getRefreshMode(),
+            nameArrayText(new ArrayList<String>()),
+            String.valueOf(service.isInheritDataGovernancePolicies())
         );
     }
 
@@ -893,7 +899,9 @@ final class ShowPipelineExecutor {
             new ResultSetColumn("scoring_profile_count", ShowResultHelpers.COUNT),
             new ResultSetColumn("auto_suspend", ShowResultHelpers.COUNT),
             new ResultSetColumn("refresh_mode", StringType.VARCHAR),
-            new ResultSetColumn("vector_indexes", StringType.VARCHAR)
+            new ResultSetColumn("vector_indexes", StringType.VARCHAR),
+            // Whether the service applies its source tables' row access and masking policies to each caller.
+            new ResultSetColumn("inherit_data_governance_policies", StringType.VARCHAR)
         );
     }
 
@@ -932,10 +940,16 @@ final class ShowPipelineExecutor {
     private void appendDynamicTableRows(final String dbName, final Schema schema, final List<Row> rows) {
         final String scName = schema.getName();
         for (final DynamicTable dt : schema.getDynamicTables()) {
+            // An interactive table that refreshes itself is listed by SHOW INTERACTIVE TABLES.
+            if (dt.isInteractive()) {
+                continue;
+            }
             if (!seen("DYNAMIC_TABLE", schema, dt.getName(), dt.getOwner())) {
                 continue;
             }
             final String clusterBy = ClusteringKeySpelling.listed(dt.getClusterByText());
+            // The rows its refresh held and its data timestamp are one refresh's.
+            dt.noteRead();
             rows.add(new Row(Arrays.asList(
                 ShowResultHelpers.createdOn(dt.getCreatedTime()),
                 dt.getName(), dbName, scName,
@@ -947,7 +961,7 @@ final class ShowPipelineExecutor {
                 dt.getFullRefreshReason(),
                 dt.getWarehouse(),
                 ShowResultHelpers.text(dt.getComment()),
-                dynamicTableText(dt),
+                dt.listedText(),
                 clusterBy == null || dt.isReclusterSuspended() ? "OFF" : "ON",
                 dt.getSchedulingState(),
                 ShowResultHelpers.createdOn(dt.getLastSuspendedOn()), dt.isClone() ? "true" : "false", "false",
@@ -958,19 +972,6 @@ final class ShowPipelineExecutor {
                 dt.getRefreshMode().name()
             )));
         }
-    }
-
-    /**
-     * A dynamic table's {@code text} as live re-prints its CREATE (live-verified): the words through the
-     * name as written, with a column list and the COMMENT it was created with, then the options from the
-     * table's current settings, lowercase and in this order, then the AS and the query exactly as written.
-     * An ALTER of the lag or the warehouse shows here; a later COMMENT ON does not.
-     */
-    private static String dynamicTableText(final DynamicTable dt) {
-        final String head = dt.getCreateText() != null ? dt.getCreateText() : "CREATE DYNAMIC TABLE " + dt.getName();
-        final String body = dt.getBodyText() != null ? dt.getBodyText() : "AS " + dt.getQuery();
-        return head + " lag = '" + dt.getTargetLag() + "' refresh_mode = '" + dt.getRefreshMode().name()
-            + "' initialize = '" + dt.getInitialize().name() + "' warehouse = " + dt.getWarehouse() + " " + body;
     }
 
     /**

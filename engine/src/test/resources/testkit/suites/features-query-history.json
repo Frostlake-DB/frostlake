@@ -5,12 +5,6 @@
   "features",
   "converted"
  ],
- "skip": {
-  "backends": [
-   "snowflake"
-  ],
-  "reason": "session-scoped embedded history: the account's QUERY_HISTORY is account-wide, asynchronous, uncleanable and uses finer-grained query types"
- },
  "tests": [
   {
    "name": "query-history-tracking",
@@ -120,7 +114,7 @@
     {
      "sql": "SELECT * FROM qh_status_missing_table",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "QH_STATUS_MISSING_TABLE' does not exist or not authorized"}
      }
     },
     {
@@ -378,7 +372,7 @@
     {
      "sql": "SELECT * FROM qh_err_missing_table",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "QH_ERR_MISSING_TABLE' does not exist or not authorized"}
      }
     },
     {

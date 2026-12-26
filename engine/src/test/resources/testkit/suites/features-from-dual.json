@@ -13,7 +13,7 @@
       {"sql": "SELECT 1 FROM dual", "expect": {"rowCount": 1}}
     ]},
     {"name": "dual-shape-is-single-null-column", "steps": [
-      {"sql": "SELECT * FROM DUAL", "expect": {"columns": ["COLUMN1"], "rows": [["NULL"]]}}
+      {"sql": "SELECT * FROM DUAL", "expect": {"columns": ["COLUMN1"], "rows": [[null]]}}
     ]},
     {"name": "dual-is-not-advertised-by-catalog-commands", "steps": [
       {"sql": "CREATE TABLE realtab (id INTEGER)"},
@@ -26,7 +26,7 @@
     {"name": "user-dual-table-does-not-shadow-pseudo-table", "steps": [
       {"sql": "CREATE TABLE DUAL (x INTEGER)"},
       {"sql": "INSERT INTO DUAL VALUES (7), (8)"},
-      {"sql": "SELECT * FROM DUAL", "expect": {"columns": ["COLUMN1"], "rows": [["NULL"]]}},
+      {"sql": "SELECT * FROM DUAL", "expect": {"columns": ["COLUMN1"], "rows": [[null]]}},
       {"sql": "SELECT * FROM \"DUAL\" ORDER BY x",
        "expect": {"columns": ["X"], "rows": [["7"], ["8"]], "ordered": true}}
     ]}

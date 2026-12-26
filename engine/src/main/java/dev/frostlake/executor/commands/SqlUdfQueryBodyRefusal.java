@@ -92,8 +92,8 @@ final class SqlUdfQueryBodyRefusal {
      * Whether the framed body's parse stopped on a fault every grammar has: a word right after a name that is already
      * an alias or a relation's — {@code SELECT a a a FROM t}, {@code SELECT a b c}, {@code FROM t x y},
      * {@code FROM t t2 t3} — a name after OVER, a window named where only a bracketed one is read,
-     * {@code SUM(a) OVER w}, a WINDOW clause, {@code … WHERE a > 0 WINDOW w AS (ORDER BY a)}, or a text after TOP,
-     * {@code SELECT TOP 'x' a FROM t}. The account refuses such a body at its first word as it refuses one that runs
+     * {@code SUM(a) OVER w}, a WINDOW clause, {@code … WHERE a > 0 WINDOW w AS (ORDER BY a)}, a text after TOP,
+     * {@code SELECT TOP 'x' a FROM t}, or a FROM right after a FROM, {@code SELECT y FROM FROM}. The account refuses such a body at its first word as it refuses one that runs
      * out (live-verified).
      *
      * @param tokens  the framed body's spoken tokens
@@ -120,7 +120,8 @@ final class SqlUdfQueryBodyRefusal {
         final boolean nameAfterOver = stopped.getType() == FrostlakeLexer.OVER && after != null && isName(after);
         final boolean textAfterTop = stopped.getType() == FrostlakeLexer.STRING_LITERAL
             && before.getType() == FrostlakeLexer.TOP;
-        return wordAfterName || nameAfterOver || textAfterTop || opensWindowClause(tokens, stopped);
+        final boolean fromAfterFrom = stopped.getType() == FrostlakeLexer.FROM && before.getType() == FrostlakeLexer.FROM;
+        return wordAfterName || nameAfterOver || textAfterTop || fromAfterFrom || opensWindowClause(tokens, stopped);
     }
 
     /**
@@ -296,7 +297,10 @@ final class SqlUdfQueryBodyRefusal {
     static String describe(final String framed, final List<Token> tokens, final Token offending,
                            final int unclosed) {
         if (tokens.size() > 1 && isQueryKeyword(tokens.get(1))) {
-            return render(queryLines(framed, tokens, 1, tokens.size()));
+            // A body whose first parenthesis opens no query is read on past its first word: SELECT UPPER(a) FROM is
+            // refused at the 'a' as well, SELECT (1) + at the '1' and the frame's ')' (live-verified).
+            return opensPlainGroup(tokens) ? FramedQueryReading.lines(tokens)
+                : render(queryLines(framed, tokens, 1, tokens.size()));
         }
         // A body that opens with a whole parenthesised query reads it as an expression, which no set operator
         // continues: (SELECT 1) UNION SELECT is refused at the UNION, position 12.
@@ -327,6 +331,18 @@ final class SqlUdfQueryBodyRefusal {
             return lines;
         }
         return null;
+    }
+
+    /** Whether the body holds a closed parenthesis pair and no query written in parentheses. */
+    private static boolean opensPlainGroup(final List<Token> tokens) {
+        boolean group = false;
+        for (int i = 2; i + 1 < tokens.size(); i++) {
+            if (opensQuery(tokens, i)) {
+                return false;
+            }
+            group |= tokens.get(i).getType() == FrostlakeLexer.LPAREN && matchingClose(tokens, i) > 0;
+        }
+        return group;
     }
 
     /** One syntax-error line per token, in the frame's positions. */

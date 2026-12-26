@@ -16,13 +16,17 @@
 
 package dev.frostlake.dml;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery the account cannot evaluate in an UPDATE ... FROM or a DELETE ... USING is refused where it is
- * written, in the SET list or in the WHERE, as the single-table statements and MERGE place it (live-verified).
+ * A correlated subquery in an UPDATE ... FROM or a DELETE ... USING, in the SET list or in the WHERE, is computed for
+ * each row it is asked for, as in the single-table statements and in MERGE: a value's subquery gives the one row it
+ * answers, and one answering several rows fails the statement, {@code SUBQUERY EXECUTION ERROR: Produced more than one
+ * row}. The answers are the engine's own.
  */
+@AnyCorrelatedSubqueries
 public class DmlJoinedSourceSubqueryPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -35,71 +39,53 @@ public class DmlJoinedSourceSubqueryPlaceTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO s2 VALUES (1,'one'),(2,'two'),(3,'three')");
         assertCells(new String[][] {
             {"UPDATE tg FROM s2 SET s = (SELECT label FROM lk WHERE lk.k = s2.sid) WHERE tg.id = s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 27"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg SET s = (SELECT label FROM lk WHERE lk.k = tg.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "REFUSED DML operation to table TG failed on column S with error: SUBQUERY EXECUTION "
+                + "ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = (SELECT label FROM lk WHERE lk.k = tg.id) WHERE tg.id = s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 27"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg FROM s2\n  SET s = 'z',\n      id = (SELECT k FROM lk WHERE lk.label = s2.x)\n "
                 + "WHERE tg.id = s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 3, "
-                + "position 12"},
+                "3|0", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = UPPER((SELECT label FROM lk WHERE lk.k = s2.sid)) WHERE tg.id = "
                 + "s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = ((SELECT label FROM lk WHERE lk.k = s2.sid)) WHERE tg.id = s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 27"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = 'q' WHERE tg.s = (SELECT label FROM lk WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 44"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg SET s = 'q' WHERE tg.s = (SELECT label FROM lk WHERE lk.k = tg.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 36"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg t FROM s2 s SET s = (SELECT label FROM lk WHERE lk.k = s.sid) WHERE t.id = s.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = (WITH c AS (SELECT 1 one) SELECT label FROM lk WHERE lk.k = "
                 + "s2.sid) WHERE tg.id = s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 27"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg FROM (SELECT * FROM s2) v SET s = (SELECT label FROM lk WHERE lk.k = v.sid) WHERE "
                 + "tg.id = v.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 45"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"UPDATE tg FROM s2, lk l2 SET s = (SELECT label FROM lk WHERE lk.k = l2.k) WHERE tg.id = "
                 + "s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "2|2", ENGINE_ONLY},
             {"DELETE FROM tg USING s2 WHERE tg.s = (SELECT label FROM lk WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 38"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"DELETE FROM tg WHERE tg.s = (SELECT label FROM lk WHERE lk.k = tg.id)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"DELETE FROM tg USING s2\n WHERE tg.id = s2.sid\n   AND tg.s = (SELECT label FROM lk WHERE "
                 + "lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 3, "
-                + "position 15"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"DELETE FROM tg t USING s2 s WHERE t.s = (SELECT label FROM lk WHERE lk.k = s.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"MERGE INTO tg USING s2 ON tg.id = s2.sid WHEN MATCHED THEN UPDATE SET s = (SELECT label FROM"
                 + " lk WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 75"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"MERGE INTO tg\nUSING s2 ON tg.id = s2.sid\nWHEN MATCHED THEN UPDATE SET s = (SELECT label "
                 + "FROM lk WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 3, "
-                + "position 34"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"MERGE INTO tg USING (SELECT * FROM s2) v ON tg.id = v.sid WHEN NOT MATCHED THEN INSERT "
                 + "VALUES (v.sid, (SELECT label FROM lk WHERE lk.k = v.sid))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 103"},
+                "1", ENGINE_ONLY},
         });
     }
 
@@ -114,32 +100,25 @@ public class DmlJoinedSourceSubqueryPlaceTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"UPDATE tg FROM s2 SET s = 'q' WHERE tg.id = s2.sid AND EXISTS (SELECT 1 FROM lk WHERE lk.k ="
                 + " s2.sid LIMIT 1)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 55"},
+                "2|0", ENGINE_ONLY},
             {"DELETE FROM tg USING s2 WHERE tg.id = s2.sid AND EXISTS (SELECT 1 FROM lk WHERE lk.k = "
                 + "s2.sid LIMIT 1)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 49"},
+                "2", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = 'q' WHERE\n  tg.id = s2.sid AND tg.s = (SELECT label FROM lk WHERE"
                 + " lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 2, "
-                + "position 29"},
+                "0|0", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = 'q' WHERE tg.id = s2.sid\n  AND tg.s = (SELECT label FROM lk WHERE"
                 + " lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 2, "
-                + "position 14"},
+                "0|0", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = 'q', id = id + (SELECT k FROM lk WHERE lk.label = s2.x) WHERE "
                 + "tg.id = s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 42"},
+                "1|0", ENGINE_ONLY},
             {"UPDATE tg FROM s2 SET s = (SELECT label FROM lk WHERE lk.k = s2.sid) WHERE tg.id = s2.sid "
                 + "AND tg.s = (SELECT label FROM lk WHERE lk.k = s2.sid)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 102"},
+                "0|0", ENGINE_ONLY},
             {"UPDATE tg FROM s2 JOIN lk l2 ON l2.k = s2.sid SET s = (SELECT label FROM lk WHERE lk.k = "
                 + "l2.k) WHERE tg.id = s2.sid",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 55"},
+                "0|0", ENGINE_ONLY},
         });
     }
 }

@@ -19,6 +19,7 @@ package dev.frostlake.executor.commands;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.expressions.SqlUdfBodyFrame;
+import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeParser;
@@ -44,8 +45,9 @@ import java.util.List;
  * A body that closes its own frame before a semicolon is judged by what the frame holds, the statement a call runs
  * (see {@link SqlUdfBodyFrame}): the body {@code SELECT 'x' AS a);} under {@code RETURNS TABLE (a INT)} is refused
  * for its VARCHAR(1) column.
- * A body the engine cannot compile on its own — one reading the function's parameters — is left alone, as is one
- * reading the function itself through a TABLE source, which the account refuses as a cycle rather than by its
+ * The body is compiled with the function's parameters in scope, each typed as declared and winning over a
+ * same-named column: {@code (p DATE) RETURNS TABLE (a INT) AS 'SELECT p'} is refused for its DATE column. A body the
+ * engine cannot compile even so is left to the run, as is one reading the function itself through a TABLE source, which the account refuses as a cycle rather than by its
  * types; an untyped NULL is taken by any column, so the check only ever refuses what it has typed.
  */
 final class SqlTableFunctionReturnTypes {
@@ -57,9 +59,11 @@ final class SqlTableFunctionReturnTypes {
      * @param routineName   the function's canonical name
      * @param declaredNames the declared columns' names, as they resolve
      * @param declaredTypes the declared columns' types, in the same order
+     * @param parameters    the function's parameters, each typed as declared
      */
     static void check(final QueryExecutor queryExecutor, final String routineName, final List<String> declaredNames,
-                      final List<DataType> declaredTypes, final String body, final Schema home) {
+                      final List<DataType> declaredTypes, final String body, final Schema home,
+                      final List<Parameter> parameters) {
         if (queryExecutor == null || home == null || body == null || declaredTypes.isEmpty()) {
             return;
         }
@@ -68,9 +72,13 @@ final class SqlTableFunctionReturnTypes {
         if (query == null || readsItself(query, routineName)) {
             return;
         }
+        // The body compiles with the function's parameters in scope, each a NULL of its declared type that wins over a
+        // same-named column, as a call runs it (see ParameterSubstitutedBody).
+        final ParameterSubstitutedBody typed = ParameterSubstitutedBody.typed(trimmed, parameters);
         final List<TableColumn> shape;
         try {
-            shape = queryExecutor.resolveQueryResultColumnsInScope(home.getDatabaseName(), home.getName(), trimmed);
+            shape = queryExecutor.resolveQueryResultColumnsInScope(home.getDatabaseName(), home.getName(),
+                typed.text());
         } catch (final RuntimeException uncompiled) {
             return;
         }

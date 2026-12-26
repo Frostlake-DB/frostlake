@@ -17,6 +17,8 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.executor.commands.MultiTableInsertShape;
+import dev.frostlake.executor.copy.RowsAtFault;
+import dev.frostlake.executor.copy.StreamedBatch;
 import dev.frostlake.executor.expressions.AnonymousCallWalk;
 import dev.frostlake.executor.expressions.CastExpression;
 import dev.frostlake.executor.expressions.DefaultMarkerExpression;
@@ -56,6 +58,7 @@ import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
 import dev.frostlake.types.VectorType;
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.IdentityHashMap;
@@ -127,7 +130,7 @@ final class InsertExecutor {
                     QueryExecutor.collectCteNames(ctx.selectStatement(), sourceCteNames);
                     executor.requireSelectIn(ctx.selectStatement(), sourceCteNames);
                 }
-                executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName);
+                executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName, "Table");
             }
 
             // OVERWRITE replaces the table's contents, but the truncate must happen only AFTER the source
@@ -190,8 +193,13 @@ final class InsertExecutor {
                     final List<DataType> types = new ArrayList<>();
                     for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
                         final String exprText = executor.getOriginalText(expr);
-                        rejectSemiStructuredValueExpression(exprText, evaluator, expr.getStart());
                         final Expression parsed = parsedValueOrNull(exprText);
+                        ValuesRefusedFunctions.judgeRoutineArguments(evaluator, parsed, expr.getStart());
+                        if (ValuesRefusedFunctions.holdsOne(parsed)) {
+                            ValuesRefusedFunctions.judgeEarlierItems(evaluator, tuple.valueList().booleanExpr(),
+                                expr.getStart());
+                        }
+                        rejectSemiStructuredValueExpression(exprText, evaluator, expr.getStart());
                         cells.add(parsed);
                         types.add(valueStaticType(parsed, evaluator));
                     }
@@ -223,8 +231,11 @@ final class InsertExecutor {
                 if (planning) {
                     return null;
                 }
+                // Every item is computed before a row is converted to its columns: an item that fails to compute is
+                // refused while the statement compiles (see ValuesFoldFault), ahead of any row's DML failure.
+                final List<List<Object>> computedRows = new ArrayList<>(tuples.size());
                 for (int row = 0; row < tuples.size(); row++) {
-                    final List<Object> values = new ArrayList<>();
+                    final List<Object> computed = new ArrayList<>();
                     int position = 0;
                     for (final FrostlakeParser.BooleanExprContext expr : tuples.get(row).valueList().booleanExpr()) {
                         final String exprText = executor.getOriginalText(expr);
@@ -233,7 +244,7 @@ final class InsertExecutor {
                         // reported at the colon, which is this fragment's own origin.
                         final SourcePosition displaced = ExpressionSource.beginNested(new SourcePosition(
                             expr.getStart().getLine(), expr.getStart().getCharPositionInLine()));
-                        final Object value;
+                        Object value;
                         try {
                             // The bare DML DEFAULT is not a value: it means "this column's declared
                             // default", which only the row builder knows, so the MARKER travels in the
@@ -249,9 +260,31 @@ final class InsertExecutor {
                             }
                             value = parsed instanceof DefaultMarkerExpression
                                 ? parsed : evaluator.evaluate(exprText, dummyRow);
+                            // A value past every NUMBER's digits does not fold (see ValuesFoldFault).
+                            final RuntimeException overflow = parsed instanceof DefaultMarkerExpression ? null
+                                : ValuesFoldFault.overflowOf(value, rowCells.get(row).get(position), evaluator);
+                            if (overflow != null) {
+                                throw overflow;
+                            }
+                        } catch (final RuntimeException uncomputed) {
+                            final Expression item = rowCells.get(row).get(position);
+                            if (!ValuesFoldFault.foldsToNull(uncomputed, item, evaluator, executor)) {
+                                throw ValuesFoldFault.refusalOf(uncomputed, expr, item, evaluator, executor);
+                            }
+                            value = null;
                         } finally {
                             ExpressionSource.end(displaced);
                         }
+                        QueryMemory.chargeValue(value, null);
+                        computed.add(value);
+                        position++;
+                    }
+                    computedRows.add(computed);
+                }
+                for (int row = 0; row < tuples.size(); row++) {
+                    final List<Object> values = new ArrayList<>();
+                    int position = 0;
+                    for (final Object value : computedRows.get(row)) {
                         final Object folded = convertToFold(value, rowTypes.get(row).get(position),
                             foldedTypes.get(position), table, columnNames, position, tableName);
                         values.add(decfloatTargets[position] != null && !(folded instanceof DefaultMarkerExpression)
@@ -306,6 +339,8 @@ final class InsertExecutor {
             // The source rows are now materialized, so it is safe to replace the table's contents. Route through
             // the same transaction-aware path as TRUNCATE: clearing the base store directly left rows this
             // transaction had inserted earlier in place, so the OVERWRITE appended to them.
+            final HybridKeyGuard references = new HybridKeyGuard(executor);
+            final List<Row> replaced = isOverwrite ? references.rowsToOverwrite(table, fullyQualifiedName) : null;
             if (isOverwrite) {
                 // An INSERT OVERWRITE that removes rows waits for another session's transaction that holds the table,
                 // as a TRUNCATE does, where a plain INSERT never waits (live-verified).
@@ -339,12 +374,16 @@ final class InsertExecutor {
                     filledByDefault);
                 executor.enforceColumnConstraintsForDml(table, row, boundToColumnSlot, tableName, filledByDefault,
                     fitByDeclaredWidth, nullableSources, foldedSources);
-                storeInsertedRow(table, fullyQualifiedName, row, guard);
+                storeInsertedRow(table, fullyQualifiedName, row, guard, references);
                 rowsInserted++;
             }
 
             logger.trace("Inserted {} row(s) into table: {}", rowsInserted, tableName);
-            if (!isOverwrite) {
+            if (isOverwrite) {
+                references.requireOverwritten(table, fullyQualifiedName, replaced);
+                // A stream lists the version as an INSERT_OVERWRITE, whatever it removed and added (live-verified).
+                executor.noteStatementTarget(fullyQualifiedName, StreamVersionKind.INSERT_OVERWRITE);
+            } else {
                 executor.noteStatementTarget(fullyQualifiedName, StreamVersionKind.INSERT,
                     rowsInserted == 0 && rewritesUnchanged(fullyQualifiedName, ctx.selectStatement()));
             }
@@ -355,7 +394,70 @@ final class InsertExecutor {
         } catch (final SecurityException e) {
             throw e; // Let security exceptions propagate
         } catch (final Exception e) {
+            if (StreamedBatch.handed() != null) {
+                StreamedBatch.refused(judgedRows(ctx, StreamedBatch.handed().getRows().size()));
+            }
             throw StatementErrors.propagate(e);
+        }
+    }
+
+    /**
+     * Which rows of a streamed batch its load refuses, once the load failed: the source query is computed again with
+     * each row's fault waiting in its cell, and each row converted to the table's columns as the load converts it.
+     * Nothing is stored. What only storing a row refuses - a key another row holds - is not found here.
+     *
+     * @param sent how many rows the batch holds
+     * @return the rows refused, or null where the load is refused for something else than its rows
+     */
+    private RowsAtFault judgedRows(final FrostlakeParser.InsertStatementContext ctx, final int sent) {
+        try {
+            final String tableName = executor.searchPathQualified(ctx.objectName().qualifiedName() == null
+                ? executor.resolveObjectName(ctx.objectName())
+                : executor.getQualifiedName(ctx.objectName().qualifiedName()));
+            final Table table = executor.getCatalog().resolveTableAsWritten(tableName, "Table");
+            List<String> columnNames = VirtualColumns.writtenNames(table);
+            if (ctx.insertColumnList() != null) {
+                columnNames = new ArrayList<>();
+                for (final FrostlakeParser.InsertColumnItemContext item : ctx.insertColumnList().insertColumnItem()) {
+                    columnNames.add(ParseTreeText.namePartText(item.namePart(item.namePart().size() - 1)));
+                }
+            }
+            final ResultSet source;
+            final boolean outerBody = RelationBody.begin();
+            try {
+                source = executor.executeExportedSelect(ctx.selectStatement(), null);
+            } finally {
+                RelationBody.end(outerBody);
+            }
+            if (source.getRows().size() != sent) {
+                return null;
+            }
+            final boolean[] fit = fitByDeclaredWidth(table, columnNames, source.getColumns());
+            final boolean[] nullable = nullableSources(table, columnNames, source.getColumns());
+            final boolean[] folded = FoldedAggregateSources.query(executor, table, ctx.selectStatement());
+            final DataType[] decfloatMembers = decfloatIntoVariant(table, columnNames, source.getColumns());
+            final int[] valueIndexes = insertValueIndexes(table, columnNames);
+            final String fullyQualifiedName = executor.getFullyQualifiedTableName(tableName);
+            final RowsAtFault atFault = new RowsAtFault();
+            for (int i = 0; i < sent; i++) {
+                final Row read = source.getRows().get(i);
+                boolean isRead = false;
+                try {
+                    DeferredFault.requireNone(Collections.singletonList(read));
+                    isRead = true;
+                    executor.enforceColumnConstraintsForDml(table, buildInsertRow(table, fullyQualifiedName,
+                        columnNames, valueIndexes, asDecfloatMembers(read.getValues(), decfloatMembers), null),
+                        false, tableName, null, fit, nullable, folded);
+                } catch (final StatementCanceledException ended) {
+                    return null;
+                } catch (final RuntimeException refused) {
+                    atFault.add(i, String.valueOf((isRead ? refused
+                        : sourceQueryFailure(tableName, table, columnNames, refused)).getMessage()));
+                }
+            }
+            return atFault;
+        } catch (final RuntimeException refused) {
+            return null;
         }
     }
 
@@ -445,7 +547,7 @@ final class InsertExecutor {
         for (int i = 0; i < sourceColumns.size(); i++) {
             final TableColumn target = columnNames != null
                 ? (i < columnNames.size() ? table.getColumn(columnNames.get(i)) : null)
-                : (i < table.getColumns().size() ? table.getColumns().get(i) : null);
+                : (i < table.columnCount() ? table.columnsView().get(i) : null);
             if (target != null && DecfloatWrites.reshapes(sourceColumns.get(i).getDataType(), target.getDataType())) {
                 marked[i] = target.getDataType();
             }
@@ -480,15 +582,15 @@ final class InsertExecutor {
         boolean[] fit = null;
         final int pairs = columnNames != null
             ? Math.min(columnNames.size(), sourceColumns.size())
-            : Math.min(table.getColumns().size(), sourceColumns.size());
+            : Math.min(table.columnCount(), sourceColumns.size());
         for (int i = 0; i < pairs; i++) {
             final TableColumn target = columnNames != null
-                ? table.getColumn(columnNames.get(i)) : table.getColumns().get(i);
+                ? table.getColumn(columnNames.get(i)) : table.columnsView().get(i);
             final DataType source = sourceColumns.get(i).getStaticType();
             if (target != null && target.getDataType() instanceof StringType && source instanceof StringType
                     && !((StringType) source).isUnsized()
                     && ((StringType) source).getMaxLength() <= ((StringType) target.getDataType()).getMaxLength()) {
-                fit = fit != null ? fit : new boolean[table.getColumns().size()];
+                fit = fit != null ? fit : new boolean[table.columnCount()];
                 fit[table.getColumns().indexOf(target)] = true;
             }
         }
@@ -514,7 +616,7 @@ final class InsertExecutor {
                 final TableColumn target = cells.get(position) instanceof SubqueryExpression
                     ? valuesTarget(table, columnNames, position) : null;
                 if (target != null) {
-                    nullable = nullable != null ? nullable : new boolean[table.getColumns().size()];
+                    nullable = nullable != null ? nullable : new boolean[table.columnCount()];
                     nullable[table.getColumns().indexOf(target)] = true;
                 }
             }
@@ -527,12 +629,12 @@ final class InsertExecutor {
         boolean[] nullable = null;
         final int pairs = columnNames != null
             ? Math.min(columnNames.size(), sourceColumns.size())
-            : Math.min(table.getColumns().size(), sourceColumns.size());
+            : Math.min(table.columnCount(), sourceColumns.size());
         for (int i = 0; i < pairs; i++) {
             final TableColumn target = columnNames != null
-                ? table.getColumn(columnNames.get(i)) : table.getColumns().get(i);
+                ? table.getColumn(columnNames.get(i)) : table.columnsView().get(i);
             if (target != null && sourceColumns.get(i).canBeNull()) {
-                nullable = nullable != null ? nullable : new boolean[table.getColumns().size()];
+                nullable = nullable != null ? nullable : new boolean[table.columnCount()];
                 nullable[table.getColumns().indexOf(target)] = true;
             }
         }
@@ -543,10 +645,10 @@ final class InsertExecutor {
                                                    final List<ResultSetColumn> sourceColumns) {
         final int pairs = columnNames != null
             ? Math.min(columnNames.size(), sourceColumns.size())
-            : Math.min(table.getColumns().size(), sourceColumns.size());
+            : Math.min(table.columnCount(), sourceColumns.size());
         for (int i = 0; i < pairs; i++) {
             final TableColumn target = columnNames != null
-                ? table.getColumn(columnNames.get(i)) : table.getColumns().get(i);
+                ? table.getColumn(columnNames.get(i)) : table.columnsView().get(i);
             if (target == null) {
                 continue;
             }
@@ -746,7 +848,7 @@ final class InsertExecutor {
             return position < columnNames.size() && table.hasColumn(columnNames.get(position))
                 ? table.getColumn(columnNames.get(position)) : null;
         }
-        return position < table.getColumns().size() ? table.getColumns().get(position) : null;
+        return position < table.columnCount() ? table.columnsView().get(position) : null;
     }
 
     /**
@@ -927,7 +1029,7 @@ final class InsertExecutor {
                 rowValues.add(executor.insertColumnValue(cols.get(c), fullyQualifiedName, null, table, rowValues));
             }
         }
-        return new Row(rowValues);
+        return QueryMemory.chargeMade(new Row(rowValues), values);
     }
 
     /**
@@ -1011,10 +1113,11 @@ final class InsertExecutor {
                 executor.getTransactionManager().getCurrentTransaction().getWriteSet(), fullyQualifiedName,
                 executor.getStorageEngine().isEnforcePrimaryKey(), executor.getStorageEngine().isEnforceUniqueKey());
         }
+        final HybridKeyGuard references = new HybridKeyGuard(executor);
         for (final Row row : rows) {
             // A virtual column takes no value of the load's: it is computed from the row (see VirtualColumns).
             VirtualColumns.compute(executor, table, row);
-            storeInsertedRow(table, fullyQualifiedName, row, guard);
+            storeInsertedRow(table, fullyQualifiedName, row, guard, references);
         }
     }
 
@@ -1022,6 +1125,22 @@ final class InsertExecutor {
     private void storeInsertedRow(final Table table, final String fullyQualifiedName, final Row row,
                                   final DeferredInsertGuard guard) {
         new HybridKeyGuard(executor).refuseOrphanRow(table, fullyQualifiedName, row);
+        storeJudgedRow(table, fullyQualifiedName, row, guard);
+    }
+
+    /**
+     * Write one of the rows a statement stores in a single table, whose parents' keys {@code references} reads once
+     * for them all.
+     */
+    private void storeInsertedRow(final Table table, final String fullyQualifiedName, final Row row,
+                                  final DeferredInsertGuard guard, final HybridKeyGuard references) {
+        references.refuseOrphanRowOfStatement(table, fullyQualifiedName, row);
+        storeJudgedRow(table, fullyQualifiedName, row, guard);
+    }
+
+    /** Write a row its table's foreign keys have let by. */
+    private void storeJudgedRow(final Table table, final String fullyQualifiedName, final Row row,
+                                final DeferredInsertGuard guard) {
         if (executor.isDeferredApply()) {
             final TableStorage base = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
             final TransactionWriteSet writeSet = executor.getTransactionManager().getCurrentTransaction().getWriteSet();
@@ -1031,16 +1150,18 @@ final class InsertExecutor {
                     executor.getStorageEngine().isEnforceUniqueKey());
             rowGuard.validate(row);
             // An INSERT takes the table's lock where the table holds committed rows, and none on an empty one.
-            writeSet.recordInsert(fullyQualifiedName, row, base != null && base.getRowCount() > 0);
+            writeSet.recordInsert(fullyQualifiedName, row, base != null && base.holdsRowsNow());
         } else {
-            final int insertIndex = executor.getStorageEngine().getTableStorage(fullyQualifiedName).getRowCount();
-            executor.getStorageEngine().getTableStorage(fullyQualifiedName).insert(row);
+            final TableStorage stored = executor.getStorageEngine().getTableStorage(fullyQualifiedName);
+            final int insertIndex = stored.getRowCount();
+            new HybridKeyGuard(executor).refuseKeyOfOpenWrite(table, fullyQualifiedName, row);
+            stored.insert(row);
             if (executor.getTransactionManager().hasActiveTransaction()) {
-                executor.getTransactionManager().getCurrentTransaction().logInsert(fullyQualifiedName, insertIndex, row);
+                executor.getTransactionManager().getCurrentTransaction().logInsert(fullyQualifiedName, insertIndex,
+                    stored.getRowId(insertIndex), row);
             }
             if (executor.getStreamManager() != null) {
-                executor.getStreamManager().trackInsert(fullyQualifiedName, row,
-                    executor.getStorageEngine().getTableStorage(fullyQualifiedName).getRowId(insertIndex));
+                executor.getStreamManager().trackInsert(fullyQualifiedName, row, stored.getRowId(insertIndex));
             }
         }
     }
@@ -1116,15 +1237,22 @@ final class InsertExecutor {
             // for a transaction holding it, as INSERT OVERWRITE does - every one before any is emptied, so that a wait
             // on a later target runs the statement again over the targets as they were, not over its own half-done
             // truncation.
+            final HybridKeyGuard references = new HybridKeyGuard(executor);
+            final Map<String, List<Row>> replaced = new LinkedHashMap<>();
+            final Map<String, Table> overwritten = new LinkedHashMap<>();
             if (overwrite) {
                 final Set<String> truncated = new LinkedHashSet<>();
                 for (final FrostlakeParser.MultiInsertIntoContext into : allMultiInsertIntos(ctx)) {
                     final String tableName = intoName(into);
                     final String fqn = executor.getFullyQualifiedTableName(tableName);
                     if (truncated.add(fqn) && executor.getStorageEngine().getTableStorage(fqn).getRowCount() > 0) {
-                        executor.requireTableUnlocked(fqn,
-                            executor.getCatalog().resolveTableAsWritten(tableName, "Table").getName());
+                        final Table target = executor.getCatalog().resolveTableAsWritten(tableName, "Table");
+                        executor.requireTableUnlocked(fqn, target.getName());
+                        overwritten.put(fqn, target);
                     }
+                }
+                for (final Map.Entry<String, Table> target : overwritten.entrySet()) {
+                    replaced.put(target.getKey(), references.rowsToOverwrite(target.getValue(), target.getKey()));
                 }
                 for (final String fqn : truncated) {
                     executor.emptyTableContents(fqn);
@@ -1171,7 +1299,7 @@ final class InsertExecutor {
                     final String tableName = intoNames.get(into);
                     final Table target = executor.getCatalog().resolveTableAsWritten(tableName, "Table");
                     final String fqn = executor.getFullyQualifiedTableName(tableName);
-                    executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName);
+                    executor.requirePrivilege(Privilege.INSERT, "TABLE", tableName, "Table");
                     List<String> columnNames = VirtualColumns.writtenNames(target);
                     if (into.columnListOptional() != null) {
                         columnNames = new ArrayList<>();
@@ -1183,7 +1311,9 @@ final class InsertExecutor {
                     if (into.expressionList() != null) {
                         values = new ArrayList<>();
                         for (final FrostlakeParser.ExpressionContext exprCtx : into.expressionList().expression()) {
-                            values.add(routedValue(exprCtx, sourceTable, srcRow));
+                            final Object computed = routedValue(exprCtx, sourceTable, srcRow);
+                            QueryMemory.chargeValue(computed, srcRow);
+                            values.add(computed);
                         }
                     } else {
                         values = srcRow.getValues();
@@ -1202,7 +1332,15 @@ final class InsertExecutor {
                 }
             }
             logger.trace("Multi-table INSERT routed {} row insertion(s)", rowsInserted);
-            if (!overwrite) {
+            if (overwrite) {
+                for (final Map.Entry<String, Table> target : overwritten.entrySet()) {
+                    references.requireOverwritten(target.getValue(), target.getKey(), replaced.get(target.getKey()));
+                }
+                // Each target the statement emptied lists an INSERT_OVERWRITE version, as INSERT OVERWRITE does.
+                for (final String fqn : insertedInto.keySet()) {
+                    executor.noteStatementTarget(fqn, StreamVersionKind.INSERT_OVERWRITE);
+                }
+            } else {
                 // Every target writes a version, one no row reached too: it rewrote the table where the source was
                 // read rather than settled empty.
                 for (final Map.Entry<String, long[]> target : insertedInto.entrySet()) {
@@ -1404,6 +1542,7 @@ final class InsertExecutor {
                         scope.validateColumnScope(parsed);
                     } else {
                         scope.validateFunctionNames(parsed);
+                        scope.validateUdfArguments(parsed);
                     }
                 } catch (final RuntimeException unjudged) {
                     // A function the role may not use is refused as the statement compiles too.
@@ -1554,8 +1693,8 @@ final class InsertExecutor {
         final String column;
         if (columnNames != null && !columnNames.isEmpty() && slot < columnNames.size()) {
             column = columnNames.get(slot);
-        } else if (slot < table.getColumns().size()) {
-            column = table.getColumns().get(slot).getName();
+        } else if (slot < table.columnCount()) {
+            column = table.columnsView().get(slot).getName();
         } else {
             return failed;
         }

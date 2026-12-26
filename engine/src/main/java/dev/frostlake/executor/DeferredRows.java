@@ -17,6 +17,8 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.executor.operators.RowsProvider;
+import dev.frostlake.storage.ChunkBounds;
+import dev.frostlake.storage.ChunkDescribed;
 import dev.frostlake.storage.Row;
 
 import java.util.AbstractList;
@@ -27,7 +29,7 @@ import java.util.List;
  * source stage reads when the pipeline runs and which anything reading them while planning produces early.
  * Every operation reaches the produced list, so the rows can be read, replaced and appended as any list's.
  */
-final class DeferredRows extends AbstractList<Row> {
+final class DeferredRows extends AbstractList<Row> implements ChunkDescribed {
 
     private final RowsProvider rows;
 
@@ -45,6 +47,44 @@ final class DeferredRows extends AbstractList<Row> {
     @Override
     public Row get(final int index) {
         return produced().get(index);
+    }
+
+    /** The produced rows where they are a scan's that knows its chunks' statistics, else null. */
+    private ChunkDescribed described() {
+        final List<Row> produced = produced();
+        return produced instanceof ChunkDescribed ? (ChunkDescribed) produced : null;
+    }
+
+    @Override
+    public List<Object> keptBounds(final int column) {
+        final ChunkDescribed scan = described();
+        return scan == null ? null : scan.keptBounds(column);
+    }
+
+    @Override
+    public void keepBounds(final int column, final List<Object> leastAndGreatest) {
+        final ChunkDescribed scan = described();
+        if (scan != null) {
+            scan.keepBounds(column, leastAndGreatest);
+        }
+    }
+
+    @Override
+    public int chunks() {
+        final ChunkDescribed scan = described();
+        return scan == null ? 0 : scan.chunks();
+    }
+
+    @Override
+    public boolean describes(final int column) {
+        final ChunkDescribed scan = described();
+        return scan != null && scan.describes(column);
+    }
+
+    @Override
+    public ChunkBounds bounds(final int chunk, final int column) {
+        final ChunkDescribed scan = described();
+        return scan == null ? null : scan.bounds(chunk, column);
     }
 
     @Override

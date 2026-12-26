@@ -53,6 +53,9 @@ public class SelectStarModifiersTest extends BaseDatabaseTest {
     public void excludeAcceptsASingleColumnWithoutParens() {
         final ResultSet rs = engine.executeQuery("SELECT * EXCLUDE ab FROM sm");
         assertEquals(2, rs.getColumns().size());
+        assertEquals("AA", rs.getColumns().get(0).getName());
+        assertEquals("BC", rs.getColumns().get(1).getName());
+        assertEquals("1|3", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -83,5 +86,9 @@ public class SelectStarModifiersTest extends BaseDatabaseTest {
     public void plainStarIsUnaffected() {
         final ResultSet rs = engine.executeQuery("SELECT * FROM sm");
         assertEquals(3, rs.getColumns().size());
+        assertEquals("AA", rs.getColumns().get(0).getName());
+        assertEquals("AB", rs.getColumns().get(1).getName());
+        assertEquals("BC", rs.getColumns().get(2).getName());
+        assertEquals("1|2|3", rowsInAnyOrder(rs));
     }
 }

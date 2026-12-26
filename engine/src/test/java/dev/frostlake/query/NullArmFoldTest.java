@@ -58,6 +58,11 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 public class NullArmFoldTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE OR REPLACE TABLE na (i INT, v VARCHAR(5), d DATE, n NUMBER(10,2))");
@@ -121,6 +126,7 @@ public class NullArmFoldTest extends BaseDatabaseTest {
             + " UNION ALL SELECT 2, NULL FROM na");
         engine.execute("INSERT INTO nat (id, ob) SELECT 1, NULL FROM na"
             + " UNION ALL SELECT 2, NULL FROM na");
+        assertEquals("6 000", answerOf("SELECT COUNT(*) || ' ' || COUNT(va) || COUNT(ar) || COUNT(ob) FROM nat"));
     }
 
     /** A TRAILING NULL already behaved, and must keep behaving. */

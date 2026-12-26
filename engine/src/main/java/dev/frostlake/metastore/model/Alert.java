@@ -45,6 +45,8 @@ public class Alert extends SqlObject {
     private Boolean wasAutoSuspended;
     private int consecutiveFailures;
     private Instant nextScheduledTime;
+    /** What the alert watches while it is started, where it is an alert on new data. */
+    private volatile NewDataWatch newDataWatch;
     private final List<AlertExecution> history = new ArrayList<>();
     /** The parameters ALTER ALERT … SET gave the alert itself — session parameters, LOG_LEVEL and its kin — by name. */
     private final Map<String, String> parameters = new LinkedHashMap<>();
@@ -196,6 +198,21 @@ public class Alert extends SqlObject {
     /** Sets the next scheduled evaluation. */
     public void setNextScheduledTime(final Instant nextScheduledTime) {
         this.nextScheduledTime = nextScheduledTime;
+    }
+
+    /** What a started alert on new data watches, or null for any other alert. */
+    public NewDataWatch getNewDataWatch() {
+        return newDataWatch;
+    }
+
+    /** Sets what the alert watches; null stops the watch. */
+    public void setNewDataWatch(final NewDataWatch newDataWatch) {
+        this.newDataWatch = newDataWatch;
+    }
+
+    /** Ends a row of failures: an evaluation passed that ALERT_HISTORY does not list. */
+    public synchronized void resetConsecutiveFailures() {
+        consecutiveFailures = 0;
     }
 
     /** How many evaluations in a row have failed. */

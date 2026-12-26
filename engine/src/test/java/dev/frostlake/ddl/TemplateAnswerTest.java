@@ -30,9 +30,9 @@ public class TemplateAnswerTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anAnswerThatIsNoListOfColumns() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE tpl_st");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FILE FORMAT tpl_ff TYPE = CSV PARSE_HEADER = TRUE");
         stageLocalFile("tpl_st/a/", "clean.csv", "i,s,d\n1,x,2020-01-01\n");
         assertAnswer(

@@ -85,4 +85,17 @@ public class DateDiffBoundaryTest extends BaseDatabaseTest {
         assertEquals(1L, ql("SELECT DATEDIFF(MONTH, '2026-01-31'::DATE, '2026-02-01'::DATE)"));
         assertEquals(1L, ql("SELECT DATEDIFF(YEAR, '2025-12-31'::DATE, '2026-01-01'::DATE)"));
     }
+
+    /** Two zoned values count by their instants in the hour and smaller parts, west of Greenwich as east of it. */
+    @Test
+    public void zonedValuesCountByTheirInstantsOnEitherSideOfGreenwich() {
+        assertEquals(-8L, ql("SELECT DATEDIFF(HOUR, '2024-01-01 00:00:00 -08:00'::TIMESTAMP_TZ, "
+            + "'2024-01-01 00:00:00 +00:00'::TIMESTAMP_TZ)"));
+        assertEquals(8L, ql("SELECT DATEDIFF(HOUR, '2024-01-01 00:00:00 +08:00'::TIMESTAMP_TZ, "
+            + "'2024-01-01 00:00:00 +00:00'::TIMESTAMP_TZ)"));
+        assertEquals(-330L, ql("SELECT DATEDIFF(MINUTE, '2024-01-01 00:00:00 -05:30'::TIMESTAMP_TZ, "
+            + "'2024-01-01 00:00:00 +00:00'::TIMESTAMP_TZ)"));
+        assertEquals(0L, ql("SELECT DATEDIFF(SECOND, '2024-01-01 00:00:00 -08:00'::TIMESTAMP_TZ, "
+            + "'2024-01-01 03:00:00 -05:00'::TIMESTAMP_TZ)"));
+    }
 }

@@ -25,6 +25,9 @@ package dev.frostlake.executor.expressions;
 public class MultiColumnScalarSubqueryException extends RuntimeException {
     private static final long serialVersionUID = 1L;
 
+    /** The refusal's sentence after its compilation-error prefix and place. */
+    public static final String DETAIL = "Unsupported: Scalar subquery with multi-column SELECT clause.";
+
     public MultiColumnScalarSubqueryException(final String message) {
         super(message);
     }

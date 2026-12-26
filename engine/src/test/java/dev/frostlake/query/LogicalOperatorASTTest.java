@@ -74,7 +74,7 @@ public class LogicalOperatorASTTest extends BaseDatabaseTest {
         );
         final ResultSet rs = result.getResultSets().get(0);
 
-        assertEquals(4, rs.getRows().size()); // ids 1,2,3,4
+        assertEquals("1 ;; 2 ;; 3 ;; 4", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -90,7 +90,7 @@ public class LogicalOperatorASTTest extends BaseDatabaseTest {
         );
         final ResultSet rs = result.getResultSets().get(0);
 
-        assertEquals(4, rs.getRows().size()); // All except id=5
+        assertEquals("1 ;; 2 ;; 3 ;; 4", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -109,7 +109,7 @@ public class LogicalOperatorASTTest extends BaseDatabaseTest {
         );
         final ResultSet rs = result.getResultSets().get(0);
 
-        assertEquals(3, rs.getRows().size()); // ids 1,3,4 (age>20 in NYC/LA)
+        assertEquals("1 ;; 3 ;; 4", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -136,6 +136,7 @@ public class LogicalOperatorASTTest extends BaseDatabaseTest {
         // id=5: age=35 (>=18), BUT city=Chicago AND status=deleted ✗
 
         assertEquals(3, rs.getRows().size());
+        assertEquals("1 ;; 3 ;; 4", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -165,6 +166,7 @@ public class LogicalOperatorASTTest extends BaseDatabaseTest {
         // (id=2 would match if city='NYC' AND status='active', but it doesn't)
 
         assertEquals(4, rs.getRows().size());
+        assertEquals("1 ;; 3 ;; 4 ;; 5", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -182,7 +184,7 @@ public class LogicalOperatorASTTest extends BaseDatabaseTest {
         final ResultSet rs = result.getResultSets().get(0);
 
         // Double NOT = original condition
-        assertEquals(4, rs.getRows().size()); // age > 18: ids 1,3,4,5
+        assertEquals("1 ;; 3 ;; 4 ;; 5", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -202,5 +204,6 @@ public class LogicalOperatorASTTest extends BaseDatabaseTest {
         // id=4: age=22 (not>25), city=LA ✓, status=active ✓
 
         assertEquals(3, rs.getRows().size());
+        assertEquals("2 ;; 3 ;; 4", rowsInAnyOrder(rs));
     }
 }

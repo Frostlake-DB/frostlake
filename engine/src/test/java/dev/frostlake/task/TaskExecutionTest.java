@@ -142,14 +142,109 @@ public class TaskExecutionTest extends BaseDatabaseTest {
         assertEquals(3L, logCount());
     }
 
-    // A WHEN condition that cannot be evaluated skips the run (it must not execute unconditionally).
+    // A WHEN condition built of anything but comparisons, conversions and the task functions is refused as the
+    // task is created, whatever it would answer.
     @Test
-    public void whenEvaluationErrorSkipsRun() {
+    public void whenOfArithmeticIsRefusedAtCreate() {
+        engine.execute("CREATE TABLE tlog (v INTEGER)");
+        final String refusal = "Invalid expression for task condition expression. Only some data type conversions "
+            + "and the following functions are allowed: [SYSTEM$GET_PREDECESSOR_RETURN_VALUE, "
+            + "SYSTEM$PREDECESSORS_STATE, SYSTEM$STREAM_HAS_DATA, SYSTEM$TASK_COMPLETION_STATE]. Please see the "
+            + "documentation for more details.";
+        assertEquals(refusal, assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.execute("CREATE TASK t3 WAREHOUSE = COMPUTE_WH SCHEDULE = '60 MINUTE' WHEN 1 / 0 = 1 AS "
+                    + "INSERT INTO tlog VALUES (1)");
+            }
+        }).getMessage());
+        assertEquals(0, run("SHOW TASKS LIKE 'T3'").getRowCount());
+    }
+
+    // Arithmetic, another function, a list of values to be IN and a concatenation are refused alike; a conversion
+    // function is taken.
+    @Test
+    public void whenOfAnythingButComparisonsAndConversionsIsRefusedAtCreate() {
+        final String refusal = "Invalid expression for task condition expression. Only some data type conversions "
+            + "and the following functions are allowed: [SYSTEM$GET_PREDECESSOR_RETURN_VALUE, "
+            + "SYSTEM$PREDECESSORS_STATE, SYSTEM$STREAM_HAS_DATA, SYSTEM$TASK_COMPLETION_STATE]. Please see the "
+            + "documentation for more details.";
+        final String[] conditions = {"1 + 1 = 2", "CURRENT_DATE() > '2020-01-01'::DATE", "1 IN (1, 2)",
+            "'a' || 'b' = 'ab'"};
+        for (int i = 0; i < conditions.length; i++) {
+            final String create = "CREATE TASK tw" + i + " WAREHOUSE = COMPUTE_WH WHEN " + conditions[i]
+                + " AS SELECT 1";
+            assertEquals(refusal, assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute(create);
+                }
+            }, create).getMessage(), create);
+        }
+        engine.execute("CREATE TASK twc WAREHOUSE = COMPUTE_WH WHEN TO_BOOLEAN('true') AS SELECT 1");
+        assertEquals(1, run("SHOW TASKS LIKE 'TWC'").getRowCount());
+        assertEquals(1, run("SHOW TASKS LIKE 'TW%'").getRowCount());
+    }
+
+    // The same judgement meets a condition set later, and a function that is none of the allowed ones.
+    @Test
+    public void whenOfAnotherFunctionIsRefused() {
         Assumptions.assumeFalse(isLiveSnowflake(), TASK_EXECUTION);
         engine.execute("CREATE TABLE tlog (v INTEGER)");
-        engine.execute(
-            "CREATE TASK t3 SCHEDULE = '1 MINUTE' WHEN 1 / 0 = 1 AS INSERT INTO tlog VALUES (1)");
-        engine.execute("EXECUTE TASK t3");
+        engine.execute("CREATE TASK t5 SCHEDULE = '60 MINUTE' WHEN 1 = 1 AS INSERT INTO tlog VALUES (1)");
+        final String refusal = "Invalid expression for task condition expression. Only some data type conversions "
+            + "and the following functions are allowed: [SYSTEM$GET_PREDECESSOR_RETURN_VALUE, "
+            + "SYSTEM$PREDECESSORS_STATE, SYSTEM$STREAM_HAS_DATA, SYSTEM$TASK_COMPLETION_STATE]. Please see the "
+            + "documentation for more details.";
+        assertEquals(refusal, assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.execute("ALTER TASK t5 MODIFY WHEN 1 / 0 = 1");
+            }
+        }).getMessage());
+        assertEquals(refusal, assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.execute("CREATE TASK t6 SCHEDULE = '60 MINUTE' WHEN CURRENT_DATE() > '2020-01-01' AS "
+                    + "INSERT INTO tlog VALUES (1)");
+            }
+        }).getMessage());
+        engine.execute("ALTER TASK t5 MODIFY WHEN NOT (1 > 2) AND '1'::INT = 1 AND TRUE");
+        engine.execute("EXECUTE TASK t5");
+        assertEquals(1L, logCount());
+    }
+
+    // A WHEN condition that cannot be evaluated fails the run (it must not execute unconditionally): the run is
+    // listed FAILED with the condition's own error and code, and its statement never runs.
+    @Test
+    public void whenEvaluationErrorFailsRun() {
+        Assumptions.assumeFalse(isLiveSnowflake(), TASK_EXECUTION);
+        engine.execute("CREATE TABLE tlog (v INTEGER)");
+        engine.execute("CREATE TASK t4 WAREHOUSE = COMPUTE_WH SCHEDULE = '60 MINUTE' WHEN "
+            + "SYSTEM$STREAM_HAS_DATA('NOSUCH_STREAM') AS INSERT INTO tlog VALUES (2)");
+        engine.execute("EXECUTE TASK t4");
+        assertEquals(0L, logCount());
+        final ResultSet history = run("SELECT NAME, STATE, ERROR_CODE, ERROR_MESSAGE, QUERY_ID FROM "
+            + "TABLE(INFORMATION_SCHEMA.TASK_HISTORY(RESULT_LIMIT => 20)) ORDER BY NAME");
+        assertEquals(1, history.getRowCount());
+        assertEquals("T4", history.getRows().get(0).getValue(0));
+        assertEquals("FAILED", history.getRows().get(0).getValue(1));
+        assertEquals("001046", history.getRows().get(0).getValue(2));
+        assertEquals("SQL compilation error:\nInvalid value ['NOSUCH_STREAM'] for function "
+            + "'SYSTEM$STREAM_HAS_DATA', parameter 1: must be a valid stream name",
+            history.getRows().get(0).getValue(3));
+        // A condition that answers FALSE is still a skipped run, told apart from the failed one.
+        engine.execute("CREATE TABLE src (a INT)");
+        engine.execute("CREATE STREAM st ON TABLE src");
+        engine.execute("CREATE TASK t7 SCHEDULE = '60 MINUTE' WHEN SYSTEM$STREAM_HAS_DATA('ST') AS "
+            + "INSERT INTO tlog VALUES (3)");
+        engine.execute("EXECUTE TASK t7");
+        final ResultSet skipped = run("SELECT STATE, ERROR_CODE, ERROR_MESSAGE FROM "
+            + "TABLE(INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'T7'))");
+        assertEquals(1, skipped.getRowCount());
+        assertEquals("SKIPPED", skipped.getRows().get(0).getValue(0));
+        assertEquals("0040003", skipped.getRows().get(0).getValue(1));
+        assertEquals("Conditional expression for task evaluated to false.", skipped.getRows().get(0).getValue(2));
         assertEquals(0L, logCount());
     }
 

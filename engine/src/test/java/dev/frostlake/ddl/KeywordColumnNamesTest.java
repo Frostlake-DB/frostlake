@@ -67,12 +67,12 @@ public class KeywordColumnNamesTest extends BaseDatabaseTest {
     public void caseReadsQualifiedOnly() {
         assertEquals(3L, asLong("SELECT kw.case FROM kw"));
         // A bare leading `case` is the CASE expression's spot — live rejects it as a syntax error.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 12 unexpected 'FROM'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT case FROM kw");
             }
-        });
+        }).getMessage());
         // And the CASE expression itself is untouched.
         assertEquals("y", scalar("SELECT CASE WHEN 1 = 1 THEN 'y' ELSE 'n' END"));
     }
@@ -90,12 +90,12 @@ public class KeywordColumnNamesTest extends BaseDatabaseTest {
     @Test
     public void aTableMayBeNamedInnerButNotReadBareInFrom() {
         engine.execute("CREATE TABLE inner (a INTEGER)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 19 unexpected '<EOF>'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT a FROM inner");
             }
-        });
+        }).getMessage());
     }
 
     /** The join keywords stay keywords: only NAME positions admit them, never a bare table alias. */

@@ -16,11 +16,11 @@
 package dev.frostlake.metastore.model;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.EnumMap;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The network rules, network policies, password policies and secrets of one container — a schema, or the account
@@ -29,34 +29,46 @@ import java.util.concurrent.ConcurrentHashMap;
  */
 public final class SecurityObjectStore {
 
-    private final Map<SecurityObjectKind, Map<String, SecurityObject>> objects = new EnumMap<>(SecurityObjectKind.class);
-    private final Map<String, String> attachments = new ConcurrentHashMap<>();
+    /** The objects by kind and name; a kind has no map until its first object, the store none until its first. */
+    private Map<SecurityObjectKind, Map<String, SecurityObject>> objects;
+    /** The attachments, none until the first. */
+    private Map<String, String> attachments;
 
     /** An empty store. */
     public SecurityObjectStore() {
-        for (final SecurityObjectKind kind : SecurityObjectKind.values()) {
-            objects.put(kind, new ConcurrentHashMap<String, SecurityObject>());
-        }
+    }
+
+    private Map<String, SecurityObject> ofKind(final SecurityObjectKind kind) {
+        final Map<String, SecurityObject> held = objects == null ? null : objects.get(kind);
+        return held != null ? held : Collections.<String, SecurityObject>emptyMap();
     }
 
     /** The object of this kind and exact name, or null. */
-    public SecurityObject get(final SecurityObjectKind kind, final String name) {
-        return name == null ? null : objects.get(kind).get(name);
+    public synchronized SecurityObject get(final SecurityObjectKind kind, final String name) {
+        return name == null ? null : ofKind(kind).get(name);
     }
 
     /** Adds an object, replacing any of the same kind and name. */
-    public void add(final SecurityObject object) {
-        objects.get(object.getKind()).put(object.getName(), object);
+    public synchronized void add(final SecurityObject object) {
+        if (objects == null) {
+            objects = new EnumMap<>(SecurityObjectKind.class);
+        }
+        Map<String, SecurityObject> held = objects.get(object.getKind());
+        if (held == null) {
+            held = new HashMap<>();
+            objects.put(object.getKind(), held);
+        }
+        held.put(object.getName(), object);
     }
 
     /** Removes the object of this kind and exact name, answering it, or null when there was none. */
-    public SecurityObject remove(final SecurityObjectKind kind, final String name) {
-        return objects.get(kind).remove(name);
+    public synchronized SecurityObject remove(final SecurityObjectKind kind, final String name) {
+        return ofKind(kind).remove(name);
     }
 
     /** Every object of a kind. */
-    public List<SecurityObject> list(final SecurityObjectKind kind) {
-        return new ArrayList<>(objects.get(kind).values());
+    public synchronized List<SecurityObject> list(final SecurityObjectKind kind) {
+        return new ArrayList<>(ofKind(kind).values());
     }
 
     /**
@@ -71,22 +83,27 @@ public final class SecurityObjectStore {
     }
 
     /** What is attached under a key, e.g. the password policy of a user, or null. */
-    public String attachment(final String key) {
-        return attachments.get(key);
+    public synchronized String attachment(final String key) {
+        return attachments == null ? null : attachments.get(key);
     }
 
     /** Records an attachment. */
-    public void attach(final String key, final String value) {
+    public synchronized void attach(final String key, final String value) {
+        if (attachments == null) {
+            attachments = new HashMap<>();
+        }
         attachments.put(key, value);
     }
 
     /** Removes an attachment. */
-    public void detach(final String key) {
-        attachments.remove(key);
+    public synchronized void detach(final String key) {
+        if (attachments != null) {
+            attachments.remove(key);
+        }
     }
 
     /** Every attachment. */
-    public Map<String, String> attachments() {
-        return new HashMap<>(attachments);
+    public synchronized Map<String, String> attachments() {
+        return attachments == null ? new HashMap<String, String>() : new HashMap<>(attachments);
     }
 }

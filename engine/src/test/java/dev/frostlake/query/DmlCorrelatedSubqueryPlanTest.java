@@ -16,37 +16,37 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery in a DELETE's or an UPDATE's WHERE is judged as the statement compiles, before any row is
- * read, as a query's is: over a target of no row, of one and of two. A membership selecting its own aggregate beside
- * the outer row over a pruned scan is refused over each; a scalar subquery filtered by the outer row is read row by row
- * over a target of one row at most and refused over two; a membership the plan answers stays answered. An EXPLAIN of
- * the statement is refused alike, at the subquery's place after the EXPLAIN's words. Every answer is live-verified.
+ * A correlated subquery in a DELETE's or an UPDATE's WHERE is computed for each row of the target, over a target of no
+ * row, of one and of two: a membership selecting its own aggregate beside the outer row, a scalar subquery filtered by
+ * the outer row, and a keyed membership. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class DmlCorrelatedSubqueryPlanTest extends MeasuredCellsTestSupport {
 
     private void prepare() {
-        answer("CREATE OR REPLACE TABLE t0 (id INT, y INT)");
-        answer("CREATE OR REPLACE TABLE t1 (id INT, y INT)");
-        answer("CREATE OR REPLACE TABLE t2 (id INT, y INT)");
-        answer("CREATE OR REPLACE TABLE u55 (id INT, v INT)");
-        answer("INSERT INTO t1 VALUES (1, 0)");
-        answer("INSERT INTO t2 VALUES (1, 0), (2, 0)");
-        answer("INSERT INTO u55 VALUES (1, 10), (2, 20)");
+        engine.execute("CREATE OR REPLACE TABLE t0 (id INT, y INT)");
+        engine.execute("CREATE OR REPLACE TABLE t1 (id INT, y INT)");
+        engine.execute("CREATE OR REPLACE TABLE t2 (id INT, y INT)");
+        engine.execute("CREATE OR REPLACE TABLE u55 (id INT, v INT)");
+        engine.execute("INSERT INTO t1 VALUES (1, 0)");
+        engine.execute("INSERT INTO t2 VALUES (1, 0), (2, 0)");
+        engine.execute("INSERT INTO u55 VALUES (1, 10), (2, 20)");
     }
 
     @Test
-    public void anAggregateBesideTheOuterRowIsRefusedOverEveryTarget() {
+    public void anAggregateBesideTheOuterRowIsAnsweredOverEveryTarget() {
         prepare();
         for (final String t : new String[] {"t0", "t1", "t2"}) {
-            assertAnswer(unsupportedAt(31),
+            assertEngineAnswer("",
                 "SELECT id FROM " + t + " WHERE id IN (SELECT MAX(v) + " + t + ".id FROM u55 WHERE FALSE)");
-            assertAnswer(unsupportedAt(28),
+            assertEngineAnswer("0",
                 "DELETE FROM " + t + " WHERE id IN (SELECT MAX(v) + " + t + ".id FROM u55 WHERE FALSE)");
-            assertAnswer(unsupportedAt(41),
-                "EXPLAIN UPDATE " + t + " SET y = 1 WHERE id IN (SELECT MAX(v) + " + t + ".id FROM u55 WHERE FALSE)");
         }
     }
 
@@ -68,9 +68,13 @@ public class DmlCorrelatedSubqueryPlanTest extends MeasuredCellsTestSupport {
         assertAnswer("0", "DELETE FROM t0 WHERE id = (SELECT v FROM u55 WHERE u55.id = t0.id)");
         assertAnswer("", "SELECT id FROM t1 WHERE id = (SELECT v FROM u55 WHERE u55.id = t1.id)");
         assertAnswer("0", "DELETE FROM t1 WHERE id = (SELECT v FROM u55 WHERE u55.id = t1.id)");
-        assertAnswer(unsupportedAt(30), "SELECT id FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
-        assertAnswer(unsupportedAt(27), "DELETE FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
-        assertAnswer(unsupportedAt(40),
+        assertEngineAnswer("", "SELECT id FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
+        assertEngineAnswer("0", "DELETE FROM t2 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number "
+            + "of rows updated, number of multi-joined rows updated|null|null|null ;; "
+            + "1|1|[0]|Update|TEST_DB.TEST_SCHEMA.T2|null|null|null|null|null ;; 1|2|[1]|Filter|null|null|T2.ID = "
+            + "(SELECT v FROM u55 WHERE u55.id = t2.id)|null|null|null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.T2|nu"
+            + "ll|ID|1|1|1024",
             "EXPLAIN UPDATE t2 SET y = 1 WHERE id = (SELECT v FROM u55 WHERE u55.id = t2.id)");
     }
 }

@@ -20,6 +20,7 @@ import dev.frostlake.executor.PrivilegeRefusal;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlAccessControlError;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.parser.FrostlakeParser;
@@ -60,7 +61,7 @@ final class AccountPrivileges {
     }
 
     /**
-     * Refuses a DROP or a replacement of a role or a user the session does not own: {@code Insufficient privileges to
+     * Refuses a DROP, a change or a replacement of a role or a user the session does not own: {@code Insufficient privileges to
      * operate on role 'R'. Your primary role X must have OWNERSHIP granted on ROLE R.}, as the ownership refusals of
      * the other kinds read (documented: dropping either takes its OWNERSHIP).
      *
@@ -71,12 +72,98 @@ final class AccountPrivileges {
      */
     static void requirePrincipalOwnership(final QueryExecutor queryExecutor, final String kind, final String name,
                                           final String owner) {
+        requirePrincipalOwnership(queryExecutor, kind, name, name, owner);
+    }
+
+    /** As {@link #requirePrincipalOwnership(QueryExecutor, String, String, String)}, the name in full beside its own. */
+    static void requirePrincipalOwnership(final QueryExecutor queryExecutor, final String kind, final String name,
+                                          final String fullName, final String owner) {
         final SecurityManager security = queryExecutor.getSecurityManager();
         if (security == null || security.mayActAsPrincipalOwner(owner)) {
             return;
         }
         throw new RuntimeException(SqlAccessControlError.ownershipRequired(kind, name,
-            security.getSessionContext().getCurrentRole(), name));
+            security.getSessionContext().getCurrentRole(), fullName));
+    }
+
+    /**
+     * Refuses what the account's administrators alone may do, which no privilege passes on: {@code Insufficient
+     * privileges to operate on account '<ACCOUNT>'.}, no privilege named, as there is none to grant.
+     *
+     * @param queryExecutor the executor, for the session's rights
+     * @param catalog       the catalog, for the account's name
+     */
+    static void requireAdministrator(final QueryExecutor queryExecutor, final Catalog catalog) {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security == null || security.mayAdministerAccount()) {
+            return;
+        }
+        throw new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges("account",
+            catalog.getAccountLocator()));
+    }
+
+    /**
+     * Refuses a change to an object of the account the session does not own, as the ownership refusals of the kinds
+     * a schema holds read (see {@link QueryExecutor#requireOwnership}).
+     *
+     * @param queryExecutor the executor, for the session's rights
+     * @param kind          the object's kind, its words joined by underscores
+     * @param object        the object
+     */
+    static void requireOwnership(final QueryExecutor queryExecutor, final String kind, final SqlObject object) {
+        requireOwnership(queryExecutor, kind, object, object.getName());
+    }
+
+    /** As {@link #requireOwnership(QueryExecutor, String, SqlObject)}, for a schema's object and its name in full. */
+    static void requireOwnership(final QueryExecutor queryExecutor, final String kind, final SqlObject object,
+                                 final String fullName) {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security == null || security.actsAsOwner(object.getOwner())) {
+            return;
+        }
+        throw new RuntimeException(SqlAccessControlError.ownershipRequired(kind, object.getName(),
+            security.getSessionContext().getCurrentRole(), fullName));
+    }
+
+    /**
+     * Refuses a change to an object of the account that needs a privilege on it the session does not hold.
+     *
+     * @param queryExecutor the executor, for the session's rights
+     * @param privilege     the privilege the change needs
+     * @param kind          the object's kind, its words joined by underscores
+     * @param name          the object's name
+     * @param owner         the role that owns it, or null when none is recorded
+     */
+    static void requireOnObject(final QueryExecutor queryExecutor, final Privilege privilege, final String kind,
+                                final String name, final String owner) {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security == null
+                || security.holdsPrivilege(privilege, kind, name, owner)) {
+            return;
+        }
+        throw new PrivilegeRefusal(SqlAccessControlError.privilegeRequired(kind, name,
+            security.getSessionContext().getCurrentRole(), security.getSessionContext().isSecondaryRolesInUse(),
+            privilege.name().replace('_', ' '), name));
+    }
+
+    /**
+     * Refuses a change to a user that needs MODIFY on it, whoever the user is.
+     *
+     * @param queryExecutor the executor, for the session's rights
+     * @param user          the user changed
+     */
+    static void requireModifyOnUser(final QueryExecutor queryExecutor, final User user) {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security == null || security.mayModifyUser(user.getName(), user.getOwner())) {
+            return;
+        }
+        throw modifyRequired(security, user);
+    }
+
+    private static PrivilegeRefusal modifyRequired(final SecurityManager security, final User user) {
+        return new PrivilegeRefusal(SqlAccessControlError.privilegeRequired("USER", user.getName(),
+            security.getSessionContext().getCurrentRole(), security.getSessionContext().isSecondaryRolesInUse(),
+            "MODIFY", user.getName()));
     }
 
     /**
@@ -99,9 +186,7 @@ final class AccountPrivileges {
         if (executing != null && executing.equals(user.getName().toUpperCase(Locale.ROOT)) && ownChange(action)) {
             return;
         }
-        throw new PrivilegeRefusal(SqlAccessControlError.privilegeRequired("USER", user.getName(),
-            security.getSessionContext().getCurrentRole(), security.getSessionContext().isSecondaryRolesInUse(),
-            "MODIFY", user.getName()));
+        throw modifyRequired(security, user);
     }
 
     /**

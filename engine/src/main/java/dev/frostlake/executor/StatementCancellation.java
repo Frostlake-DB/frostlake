@@ -15,6 +15,9 @@
  */
 package dev.frostlake.executor;
 
+import dev.frostlake.config.EngineConfig;
+import dev.frostlake.security.SecurityManager;
+import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionSettings;
 
 import java.util.HashMap;
@@ -25,10 +28,11 @@ import java.util.Set;
 /**
  * What can end a running statement before its answer: its session's STATEMENT_TIMEOUT_IN_SECONDS, a driver's query
  * timeout, a cancel — the driver's {@code Statement.cancel()} or SYSTEM$CANCEL_QUERY — from another thread, and
- * another session's SYSTEM$ABORT_SESSION of its session (see {@link SessionSettings#isAborted()}). One
- * is pinned per outermost statement, as the statement's clock is, and the engine's long-running points call
- * {@link #check()}: the operator pipeline between stages, a join's rows, SYSTEM$WAIT, GENERATOR, a block's loops and
- * each statement a block runs. A timeout of zero is the longest, seven days (live-verified).
+ * another session's SYSTEM$ABORT_SESSION of its session (see {@link SessionSettings#isAborted()}), and a heap nearly
+ * full of what it holds (see {@link HeapGuard}). One is pinned per outermost statement, as the statement's clock is,
+ * and the engine's long-running points call {@link #check()}: the operator pipeline between stages, a join's rows,
+ * SYSTEM$WAIT, GENERATOR, a block's loops and each statement a block runs. A timeout of zero is the longest, seven
+ * days.
  *
  * <p>Setting the flag takes no lock, so a cancel never waits behind the statement it cancels.
  */
@@ -42,8 +46,13 @@ public final class StatementCancellation {
     /** One less than the calls of {@link #tick()} between two checks, a power of two. */
     private static final int TICK_MASK = 1023;
 
-    /** The calls of {@link #tick()} so far, counted without a lock. */
-    private static int ticks;
+    /** Each thread's calls of {@link #tick()} so far: a count of its own, which no other thread writes. */
+    private static final ThreadLocal<int[]> TICKS = new ThreadLocal<int[]>() {
+        @Override
+        protected int[] initialValue() {
+            return new int[1];
+        }
+    };
 
     private static final ThreadLocal<StatementCancellation> PINNED = new ThreadLocal<StatementCancellation>();
 
@@ -64,8 +73,19 @@ public final class StatementCancellation {
     private volatile long started;
     private volatile long sessionSeconds;
     private volatile String queryId;
+    /** The user who runs the statement and the warehouse it runs on, or null while neither is known. */
+    private volatile String user;
+    private volatile String warehouse;
     /** The settings of the session the statement runs in, or null for a statement of none. */
     private volatile SessionSettings session;
+    /** What a {@link HeapGuard} stopped the statement for - see {@link #stopForMemory} - or null. */
+    private volatile long[] memoryStop;
+    /** How many pieces of work that run to their end are open (see {@link #beginWhole}); the statement's thread's. */
+    private volatile int wholes;
+    /** The statement this one runs inside of on the same thread, another engine's, or null. */
+    private StatementCancellation around;
+    /** What a {@link HeapGuard} watches the statement by, or null. */
+    private GuardedStatement guarded;
 
     /**
      * A token for one statement.
@@ -81,6 +101,11 @@ public final class StatementCancellation {
         canceled = true;
     }
 
+    /** Whether the statement was canceled, rather than out of its time (see {@link #isOver}). */
+    public boolean isCanceled() {
+        return canceled;
+    }
+
     /**
      * Hand the next statement this thread runs a driver's token; null takes an offer back.
      *
@@ -91,6 +116,27 @@ public final class StatementCancellation {
             OFFERED.remove();
         } else {
             OFFERED.set(token);
+        }
+    }
+
+    /**
+     * The token {@link #offer} handed the next statement of this thread.
+     *
+     * @return the token, or null
+     */
+    public static StatementCancellation offered() {
+        return OFFERED.get();
+    }
+
+    /**
+     * Refuse the request that comes to its turn on this thread where the token {@link #offer} handed it was
+     * canceled while it waited - for its session, its connection or the engine: a statement that has no check on
+     * its way, a short INSERT, would otherwise run to its end although it was canceled before it began.
+     */
+    public static void refuseCanceledBeforeItsTurn() {
+        final StatementCancellation offered = OFFERED.get();
+        if (offered != null && offered.canceled) {
+            throw StatementCanceledException.canceled();
         }
     }
 
@@ -110,8 +156,81 @@ public final class StatementCancellation {
         token.started = System.nanoTime();
         token.sessionSeconds = sessionTimeoutSeconds > 0 ? sessionTimeoutSeconds : LONGEST_SECONDS;
         token.session = session;
+        token.around = displaced;
         PINNED.set(token);
         return displaced;
+    }
+
+    /**
+     * Has the statement just pinned watched as the heap fills (see {@link HeapGuard}).
+     *
+     * @param config the engine's configuration
+     */
+    static void guard(final EngineConfig config) {
+        final StatementCancellation token = PINNED.get();
+        token.guarded = HeapGuard.began(token, config, token.session);
+    }
+
+    /**
+     * Begins a piece of work of the pinned statement that a nearly full heap does not stop half-way, a commit; it ends
+     * with {@link #endWhole}.
+     *
+     * @return the statement, or null when none is pinned
+     */
+    public static StatementCancellation beginWhole() {
+        final StatementCancellation token = PINNED.get();
+        if (token != null) {
+            token.wholes = token.wholes + 1;
+        }
+        return token;
+    }
+
+    /**
+     * Ends what {@link #beginWhole} began.
+     *
+     * @param token what it answered
+     */
+    public static void endWhole(final StatementCancellation token) {
+        if (token != null) {
+            token.wholes = token.wholes - 1;
+        }
+    }
+
+    /** Whether the heap's guard may stop the statement now: it is not stopped yet, nor in work that runs to its end. */
+    boolean mayStopForMemory() {
+        return memoryStop == null && !canceled && wholes == 0;
+    }
+
+    /**
+     * Stops the statement for the memory it holds, from any thread. The sentence it is refused with is put together
+     * as it ends: a heap this full may have no room for it now.
+     *
+     * @param percent how many percent of the heap are in use
+     * @param maxMb   the megabytes the heap may hold
+     * @param heldMb  about how many of them the statement holds
+     */
+    void stopForMemory(final long percent, final long maxMb, final long heldMb) {
+        memoryStop = new long[] {percent, maxMb, heldMb};
+    }
+
+    /** Whether the heap's guard stopped the statement. */
+    boolean isStoppedForMemory() {
+        return memoryStop != null;
+    }
+
+    /** The query ID the statement runs under, or null. */
+    String ownQueryId() {
+        return queryId;
+    }
+
+    /** What the statement, or one it runs inside of, was stopped with for its memory, where it may end now. */
+    private long[] memoryStop() {
+        for (StatementCancellation token = this; token != null; token = token.around) {
+            if (token.memoryStop != null && wholes == 0) {
+                return token.memoryStop;
+            }
+        }
+        return null;
     }
 
     /**
@@ -121,6 +240,10 @@ public final class StatementCancellation {
      */
     static void end(final StatementCancellation displaced) {
         final StatementCancellation token = PINNED.get();
+        if (token != null) {
+            HeapGuard.ended(token.guarded);
+            token.guarded = null;
+        }
         if (token != null && token.queryId != null) {
             synchronized (RUNNING) {
                 RUNNING.remove(token.queryId);
@@ -136,14 +259,18 @@ public final class StatementCancellation {
     /**
      * Record the query ID the pinned statement runs under, so SYSTEM$CANCEL_QUERY can find it.
      *
-     * @param id the query ID
+     * @param id        the query ID
+     * @param user      the user who runs it
+     * @param warehouse the warehouse it runs on, or null
      */
-    static void runningAs(final String id) {
+    static void runningAs(final String id, final String user, final String warehouse) {
         final StatementCancellation token = PINNED.get();
         if (token == null || id == null) {
             return;
         }
         token.queryId = id;
+        token.user = user;
+        token.warehouse = warehouse;
         synchronized (RUNNING) {
             RUNNING.put(id, token);
         }
@@ -202,17 +329,18 @@ public final class StatementCancellation {
     /**
      * Cancel the running statement a query ID names.
      *
-     * @param id the query ID
-     * @return whether one was running under it
+     * @param id       the query ID
+     * @param security what decides whether the caller may cancel it, or null for an engine without checks
+     * @return whether one the caller may cancel was running under it
      */
-    static boolean cancelRunning(final String id) {
+    static boolean cancelRunning(final String id, final SecurityManager security) {
         final Set<String> ahead = CANCELED_AHEAD.get();
         if (ahead != null && ahead.remove(id)) {
             // Canceled as the request was read; it may have ended since, which is what the cancel did.
-            cancelNow(id);
+            cancelNow(id, security);
             return true;
         }
-        return cancelNow(id);
+        return cancelNow(id, security);
     }
 
     /**
@@ -220,10 +348,11 @@ public final class StatementCancellation {
      * for the engine: the request's SYSTEM$CANCEL_QUERY of that ID answers in its turn that it terminated it, once the
      * statement may have ended.
      *
-     * @param id the query ID
+     * @param id       the query ID
+     * @param security what decides whether the caller may cancel it
      */
-    static void cancelAhead(final String id) {
-        if (!cancelNow(id)) {
+    static void cancelAhead(final String id, final SecurityManager security) {
+        if (!cancelNow(id, security)) {
             return;
         }
         Set<String> ahead = CANCELED_AHEAD.get();
@@ -258,13 +387,49 @@ public final class StatementCancellation {
         }
     }
 
-    /** Cancel the running statement a query ID names; whether one was running under it. */
-    private static boolean cancelNow(final String id) {
+    /**
+     * Cancel for a session what a query ID names, from any thread and without waiting for anything: the statement
+     * running under it, or - where none runs under it - the request a client submitted under it that has not come
+     * to run. Whether the session may is judged as the session, with its user and its roles, as its
+     * SYSTEM$CANCEL_QUERY of that ID is judged.
+     *
+     * @param id          the query ID
+     * @param submitted   the token of the request submitted under that ID and not answered yet, or null for none
+     * @param submittedBy the user who submitted it
+     * @param security    what decides whether the session may cancel it
+     * @param session     the settings of the session that cancels
+     * @return whether a statement or a request the session may cancel was there to cancel
+     */
+    public static boolean cancelFor(final String id, final StatementCancellation submitted, final String submittedBy,
+                                    final SecurityManager security, final SessionSettings session) {
+        final SessionContext context = security.getSessionContext();
+        final SessionSettings bound = context.getBoundSettings();
+        context.bindSettings(session);
+        try {
+            if (cancelNow(id, security)) {
+                return true;
+            }
+            if (submitted == null || !security.mayCancelQuery(submittedBy, null)) {
+                return false;
+            }
+            submitted.cancel();
+            return true;
+        } finally {
+            if (bound == null) {
+                context.unbindSettings();
+            } else {
+                context.bindSettings(bound);
+            }
+        }
+    }
+
+    /** Cancel the running statement a query ID names; whether one the caller may cancel was running under it. */
+    private static boolean cancelNow(final String id, final SecurityManager security) {
         final StatementCancellation token;
         synchronized (RUNNING) {
             token = RUNNING.get(id);
         }
-        if (token == null) {
+        if (token == null || security != null && !security.mayCancelQuery(token.user, token.warehouse)) {
             return false;
         }
         token.cancel();
@@ -288,7 +453,7 @@ public final class StatementCancellation {
      * @return whether it is over
      */
     public boolean isOver() {
-        if (canceled || session != null && session.isAborted()) {
+        if (canceled || session != null && session.isAborted() || memoryStop() != null) {
             return true;
         }
         final long elapsed = System.nanoTime() - started;
@@ -297,12 +462,14 @@ public final class StatementCancellation {
     }
 
     /**
-     * {@link #check()} once in every few thousand calls: what a loop over rows calls for each, at the cost of a
-     * count. The count is shared by every thread and kept without a lock, so a thread may check a little sooner or
-     * later than the interval; it never checks another thread's statement.
+     * {@link #check()} once in every thousand or so calls: what a loop over rows calls for each, at the cost of a
+     * count. Each thread counts its own calls, so the row loops of statements that run beside each other write
+     * nothing in common, and a statement is checked after that many rows of its own however many others run. While a
+     * statement stopped for its memory is still to end every call checks: a thousand rows may hold what is left.
      */
     public static void tick() {
-        if ((++ticks & TICK_MASK) == 0) {
+        final int[] ticks = TICKS.get();
+        if ((++ticks[0] & TICK_MASK) == 0 || HeapGuard.isStopping()) {
             check();
         }
     }
@@ -318,6 +485,10 @@ public final class StatementCancellation {
         }
         if (token.canceled || token.session != null && token.session.isAborted()) {
             throw StatementCanceledException.canceled();
+        }
+        final long[] memoryStop = token.memoryStop();
+        if (memoryStop != null) {
+            throw StatementCanceledException.stoppedForMemory(memoryStop[0], memoryStop[1], memoryStop[2]);
         }
         final long elapsed = System.nanoTime() - token.started;
         if (token.driverSeconds > 0 && elapsed >= token.driverSeconds * NANOS_PER_SECOND) {

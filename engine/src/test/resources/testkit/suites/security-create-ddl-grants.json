@@ -10,12 +10,16 @@
       {"sql": "CREATE ROLE IF NOT EXISTS app_role"},
       {"sql": "GRANT CREATE VIEW ON SCHEMA PUBLIC TO ROLE app_role"},
       {"sql": "GRANT CREATE STREAM ON SCHEMA PUBLIC TO ROLE app_role"},
-      {"sql": "GRANT CREATE MASKING POLICY ON SCHEMA PUBLIC TO ROLE app_role"}
+      {"sql": "GRANT CREATE MASKING POLICY ON SCHEMA PUBLIC TO ROLE app_role"},
+      {"sql": "SHOW GRANTS TO ROLE app_role"},
+      {"sql": "SELECT DISTINCT \"privilege\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"granted_on\" = 'SCHEMA' AND \"name\" = 'DB.PUBLIC'", "expect": {"rows": [["CREATE VIEW"], ["CREATE STREAM"], ["CREATE MASKING POLICY"]]}}
     ]},
     {"name": "a-multi-word-global-privilege-grant-no-longer-throws", "steps": [
       {"sql": "CREATE ROLE IF NOT EXISTS app_role"},
       {"sql": "GRANT CREATE DATABASE ON ACCOUNT TO ROLE app_role"},
-      {"sql": "GRANT MONITOR USAGE ON ACCOUNT TO ROLE app_role"}
+      {"sql": "GRANT MONITOR USAGE ON ACCOUNT TO ROLE app_role"},
+      {"sql": "SHOW GRANTS TO ROLE app_role"},
+      {"sql": "SELECT DISTINCT \"privilege\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"granted_on\" = 'ACCOUNT' AND \"privilege\" IN ('CREATE DATABASE', 'MONITOR USAGE')", "expect": {"rows": [["CREATE DATABASE"], ["MONITOR USAGE"]]}}
     ]},
     {"name": "the-system-user-bypasses-the-create-checks", "steps": [
       {"sql": "CREATE DATABASE IF NOT EXISTS db"},

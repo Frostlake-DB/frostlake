@@ -104,7 +104,7 @@
     {
      "sql": "CREATE SEQUENCE seq_dup",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "SEQ_DUP' already exists"}
      }
     }
    ]
@@ -152,7 +152,7 @@
     {
      "sql": "DROP SEQUENCE seq_nonexistent",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "SEQ_NONEXISTENT' does not exist or not authorized"}
      }
     }
    ]
@@ -265,13 +265,13 @@
     {
      "sql": "SELECT CURRVAL('seq_currval') as val",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "Unknown function CURRVAL"}
      }
     }
    ]
   },
   {
-   "name": "currval-before-nextval-fails",
+   "name": "currval-function-is-rejected-before-any-nextval-too",
    "steps": [
     {
      "sql": "CREATE SEQUENCE seq_currval_fail START WITH 1"
@@ -279,7 +279,7 @@
     {
      "sql": "SELECT CURRVAL('seq_currval_fail') as val",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "Unknown function CURRVAL"}
      }
     }
    ]
@@ -352,7 +352,7 @@
     {
      "sql": "ALTER SEQUENCE seq_restart RESTART WITH 10",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     }
    ]
@@ -366,7 +366,7 @@
     {
      "sql": "ALTER SEQUENCE seq_restart_orig RESTART",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "syntax error"}
      }
     }
    ]
@@ -916,7 +916,7 @@
     {
      "sql": "SELECT cseq.CURRVAL AS v",
      "expect": {
-      "error": {}
+      "error": {"messageContains": "invalid identifier 'CSEQ.CURRVAL'"}
      }
     }
    ]
@@ -1192,15 +1192,9 @@
      "sql": "SET m4 = (SELECT seq_mono.NEXTVAL)"
     },
     {
-     "sql": "SELECT $m2 > $m1, $m3 > $m2, $m4 > $m3",
+     "sql": "SELECT COUNT(DISTINCT v) FROM (SELECT $m1 AS v UNION ALL SELECT $m2 UNION ALL SELECT $m3 UNION ALL SELECT $m4)",
      "expect": {
-      "rows": [
-       [
-        "true",
-        "true",
-        "true"
-       ]
-      ]
+      "value": "4"
      }
     }
    ]

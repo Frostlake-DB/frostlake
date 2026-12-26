@@ -15,16 +15,21 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * An aggregate a subquery writes over its own row and the outer one is the subquery's, so the outer name it
- * reads is held to the enclosing query's grouping, and in the subquery's WHERE it is refused with the outer
- * name echoed as a correlation: {@code MAX(CORRELATION(FZ.ID) + G.V)}. That refusal is the subquery's own,
- * reported ahead of a name an aggregate of its select list reads; a QUALIFY with no window function and an
- * operand of the wrong type are reported ahead of both. Every cell is live-verified.
+ * An aggregate a subquery writes over its own row and the outer one is the subquery's, so the outer name it reads is
+ * held to the enclosing query's grouping, and in the subquery's WHERE it is refused with the outer name echoed as a
+ * correlation: {@code MAX(CORRELATION(FZ.ID) + G.V)}. That refusal is the subquery's own, reported ahead of a name an
+ * aggregate of its select list reads; a QUALIFY with no window function and an operand of the wrong type are reported
+ * ahead of both. Over a name the enclosing query groups by, or over a query that does not group, the aggregate is
+ * computed for each outer row. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedAggregateEchoTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -88,10 +93,11 @@ public class CorrelatedAggregateEchoTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression"},
             {"SELECT MAX(id), (SELECT MAX(fz.id + g.v) FROM g) FROM fz",
                 "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression"},
-            {"SELECT id, (SELECT MAX(fz.id + g.v) FROM g) FROM fz GROUP BY id ORDER BY id", unsupportedAt(12)},
+            {"SELECT id, (SELECT MAX(fz.id + g.v) FROM g) FROM fz GROUP BY id ORDER BY id",
+                "5|65 ;; 7|67", ENGINE_ONLY},
             {"SELECT id FROM fz GROUP BY id HAVING (SELECT MAX(fz.id + g.v) FROM g) > 55 ORDER BY id",
-                unsupportedAt(38)},
-            {"SELECT id, (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY id", unsupportedAt(12)},
+                "5 ;; 7", ENGINE_ONLY},
+            {"SELECT id, (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY id", "5|65 ;; 7|67", ENGINE_ONLY},
             {"SELECT b FROM fz GROUP BY b HAVING EXISTS (SELECT MAX(fz.id + g.v) FROM g)",
                 "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression"},
             {"SELECT b FROM fz GROUP BY b HAVING 55 IN (SELECT MAX(fz.id + g.v) FROM g)",
@@ -115,7 +121,8 @@ public class CorrelatedAggregateEchoTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 27 | 'FZ.ID' in select clause is "
                     + "neither an aggregate nor in the group by clause."},
             {"SELECT b, (SELECT MAX(id + v) FROM g g2) FROM fz GROUP BY b", "true|66 ;; false|66"},
-            {"SELECT b, (SELECT MAX(b::INT + v) FROM g) FROM fz GROUP BY b ORDER BY b", unsupportedAt(11)},
+            {"SELECT b, (SELECT MAX(b::INT + v) FROM g) FROM fz GROUP BY b ORDER BY b",
+                "false|60 ;; true|61", ENGINE_ONLY},
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT MAX(g.v + nope) FROM g) > 55",
                 "REFUSED SQL compilation error: error line 1 at position 53 | invalid identifier 'NOPE'"},
             {"SELECT b FROM fz GROUP BY b QUALIFY (SELECT MAX(fz.id + g.v) FROM g) > 55",

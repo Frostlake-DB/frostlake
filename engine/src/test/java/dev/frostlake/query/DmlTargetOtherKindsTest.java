@@ -26,26 +26,26 @@ public class DmlTargetOtherKindsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aMaterializedViewADynamicTableOrAStream() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE base_t (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO base_t VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW base_v AS SELECT a FROM base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW base_mv AS SELECT a FROM base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STREAM base_s ON TABLE base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE DYNAMIC TABLE base_dt TARGET_LAG = '1 day' WAREHOUSE = COMPUTE_WH AS SELECT a FROM "
                 + "base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE EVENT TABLE base_et");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_u (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_w (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | MERGE operations are not allowed on materialized views",
@@ -176,20 +176,20 @@ public class DmlTargetOtherKindsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aQualifiedOrAJoinedDynamicTable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE base_t (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO base_t VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW base_v AS SELECT a FROM base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STREAM base_s ON TABLE base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE DYNAMIC TABLE base_dt TARGET_LAG = '1 day' WAREHOUSE = COMPUTE_WH AS SELECT a FROM "
                 + "base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE EVENT TABLE base_et");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_w (a INT)");
         assertAnswer(
             "REFUSED SQL Compilation error: Invalid Operation INSERT on Dynamic Table",

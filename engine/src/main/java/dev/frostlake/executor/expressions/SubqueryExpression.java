@@ -26,6 +26,7 @@ public class SubqueryExpression implements Expression {
     private boolean existence;
     private boolean negatedExistence;
     private boolean lateral;
+    private boolean nullExtended;
 
     public SubqueryExpression(final String subquery) {
         this.subquery = subquery;
@@ -57,6 +58,15 @@ public class SubqueryExpression implements Expression {
 
     public void setLateral(final boolean lateral) {
         this.lateral = lateral;
+    }
+
+    /** Whether this is a LATERAL item a LEFT JOIN extends with NULLs. */
+    public boolean isNullExtended() {
+        return nullExtended;
+    }
+
+    public void setNullExtended(final boolean nullExtended) {
+        this.nullExtended = nullExtended;
     }
 
     public String getSubquery() {
@@ -99,6 +109,20 @@ public class SubqueryExpression implements Expression {
      * @return true when a subquery occurs in it
      */
     public static boolean occursIn(final Expression expression) {
+        // Asked of an operand once for each row that builds its expression anew: a leaf, a cast and an operation of
+        // two operands are read without a walk.
+        if (expression.getClass() == LiteralExpression.class
+                || expression.getClass() == ColumnReferenceExpression.class) {
+            return false;
+        }
+        if (expression.getClass() == CastExpression.class) {
+            return occursIn(((CastExpression) expression).getExpression());
+        }
+        if (expression.getClass() == BinaryOperationExpression.class
+                && ((BinaryOperationExpression) expression).getEscape() == null) {
+            return occursIn(((BinaryOperationExpression) expression).getLeft())
+                || occursIn(((BinaryOperationExpression) expression).getRight());
+        }
         final SubqueryCollectWalk walk = new SubqueryCollectWalk();
         expression.accept(walk);
         return !walk.subqueries().isEmpty();

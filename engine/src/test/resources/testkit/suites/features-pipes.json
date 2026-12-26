@@ -88,7 +88,7 @@
       {"sql": "SHOW PIPES LIKE 'test_pipe'", "expect": {"rowCount": 0}}
     ]},
     {"name": "drop-non-existent-pipe", "steps": [
-      {"sql": "DROP PIPE non_existent_pipe", "expect": {"error": {}}}
+      {"sql": "DROP PIPE non_existent_pipe", "expect": {"error": {"messageContains": "NON_EXISTENT_PIPE' does not exist or not authorized"}}}
     ]},
     {"name": "show-pipes", "steps": [
       {"sql": "CREATE STAGE ps"},
@@ -117,13 +117,13 @@
       {"sql": "DESCRIBE PIPE detailed_pipe", "expect": {"rowCount": 1}}
     ]},
     {"name": "describe-non-existent-pipe", "steps": [
-      {"sql": "DESCRIBE PIPE non_existent_pipe", "expect": {"error": {}}}
+      {"sql": "DESCRIBE PIPE non_existent_pipe", "expect": {"error": {"messageContains": "NON_EXISTENT_PIPE' does not exist or not authorized"}}}
     ]},
     {"name": "create-pipe-duplicate-name", "steps": [
       {"sql": "CREATE STAGE ps"},
       {"sql": "CREATE TABLE target (id INTEGER)"},
       {"sql": "CREATE PIPE duplicate_pipe AS COPY INTO target FROM @ps"},
-      {"sql": "CREATE PIPE duplicate_pipe AS COPY INTO target FROM @ps", "expect": {"error": {}}}
+      {"sql": "CREATE PIPE duplicate_pipe AS COPY INTO target FROM @ps", "expect": {"error": {"messageContains": "DUPLICATE_PIPE' already exists"}}}
     ]},
     {"name": "pipe-with-complex-copy-statement", "steps": [
       {"sql": "CREATE STAGE ps"},
@@ -145,8 +145,8 @@
       {"sql": "DROP INTEGRATION my_error_integration"}
     ]},
     {"name": "alter-non-existent-pipe", "steps": [
-      {"sql": "ALTER PIPE non_existent_pipe SET PIPE_EXECUTION_PAUSED = TRUE", "expect": {"error": {}}},
-      {"sql": "ALTER PIPE non_existent_pipe SET PIPE_EXECUTION_PAUSED = FALSE", "expect": {"error": {}}}
+      {"sql": "ALTER PIPE non_existent_pipe SET PIPE_EXECUTION_PAUSED = TRUE", "expect": {"error": {"messageContains": "NON_EXISTENT_PIPE' does not exist or not authorized"}}},
+      {"sql": "ALTER PIPE non_existent_pipe SET PIPE_EXECUTION_PAUSED = FALSE", "expect": {"error": {"messageContains": "NON_EXISTENT_PIPE' does not exist or not authorized"}}}
     ]},
     {"name": "pipe-status-tracking", "steps": [
       {"sql": "CREATE STAGE ps"},
@@ -207,7 +207,7 @@
       {"sql": "SELECT CONTAINS(SYSTEM$PIPE_STATUS('status_json_pipe'), 'PAUSED')", "expect": {"value": "true"}}
     ]},
     {"name": "system-pipe-status-unknown-pipe-errors", "steps": [
-      {"sql": "SELECT SYSTEM$PIPE_STATUS('no_such_pipe')", "expect": {"error": {}}}
+      {"sql": "SELECT SYSTEM$PIPE_STATUS('no_such_pipe')", "expect": {"error": {"messageContains": "no_such_pipe' does not exist or not authorized"}}}
     ]},
     {"name": "create-or-replace-pipe", "steps": [
       {"sql": "CREATE STAGE ps"},
@@ -229,7 +229,7 @@
       {"sql": "SELECT CONTAINS(\"definition\", '@ps'), CONTAINS(\"definition\", '@ps2') FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
        "expect": {"rows": [["true", "false"]]}}
     ]},
-    {"name": "drop-pipe-if-exists", "steps": [
+    {"name": "drop-pipe-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "DROP PIPE IF EXISTS missing_pipe"}
     ]},
     {"name": "show-pipes-like", "steps": [

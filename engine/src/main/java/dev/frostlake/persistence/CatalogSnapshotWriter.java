@@ -17,7 +17,6 @@
 package dev.frostlake.persistence;
 
 import dev.frostlake.metastore.Catalog;
-import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.StreamSources;
@@ -148,11 +147,12 @@ final class CatalogSnapshotWriter {
             snapshot.databases.add(saveDatabase(catalog, db, storageEngine, tableData));
         }
         // And the dropped ones UNDROP can still restore
-        snapshot.droppedObjects = DroppedObjectSnapshots.save(catalog, storageEngine);
+        snapshot.droppedObjects = DroppedObjectSnapshots.save(catalog, storageEngine, tableData.rowsWriter());
 
         snapshot.securityObjects = SecurityObjectSnapshots.save(catalog.getSecurityObjects());
         snapshot.securityAttachments = new HashMap<>(catalog.getSecurityObjects().attachments());
         RestCatalogSnapshots.saveCatalog(catalog, snapshot);
+        snapshot.accountObjects = AccountObjectSnapshots.save(catalog);
 
         // Save warehouses
         for (final Warehouse wh : catalog.getAllWarehouses()) {
@@ -222,17 +222,7 @@ final class CatalogSnapshotWriter {
             snapshot.roles.add(RestCatalogSnapshots.saveRole(role));
         }
 
-        // The files each table has loaded, so a COPY after a restore, in a clone or a restored state skips them.
-        snapshot.copyLoadedFiles = new HashMap<>();
-        for (final Map.Entry<String, Set<String>> loaded : catalog.getCopyLoadedFiles().entrySet()) {
-            snapshot.copyLoadedFiles.put(loaded.getKey(), new ArrayList<>(loaded.getValue()));
-        }
-        // And what each load did, which LOAD_HISTORY and COPY_HISTORY list after the restore as before it.
-        snapshot.loadHistory = new ArrayList<>();
-        for (final LoadRecord load : catalog.getLoadHistory().records()) {
-            snapshot.loadHistory.add(LoadRecordSnapshot.of(load));
-        }
-        // And the dynamic tables' refreshes, which DYNAMIC_TABLE_REFRESH_HISTORY lists after the restore as before it.
+        // The dynamic tables' refreshes, which DYNAMIC_TABLE_REFRESH_HISTORY lists after the restore as before it.
         snapshot.dynamicTableRefreshes = new ArrayList<>();
         for (final DynamicTableRefreshRecord refresh : catalog.getDynamicTableRefreshHistory().records()) {
             snapshot.dynamicTableRefreshes.add(DynamicTableRefreshRecordSnapshot.of(refresh));
@@ -265,6 +255,15 @@ final class CatalogSnapshotWriter {
         dbSnapshot.lastDdlAt = db.getLastDdlTime();
         dbSnapshot.owner = db.getOwner();
         dbSnapshot.readOnly = db.isReadOnly();
+        dbSnapshot.replicaOf = db.getReplicaOf();
+        dbSnapshot.sharedFrom = db.getSharedFrom();
+        dbSnapshot.replicaIdentities = db.getReplicaIdentities().isEmpty() ? null
+            : new HashMap<>(db.getReplicaIdentities());
+        dbSnapshot.replicationPrimary = db.isReplicationPrimary();
+        dbSnapshot.replicationAccounts = db.getReplicationAccounts().isEmpty() ? null
+            : new ArrayList<String>(db.getReplicationAccounts());
+        dbSnapshot.failoverAccounts = db.getFailoverAccounts().isEmpty() ? null
+            : new ArrayList<String>(db.getFailoverAccounts());
         RestCatalogSnapshots.saveDatabase(db, dbSnapshot);
 
         // Save schemas
@@ -316,6 +315,7 @@ final class CatalogSnapshotWriter {
             tableSnapshot.temporary = table.isTemporary();
             tableSnapshot.isTransient = table.isTransient();
             tableSnapshot.hybrid = table.isHybrid();
+            tableSnapshot.interactive = table.isInteractive();
             tableSnapshot.clusterKeys = table.getClusterKeys() != null && !table.getClusterKeys().isEmpty()
                 ? new ArrayList<>(table.getClusterKeys()) : null;
             tableSnapshot.clusterByText = table.getClusterByText();
@@ -396,7 +396,8 @@ final class CatalogSnapshotWriter {
             // Save table data (a dropped version's rows are kept apart; see the method's comment)
             if (tableData != null) {
                 final TableDataSnapshot rows =
-                    buildTableData(databaseName, schema.getName(), table, shadowed, storageEngine);
+                    buildTableData(databaseName, schema.getName(), table, shadowed, storageEngine,
+                        tableData.rowsWriter());
                 if (shadowed) {
                     tableData.saveShadowed(databaseName, schema.getName(), table.getName(), rows);
                 } else {
@@ -498,6 +499,8 @@ final class CatalogSnapshotWriter {
             serviceSnapshot.primaryKeyColumns = new ArrayList<>(service.getPrimaryKeyColumns());
             serviceSnapshot.fullIndexBuildIntervalDays = service.getFullIndexBuildIntervalDays();
             serviceSnapshot.requestLogging = service.isRequestLogging();
+            serviceSnapshot.inheritDataGovernancePolicies = service.isInheritDataGovernancePolicies();
+            serviceSnapshot.refreshMode = service.getRefreshMode();
             serviceSnapshot.autoSuspend = service.getAutoSuspend();
             serviceSnapshot.tags = new LinkedHashMap<>(service.getTagValues());
             serviceSnapshot.scoringProfiles = new LinkedHashMap<>(service.getScoringProfiles());
@@ -537,7 +540,7 @@ final class CatalogSnapshotWriter {
             streamSnapshot.lostInClone = stream.isLostInClone();
             streamSnapshot.rebound = stream.isRebound();
             streamSnapshot.shownTables = catalog == null ? null : StreamSources.shownTablePlaces(catalog, stream);
-            streamSnapshot.boundTableIds = catalog == null ? null : StreamSources.boundTableIds(stream);
+            streamSnapshot.boundTableIds = StreamSources.boundTableIds(stream);
             streamSnapshot.comment = stream.getComment();
             streamSnapshot.owner = stream.getOwner();
             streamSnapshot.createdAt = stream.getCreatedAt();
@@ -564,6 +567,7 @@ final class CatalogSnapshotWriter {
                     streamSnapshot.initialRecords.add(recordSnapshot(rec));
                 }
             }
+            streamSnapshot.changesNumbered = stream.getChangesNumbered();
             if (stream.getRefreshImage() != null) {
                 streamSnapshot.refreshImage = new ArrayList<>();
                 for (final List<Object> row : stream.getRefreshImage()) {
@@ -614,23 +618,10 @@ final class CatalogSnapshotWriter {
             taskSnapshot.serverlessTaskMinStatementSize = task.getServerlessTaskMinStatementSize();
             taskSnapshot.history = new ArrayList<>();
             for (final TaskExecution execution : task.getExecutionHistory()) {
-                final TaskExecutionSnapshot run = new TaskExecutionSnapshot();
-                run.scheduledTime = execution.getScheduledTime();
-                run.startTime = execution.getStartTime();
-                run.endTime = execution.getEndTime();
-                run.scheduledAt = execution.getScheduledInstant();
-                run.startedAt = execution.getStartInstant();
-                run.endedAt = execution.getEndInstant();
-                run.state = execution.getState();
-                run.errorMessage = execution.getErrorMessage();
-                run.rowsAffected = execution.getRowsAffected();
-                run.scheduledFrom = execution.getScheduledFrom();
-                run.attempt = Integer.valueOf(execution.getAttempt());
-                run.queryId = execution.getQueryId();
-                run.errorCode = execution.getErrorCode();
-                run.scheduledByUser = execution.getScheduledByUser();
-                taskSnapshot.history.add(run);
+                taskSnapshot.history.add(RunSnapshots.of(execution));
             }
+            taskSnapshot.lastReturnValue = task.getLastReturnValue();
+            taskSnapshot.failedGraphRuns = task.getFailureCount();
             schemaSnapshot.tasks.add(taskSnapshot);
         }
 
@@ -829,6 +820,7 @@ final class CatalogSnapshotWriter {
             pipeSnapshot.notificationChannel = pipe.getNotificationChannel();
             pipeSnapshot.paused = pipe.isPaused();
             pipeSnapshot.stoppedCloned = pipe.isStoppedCloned();
+            pipeSnapshot.streaming = pipe.isStreaming();
             pipeSnapshot.errorIntegration = pipe.getErrorIntegration();
             pipeSnapshot.awsSnsTopicArn = pipe.getAwsSnsTopicArn();
             pipeSnapshot.integration = pipe.getIntegration();
@@ -904,6 +896,8 @@ final class CatalogSnapshotWriter {
                 }
             }
             dtSnapshot.transientTable = dt.isTransient();
+            dtSnapshot.interactive = dt.isInteractive();
+            dtSnapshot.initializationWarehouse = dt.getInitializationWarehouse();
             dtSnapshot.createText = dt.getCreateText();
             if (dt.getCreateNameFrom() >= 0) {
                 dtSnapshot.createNameFrom = Integer.valueOf(dt.getCreateNameFrom());
@@ -1141,29 +1135,38 @@ final class CatalogSnapshotWriter {
      */
     /** A table's rows as a snapshot value (each row's values defensively copied). */
     static TableDataSnapshot buildTableData(final String database, final String schema, final Table table,
-                                            final boolean shadowed, final StorageEngine storageEngine) {
+                                            final boolean shadowed, final StorageEngine storageEngine,
+                                            final TableRowsWriter rowsWriter) throws IOException {
         final String qualifiedName = QualifiedName.key(database, schema, table.getName());
         final TableStorage storage = shadowed
             ? storageEngine.getShadowedTableStorage(qualifiedName) : storageEngine.getTableStorage(qualifiedName);
-        return buildTableData(database, schema, table, storage);
+        return buildTableData(database, schema, table, storage, rowsWriter);
     }
 
     /**
      * A table's storage as a snapshot value: its rows, their identities, its time-travel history and its write mark — a
      * live table's, or a dropped table's that waits for its UNDROP.
      *
-     * @param database the table's database
-     * @param schema   its schema
-     * @param table    the table
-     * @param storage  its storage
+     * @param database   the table's database
+     * @param schema     its schema
+     * @param table      the table
+     * @param storage    its storage
+     * @param rowsWriter writes the rows apart, or null to have the value hold them
      * @return the snapshot value
+     * @throws IOException when the rows cannot be written apart
      */
     static TableDataSnapshot buildTableData(final String database, final String schema, final Table table,
-                                            final TableStorage storage) {
+                                            final TableStorage storage, final TableRowsWriter rowsWriter)
+            throws IOException {
         final TableDataSnapshot dataSnapshot = new TableDataSnapshot();
         dataSnapshot.database = database;
         dataSnapshot.schema = schema;
         dataSnapshot.table = table.getName();
+        if (rowsWriter != null) {
+            rowsWriter.write(table, storage, dataSnapshot);
+            dataSnapshot.writeMark = storage.writeMark();
+            return dataSnapshot;
+        }
         final List<Long> ids = new ArrayList<>();
         final List<Row> current = storage.scanWithIds(ids);
         for (final Row row : current) {
@@ -1193,7 +1196,9 @@ final class CatalogSnapshotWriter {
         final TableHistorySnapshot history = new TableHistorySnapshot();
         history.startMillis = storage.historyStartMillis();
         history.startSequence = storage.historyStartSequence();
-        history.evicted = storage.isHistoryEvicted();
+        history.evictedBefore = storage.isHistoryEvicted();
+        // For an engine that does not know the runs: it finds no point, and refuses one rather than answer no rows.
+        history.evicted = true;
         history.currentRowIds.addAll(ids);
         // A shape, like a row, is found by the object it is: every snapshot taken while it stood shares it.
         final Map<TableStructure, Integer> shapes = new IdentityHashMap<>();
@@ -1209,6 +1214,9 @@ final class CatalogSnapshotWriter {
         for (int i = 0; i < current.size(); i++) {
             places.put(current.get(i), -(i + 1));
         }
+        history.runPoints = new ArrayList<>();
+        dev.frostlake.storage.TableSnapshot before = null;
+        int[] placesBefore = new int[0];
         for (final dev.frostlake.storage.TableSnapshot snapshot : storage.historySnapshots()) {
             final TableHistoryPoint point = new TableHistoryPoint();
             point.epochMillis = snapshot.epochMillis;
@@ -1226,7 +1234,17 @@ final class CatalogSnapshotWriter {
                     point.takenRows.add(index);
                 }
             }
-            for (int r = 0; r < snapshot.rows.size(); r++) {
+            final int count = snapshot.rows.size();
+            final int[] held = new int[count];
+            int r = 0;
+            while (r < count) {
+                // What the snapshot shares with the one before it has the places it had there.
+                final int shared = before == null ? 0 : snapshot.sharedFrom(r, before);
+                if (shared > 0) {
+                    System.arraycopy(placesBefore, r, held, r, shared);
+                    r += shared;
+                    continue;
+                }
                 final Row row = snapshot.rows.get(r);
                 final Long id = snapshot.rowIds.get(r);
                 Integer place = places.get(row);
@@ -1236,15 +1254,19 @@ final class CatalogSnapshotWriter {
                     history.pastRows.add(new ArrayList<>(row.getValues()));
                     places.put(row, place);
                 }
-                point.rows.add(place);
+                held[r] = place.intValue();
+                r++;
             }
-            history.points.add(point);
+            point.runs = PlaceRuns.of(held, count);
+            before = snapshot;
+            placesBefore = held;
+            history.runPoints.add(point);
         }
         return history;
     }
 
     /** One of a table's shapes as a snapshot value. */
-    private static TableStructureSnapshot structureSnapshot(final TableStructure shape) {
+    static TableStructureSnapshot structureSnapshot(final TableStructure shape) {
         final TableStructureSnapshot saved = new TableStructureSnapshot();
         saved.fromMillis = shape.getFromMillis();
         saved.fromSequence = shape.getFromSequence();
@@ -1252,6 +1274,7 @@ final class CatalogSnapshotWriter {
         for (final TableColumn column : shape.getColumns()) {
             saved.columns.add(columnSnapshot(null, column));
         }
+        saved.live = shape.holdsTableColumns();
         return saved;
     }
 }

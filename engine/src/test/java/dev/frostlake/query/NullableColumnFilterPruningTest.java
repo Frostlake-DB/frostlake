@@ -16,16 +16,19 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A filter the statistics rule out spares the subquery it stands in, although a column it reads holds a NULL: a NULL
- * satisfies no comparison, so the interval of the values the column holds besides its NULLs proves the filter keeps
- * no row, and the correlation beside it, or the item reading the outer row, is never planned. Over {@code i.n}
- * holding 1 to 5 and a NULL, {@code i.n = 99}, {@code i.n > 5}, {@code i.n BETWEEN 10 AND 20}, {@code i.n IN (98,
- * 99)}, {@code NOT (i.n <= 5)} and {@code i.n + 1 = 99} prune, where {@code i.n > 4}, {@code i.n IS NULL},
- * {@code i.n <> 99} and {@code COALESCE(i.n, 99) = 99} keep the refusal (live-verified).
+ * A filter over a column that holds a NULL beside its values, standing beside a correlation or an item reading the
+ * outer row: a NULL satisfies no comparison, so over {@code i.n} holding 1 to 5 and a NULL, {@code i.n = 99}, {@code
+ * i.n > 5}, {@code i.n BETWEEN 10 AND 20}, {@code i.n IN (98, 99)}, {@code NOT (i.n <= 5)} and {@code i.n + 1 = 99}
+ * keep no row, and {@code i.n > 4}, {@code i.n IS NULL}, {@code i.n <> 99} and {@code COALESCE(i.n, 99) = 99} keep
+ * some; the subquery is computed for each outer row under either. The cells asserted as the engine's answer are its
+ * own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -45,16 +48,13 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
                 + " 'b'))",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.s || o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n > 4 AND i.s || o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n > 5 AND i.s || o.a = 'b')",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n >= 5 AND i.s || o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n < 1 AND i.s || o.a = 'b')",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n BETWEEN 10 AND 20 AND i.s || "
@@ -68,14 +68,12 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE (i.n = 99 OR i.id = 1) AND i.s ||"
                 + " o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE NOT (i.n <= 5) AND i.s || o.a = "
                 + "'b')",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n IS NULL AND i.s || o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n + 1 = 99 AND i.s || o.a = "
                 + "'b')",
                 "0"},
@@ -83,18 +81,15 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE COALESCE(i.n, 99) = 99 AND i.s ||"
                 + " o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n <> 99 AND i.s || o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n NOT BETWEEN 0 AND 10 AND i.s "
                 + "|| o.a = 'b')",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n NOT IN (1, 2, 3, 5) AND i.s "
                 + "|| o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE i.n = 99 AND i.s || o.a = "
                 + "'b')",
                 "4"},
@@ -107,8 +102,7 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n + o.n > 100)",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n + o.n > 3)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "3", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n + o.id > 100)",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.id + o.id > 100)",
@@ -117,12 +111,10 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
                 + "i.n = 98)",
                 "0"},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n = 99 OR i.s || o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE IFF(i.n > 50, TRUE, FALSE) AND "
                 + "i.s || o.a = 'b')",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n * 2 > 50 AND i.s || o.a = "
                 + "'b')",
                 "0"},
@@ -180,8 +172,7 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k > 3) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k >= 3) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k < 1) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k = 7) ORDER BY id",
@@ -189,8 +180,7 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.n > 100) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k IS NULL) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k BETWEEN 50 AND 60) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k IN (8, 9)) ORDER BY id",
@@ -198,8 +188,7 @@ public class NullableColumnFilterPruningTest extends MeasuredCellsTestSupport {
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k > 100 OR i.val > 100) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT o.k FROM i WHERE i.k > 100 OR i.val > 25) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT o.k FROM i WHERE i.k > 100) FROM o ORDER BY id",
                 "1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false"},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k > 100 AND i.k + o.k > 0) ORDER BY "

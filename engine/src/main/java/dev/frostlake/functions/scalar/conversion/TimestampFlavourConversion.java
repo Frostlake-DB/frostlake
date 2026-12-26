@@ -20,6 +20,7 @@ import dev.frostlake.executor.SessionZone;
 import dev.frostlake.functions.scalar.EpochOutOfRange;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
 import dev.frostlake.functions.scalar.SnowflakeDateParser;
+import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
 import tools.jackson.databind.JsonNode;
 
@@ -104,6 +105,31 @@ public final class TimestampFlavourConversion {
     }
 
     /**
+     * Whether {@link #convert} reads a text by the AUTO forms under this second argument: with none, or with the
+     * word AUTO in the format's place. An explicit format and a scale read by their own rules.
+     *
+     * @param formatOrScale the second argument, or null for none
+     * @return whether a text is read by AUTO detection
+     */
+    static boolean readsByAuto(final Object formatOrScale) {
+        return formatOrScale == null
+            || formatOrScale instanceof String && !SharedFunctionHelpers.isExplicitFormat((String) formatOrScale);
+    }
+
+    /**
+     * Whether {@link #convert} reading by AUTO can only refuse a text, known from the text alone (see
+     * {@link SharedFunctionHelpers#isUnreadableTimestampText}).
+     *
+     * @param flavour the flavour the call resolves to
+     * @param text    the text to convert
+     * @return whether the conversion is certain to refuse it
+     */
+    static boolean refusesText(final String flavour, final String text) {
+        return SharedFunctionHelpers.isUnreadableTimestampText(text,
+            "TIMESTAMP_LTZ".equals(flavour) || "TIMESTAMP_TZ".equals(flavour));
+    }
+
+    /**
      * A VARIANT cast to a timestamp flavour, which reads it exactly as the flavour's conversion function
      * does: a number is an epoch in seconds, the instant in the session's zone, and a boolean or a
      * container fails the cast (live-verified).
@@ -135,6 +161,7 @@ public final class TimestampFlavourConversion {
         if (node.isTextual()) {
             return node.asText();
         }
-        throw new RuntimeException("Failed to cast variant value " + variant.text() + " to " + flavour);
+        throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(variant) + " to "
+            + flavour);
     }
 }

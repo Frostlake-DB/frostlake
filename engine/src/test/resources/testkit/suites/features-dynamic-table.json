@@ -90,7 +90,7 @@
       {"sql": "SHOW DYNAMIC TABLES LIKE 'drop_me'", "expect": {"rowCount": 0}},
       {"sql": "DROP WAREHOUSE IF EXISTS wh1"}
     ]},
-    {"name": "drop-dynamic-table-if-exists", "steps": [
+    {"name": "drop-dynamic-table-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "DROP DYNAMIC TABLE IF EXISTS nonexistent_dt"}
     ]},
     {"name": "alter-suspend", "steps": [
@@ -117,7 +117,9 @@
       {"sql": "CREATE TABLE source (id INTEGER, val DOUBLE)"},
       {"sql": "INSERT INTO source VALUES (1, 10.0), (2, 20.0), (3, 30.0)"},
       {"sql": "CREATE DYNAMIC TABLE ref_dt TARGET_LAG = '1 minutes' WAREHOUSE = wh1 AS SELECT id FROM source"},
+      {"sql": "INSERT INTO source VALUES (4, 40.0)"},
       {"sql": "ALTER DYNAMIC TABLE ref_dt REFRESH"},
+      {"sql": "SELECT id FROM ref_dt", "expect": {"rows": [["1"], ["2"], ["3"], ["4"]]}},
       {"sql": "DROP WAREHOUSE IF EXISTS wh1"}
     ]},
     {"name": "alter-set-target-lag", "steps": [
@@ -171,6 +173,8 @@
       {"sql": "CREATE TABLE source (id INTEGER, val DOUBLE)"},
       {"sql": "CREATE DYNAMIC TABLE dr_dt TARGET_LAG = '1 minutes' WAREHOUSE = wh1 AS SELECT id FROM source"},
       {"sql": "ALTER DYNAMIC TABLE dr_dt SET DATA_RETENTION_TIME_IN_DAYS = 5"},
+      {"sql": "SHOW TABLES LIKE 'DR_DT' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"retention_time\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["DR_DT", "5"]]}},
       {"sql": "DROP WAREHOUSE IF EXISTS wh1"}
     ]},
     {"name": "show-dynamic-tables", "steps": [
@@ -215,7 +219,7 @@
       {"sql": "DROP WAREHOUSE IF EXISTS wh1"}
     ]},
     {"name": "show-dynamic-tables-statement-works", "steps": [
-      {"sql": "SHOW DYNAMIC TABLES"}
+      {"sql": "SHOW DYNAMIC TABLES", "expect": {"rowCount": 0}}
     ]}
   ]
 }

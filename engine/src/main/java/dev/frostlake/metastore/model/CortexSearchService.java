@@ -62,6 +62,8 @@ public class CortexSearchService implements Named, Taggable {
     private final List<String> primaryKeyColumns = new ArrayList<String>();
     private Integer fullIndexBuildIntervalDays;
     private boolean requestLogging;
+    private boolean inheritDataGovernancePolicies;
+    private String refreshMode;
     private Integer autoSuspend;
     private final Map<String, String> tags = new LinkedHashMap<String, String>();
     private final Map<String, String> scoringProfiles = new LinkedHashMap<String, String>();
@@ -231,6 +233,24 @@ public class CortexSearchService implements Named, Taggable {
 
     public void setRequestLogging(final boolean requestLogging) {
         this.requestLogging = requestLogging;
+    }
+
+    /** Whether the service applies its source tables' row access and masking policies to each caller. */
+    public boolean isInheritDataGovernancePolicies() {
+        return inheritDataGovernancePolicies;
+    }
+
+    public void setInheritDataGovernancePolicies(final boolean inherit) {
+        this.inheritDataGovernancePolicies = inherit;
+    }
+
+    /** The refresh mode the CREATE named, or null for the default, AUTO. */
+    public String getRefreshMode() {
+        return refreshMode;
+    }
+
+    public void setRefreshMode(final String refreshMode) {
+        this.refreshMode = refreshMode;
     }
 
     /** The seconds of inactivity after which serving suspends, or null when it never does. */

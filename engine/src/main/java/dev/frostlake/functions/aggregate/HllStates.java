@@ -36,7 +36,7 @@ public final class HllStates {
         if (bytes == null || bytes.length == 0) {
             return null;
         }
-        return HllSketch.fromBinary(bytes, HllAccumulator.precision());
+        return HllSketch.fromBinary(bytes);
     }
 
     /** A state argument's bytes: a BINARY value, or the hex text a client sent in its place. */

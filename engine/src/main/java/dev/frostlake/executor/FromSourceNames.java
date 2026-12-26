@@ -157,7 +157,7 @@ final class FromSourceNames {
             }
             final FrostlakeParser.TableSourceContext source = ref.tableSource();
             if (source != null && source.tableReference() != null && ref.aliasName() == null
-                    && ref.nonJoinKeywordIdentifier() == null && ref.pivotAlias() == null) {
+                    && ref.nonJoinKeywordIdentifier() == null && PivotChain.lastAlias(ref) == null) {
                 if (!collectSourceNames(source, names)) {
                     return false;
                 }
@@ -176,7 +176,7 @@ final class FromSourceNames {
     void registerReference(final FrostlakeParser.TableReferenceContext ref) {
         final FrostlakeParser.TableSourceContext source = ref.tableSource();
         if (source != null && source.tableReference() != null && ref.aliasName() == null
-                && ref.nonJoinKeywordIdentifier() == null && ref.pivotAlias() == null) {
+                && ref.nonJoinKeywordIdentifier() == null && PivotChain.lastAlias(ref) == null) {
             // A parenthesised join is pure grouping: its sources belong to this scope.
             registerSources(source);
             return;
@@ -186,8 +186,8 @@ final class FromSourceNames {
 
     /** The name one source registers under, or null for a shape whose name is not known. */
     private String nameOf(final FrostlakeParser.TableReferenceContext ref) {
-        if (ref.pivotAlias() != null) {
-            return ParseTreeText.getIdentifier(ref.pivotAlias().identifier());
+        if (PivotChain.lastAlias(ref) != null) {
+            return ParseTreeText.getIdentifier(PivotChain.lastAlias(ref).identifier());
         }
         if (ref.aliasName() != null) {
             return ParseTreeText.getIdentifier(ref.aliasName());

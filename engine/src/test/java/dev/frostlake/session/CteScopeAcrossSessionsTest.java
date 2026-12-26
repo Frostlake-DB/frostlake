@@ -16,6 +16,7 @@
 
 package dev.frostlake.session;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.http.SessionContext;
@@ -99,7 +100,7 @@ public class CteScopeAcrossSessionsTest {
             assertEquals("3", text("SELECT COUNT(*) FROM t WHERE a IN (SELECT a FROM t)", other));
         } finally {
             release.countDown();
-            holding.join();
+            BoundedWait.join(holding);
         }
     }
 }

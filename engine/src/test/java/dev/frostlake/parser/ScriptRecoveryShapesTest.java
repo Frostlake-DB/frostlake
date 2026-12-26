@@ -29,9 +29,9 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
     @Test
     public void aWordAfterADescribesOrAShowsName() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected ';'. | syntax "
@@ -65,7 +65,9 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected ';'. | syntax "
                     + "error line 1 at position 32 unexpected 'y'.",
                 "DESCRIBE SCHEMA s x; SELECT 1 x y");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 30 unexpected ';'. | syntax error line 1 at position 43 unexpected 'y'.",
                 "SELECT 1 +; DESCRIBE TABLE t x; SELECT 1 x y");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected 'y'. | syntax "
@@ -96,10 +98,12 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected 'x'.",
                 "SHOW TABLES IN t x; SELECT 2; SELECT 3 x y");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 29 unexpected 'x'.",
                 "SELECT 1 +; SHOW TABLES IN t x; SELECT 1 x y");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -107,31 +111,48 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
     @Test
     public void laterBlocksAndKeywordsRunIn() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 29 unexpected 'y'. | syntax error line 1 at position 32 unexpected 'END'.",
                 "SELECT 1 +; BEGIN SELECT 1 x y; END");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 26 unexpected '<EOF>'.",
                 "SELECT 1 +; BEGIN SELECT 1");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 27 unexpected 'y'.",
                 "SELECT 1 +; DESC TABLE t x y");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 19 unexpected '<EOF>'.",
                 "SELECT 1 +; DECLARE");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 26 unexpected '<EOF>'.",
                 "SELECT 1 +; DESC TABLE t x");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error "
+                    + "line 1 at position 28 unexpected 'DROP'. | syntax error line 1 at position 53 unexpected 'y'.",
                 "SELECT 1 +; SELECT 1 FROM t DROP TABLE t; SELECT 1 x y");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'DROP'. | syntax "
+                    + "error line 1 at position 57 unexpected 'y'.",
                 "SELECT 1 FROM t WHERE a = 1 DROP TABLE t x y; SELECT 1 x y");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'MERGE'.",
                 "SELECT 1 FROM t WHERE a = 1 MERGE INTO t USING n ON t.a = n.a WHEN MATCHED THEN DELETE; SELECT 1 "
                     + "x y");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected 'FROM'.",
                 "BEGIN SELECT 'foo', INSERT FROM t; END");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected 'INTO'. | syntax "
+                    + "error line 1 at position 28 unexpected 'VALUES'.",
                 "SELECT 'foo', INSERT INTO t VALUES (1)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'ON'. | syntax "
@@ -149,7 +170,7 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
                     + "'x'.",
                 "SELECT 'foo', RLIKE ON t x y");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -157,13 +178,17 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
     @Test
     public void loopBodiesAndOthers() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 45 unexpected '1'.",
                 "BEGIN WHILE (FALSE) LOOP SELECT 'foo' RETURN 1; END LOOP; END");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'CREATE'. | syntax "
+                    + "error line 1 at position 54 unexpected 'TABLE'. | syntax error line 1 at position 62 "
+                    + "unexpected '('. | syntax error line 1 at position 65 unexpected 'INT'.",
                 "BEGIN WHILE (FALSE) LOOP LET a := 1 CREATE OR REPLACE TABLE u (a INT); END LOOP; END");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'y'. | syntax "
@@ -174,9 +199,13 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'y'. | syntax "
                     + "error line 1 at position 60 unexpected 'w'.",
                 "BEGIN WHILE (FALSE) LOOP SELECT 1 x y; END LOOP; SELECT 2 z w; END");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 43 unexpected '1'.",
                 "BEGIN WHILE (FALSE) DO SELECT 'foo' RETURN 1; END WHILE; END");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected 'CREATE'. | syntax "
+                    + "error line 1 at position 52 unexpected 'TABLE'. | syntax error line 1 at position 60 "
+                    + "unexpected '('. | syntax error line 1 at position 63 unexpected 'INT'.",
                 "BEGIN WHILE (FALSE) DO LET a := 1 CREATE OR REPLACE TABLE u (a INT); END WHILE; END");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 51 unexpected 'y'. | syntax "
@@ -187,18 +216,23 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'y'. | syntax "
                     + "error line 1 at position 43 unexpected 'FOR'.",
                 "BEGIN FOR i IN 1 TO 1 DO SELECT 1 x y; END FOR; SELECT 2 z w; END");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected ';'. | syntax error "
+                    + "line 1 at position 32 unexpected 'y'. | syntax error line 1 at position 33 unexpected '<EOF>'.",
                 "CREATE TABLE IF NOT; SELECT 1 x y");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected ';'. | syntax "
                     + "error line 1 at position 27 unexpected 'y'.",
                 "DROP TABLE t .; SELECT 1 x y");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected ''y''.",
                 "SELECT 1 FROM t WHERE a LIKE ANY ('x') ('y', 'z')");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected 'IS'. | syntax error "
+                    + "line 1 at position 17 unexpected '('.",
                 "SELECT a IS TRUE ('x') FROM t");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -206,9 +240,9 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
     @Test
     public void whetherTheNameMatters() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE abc (a INT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 0 unexpected 'DESC'. | syntax "
@@ -298,7 +332,7 @@ public class ScriptRecoveryShapesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected 'zz'.",
                 "SELECT 1 FROM abc SAMPLE (10) zz; SELECT 1 x y");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }

@@ -16,33 +16,17 @@
 
 package dev.frostlake.executor.udf;
 
-import com.sun.source.tree.CompilationUnitTree;
-import com.sun.source.tree.IdentifierTree;
-import com.sun.source.tree.LineMap;
-import com.sun.source.util.JavacTask;
-import com.sun.source.util.SourcePositions;
-import com.sun.source.util.TreeScanner;
-import com.sun.source.util.Trees;
-
 import java.io.File;
-import java.io.IOException;
-import java.io.InputStream;
-import java.io.StringWriter;
-import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
-import java.util.Collections;
-import java.util.LinkedHashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.Set;
-import java.util.jar.JarFile;
-import java.util.zip.ZipEntry;
-import javax.tools.JavaCompiler;
+import javax.tools.JavaFileObject;
 
 /**
- * The refusal of an inline body whose classes reach a class of an imported jar compiled for a later Java than the
- * routine's: the account compiles the body with the compiler of its routine's level, which cannot read the newer class
- * file, and reports it at the body's first use of the class (live-verified):
+ * The class files of a routine's imported jars as the compiler of the routine's level reads them: one compiled for a
+ * later Java than the routine's cannot be read, and the compiler reports it where the body first reaches the class,
+ * with whatever follows from it (live-verified):
  *
  * <pre>
  *   /InlineCode.java:1: error: cannot access Helper
@@ -54,217 +38,95 @@ import javax.tools.JavaCompiler;
  *   1 error
  * </pre>
  *
- * <p>The engine's own compiler reads such a class file, so the body's compiled classes are read for the classes they
- * name, and each one a jar holds for its level. A class of a named package is left alone.
+ * <p>The engine's own compiler reads such a class file, so each class file it reads from an imported jar is handed to
+ * it with a version no compiler reads when the class is newer than the routine's level; the compiler then reports it
+ * at the place, and with the consequences, the account's compiler does, and the report is given the class file's own
+ * version and the level the routine's compiler reads.
  */
 final class JarClassLevels {
 
     /** A class file's major version is its Java level and this: Java 11 writes 55. */
     private static final int CLASS_FILE_VERSION_OF_JAVA_ZERO = 44;
 
-    /** The constant pool tags, as the class file format numbers them. */
-    private static final int UTF8 = 1;
-    private static final int INTEGER = 3;
-    private static final int FLOAT = 4;
-    private static final int LONG = 5;
-    private static final int DOUBLE = 6;
-    private static final int CLASS = 7;
-    private static final int STRING = 8;
-    private static final int FIELD_REF = 9;
-    private static final int METHOD_REF = 10;
-    private static final int INTERFACE_METHOD_REF = 11;
-    private static final int NAME_AND_TYPE = 12;
-    private static final int METHOD_HANDLE = 15;
-    private static final int METHOD_TYPE = 16;
-    private static final int DYNAMIC = 17;
-    private static final int INVOKE_DYNAMIC = 18;
-    private static final int MODULE = 19;
-    private static final int PACKAGE = 20;
+    /** The major version a class file too new for the routine is handed over with: one no compiler reads. */
+    static final int UNREADABLE_MAJOR = 0xFFFF;
 
-    private JarClassLevels() {
+    /** The imported jars' URI prefixes, {@code jar:file:///…/a.jar!}. */
+    private final List<String> jarPrefixes = new ArrayList<String>();
+
+    /** The highest major version the routine's compiler reads. */
+    private final int readable;
+
+    /** Each class file handed over as unreadable, by its name in a report: its major and minor version. */
+    private final Map<String, int[]> unreadable = new LinkedHashMap<String, int[]>();
+
+    /**
+     * @param jars    the jars the routine imports
+     * @param release the release the body is compiled at
+     */
+    JarClassLevels(final List<File> jars, final int release) {
+        for (final File jar : jars) {
+            jarPrefixes.add("jar:" + jar.getAbsoluteFile().toPath().toUri() + "!");
+        }
+        this.readable = release + CLASS_FILE_VERSION_OF_JAVA_ZERO;
+    }
+
+    /** Whether a class file comes from one of the routine's imported jars. */
+    boolean imports(final JavaFileObject file) {
+        final String uri = file.toUri().toString();
+        for (final String prefix : jarPrefixes) {
+            if (uri.startsWith(prefix)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
-     * The refusal of a body compiled at a release whose classes reach a jar's class of a later level, or null.
+     * A class file's bytes as the routine's compiler is to read them: unchanged, or with an unreadable version when
+     * the class is newer than the routine's level.
      *
-     * @param compiler the compiler that compiled the body
-     * @param source   the body
-     * @param classes  the body's compiled classes, by binary name
-     * @param jars     the jars the routine imports, in class path order
-     * @param release  the release the body was compiled at
-     * @return the compiler's report as the account's prints it, or null when every class it reaches is readable
+     * @param name  the class file's name in a report
+     * @param bytes the class file
+     * @return the bytes to read
      */
-    static String refusal(final JavaCompiler compiler, final String source, final Map<String, byte[]> classes,
-                          final List<File> jars, final int release) {
-        final int readable = release + CLASS_FILE_VERSION_OF_JAVA_ZERO;
-        final Set<String> named = new LinkedHashSet<String>();
-        for (final byte[] compiled : classes.values()) {
-            named.addAll(classNames(compiled));
+    byte[] leveled(final String name, final byte[] bytes) {
+        if (bytes.length < 8) {
+            return bytes;
         }
-        final List<String> newer = new ArrayList<String>();
-        final List<int[]> found = new ArrayList<int[]>();
-        for (final String name : named) {
-            if (name.indexOf('/') >= 0 || classes.containsKey(name)) {
-                continue;
-            }
-            final int[] version = versionInJars(name, jars);
-            if (version != null && version[1] > readable) {
-                newer.add(name);
-                found.add(version);
-            }
+        final int major = u2(bytes, 6);
+        if (major <= readable) {
+            return bytes;
         }
-        if (newer.isEmpty()) {
-            return null;
+        synchronized (unreadable) {
+            unreadable.put(name, new int[] {major, u2(bytes, 4)});
         }
-        final long[] first = new long[] {-1L, 0L, 0L};
-        int chosen = -1;
-        for (int i = 0; i < newer.size(); i++) {
-            final long[] use = firstUse(compiler, source, simpleName(newer.get(i)));
-            if (use != null && (first[0] < 0 || use[0] < first[0])) {
-                System.arraycopy(use, 0, first, 0, first.length);
-                chosen = i;
-            }
-        }
-        if (chosen < 0) {
-            return null;
-        }
-        final String name = newer.get(chosen);
-        final int[] version = found.get(chosen);
-        final String[] lines = source.split("\n", -1);
-        final int line = (int) first[1];
-        final String written = line - 1 < lines.length ? lines[line - 1].replace("\r", "") : "";
-        return "/InlineCode.java:" + line + ": error: cannot access " + simpleName(name) + "\n"
-            + written + "\n"
-            + String.join("", Collections.nCopies((int) first[2] - 1, " ")) + "^\n"
-            + "  bad class file: /home/udf/" + version[0] + "/" + jars.get(version[0]).getName() + "(/" + name
-            + ".class)\n"
-            + "    class file has wrong version " + version[1] + "." + version[2] + ", should be " + readable
-            + ".0\n"
-            + "    Please remove or make sure it appears in the correct subdirectory of the classpath.\n"
-            + "1 error\n";
-    }
-
-    /** A class's name as the source spells it: its binary name past its package and before its nesting. */
-    private static String simpleName(final String internal) {
-        final String last = internal.substring(internal.lastIndexOf('/') + 1);
-        final int nested = last.indexOf('$');
-        return nested > 0 ? last.substring(0, nested) : last;
+        final byte[] copy = bytes.clone();
+        copy[6] = (byte) (UNREADABLE_MAJOR >> 8);
+        copy[7] = (byte) UNREADABLE_MAJOR;
+        return copy;
     }
 
     /**
-     * The first jar that holds a class, with the class file's version.
+     * A report with each class file handed over as unreadable given its own version and the level the routine's
+     * compiler reads, in place of the engine's compiler's.
      *
-     * @return the jar's place in the class path, the major and the minor version; null when no jar holds it
+     * @param report the engine's compiler's report
+     * @return the report
      */
-    private static int[] versionInJars(final String internal, final List<File> jars) {
-        for (int i = 0; i < jars.size(); i++) {
-            try (JarFile jar = new JarFile(jars.get(i))) {
-                final ZipEntry entry = jar.getEntry(internal + ".class");
-                if (entry == null) {
-                    continue;
-                }
-                try (InputStream in = jar.getInputStream(entry)) {
-                    final byte[] head = in.readNBytes(8);
-                    if (head.length < 8) {
-                        return null;
-                    }
-                    return new int[] {i, u2(head, 6), u2(head, 4)};
-                }
-            } catch (final IOException unreadable) {
-                return null;
+    String reworded(final String report) {
+        final int ownMajor = Runtime.version().feature() + CLASS_FILE_VERSION_OF_JAVA_ZERO;
+        String text = report;
+        synchronized (unreadable) {
+            for (final Map.Entry<String, int[]> entry : unreadable.entrySet()) {
+                final int minor = entry.getValue()[1];
+                text = text.replace(
+                    "class file has wrong version " + UNREADABLE_MAJOR + "." + minor + ", should be " + ownMajor + ".0",
+                    "class file has wrong version " + entry.getValue()[0] + "." + minor + ", should be " + readable
+                        + ".0");
             }
         }
-        return null;
-    }
-
-    /**
-     * Where the source first names a class: the identifier's place in the text, its line and its column, both from
-     * one; null when the source does not name it.
-     */
-    private static long[] firstUse(final JavaCompiler compiler, final String source, final String simple) {
-        final JavacTask task = (JavacTask) compiler.getTask(new StringWriter(), null, null, null, null,
-            Collections.singletonList(new InMemoryJavaFile(source)));
-        final long[] first = new long[] {-1L, 0L, 0L};
-        try {
-            final SourcePositions positions = Trees.instance(task).getSourcePositions();
-            for (final CompilationUnitTree unit : task.parse()) {
-                final LineMap lines = unit.getLineMap();
-                new TreeScanner<Void, Void>() {
-                    @Override
-                    public Void visitIdentifier(final IdentifierTree node, final Void unused) {
-                        final long start = positions.getStartPosition(unit, node);
-                        if (node.getName().contentEquals(simple) && start >= 0
-                                && (first[0] < 0 || start < first[0])) {
-                            first[0] = start;
-                            first[1] = lines.getLineNumber(start);
-                            first[2] = lines.getColumnNumber(start);
-                        }
-                        return super.visitIdentifier(node, unused);
-                    }
-                }.scan(unit, null);
-            }
-        } catch (final IOException unread) {
-            return null;
-        }
-        return first[0] < 0 ? null : first;
-    }
-
-    /** The names of the classes a class file's constant pool holds, in their internal form. */
-    private static List<String> classNames(final byte[] bytes) {
-        final List<String> names = new ArrayList<String>();
-        final int count = u2(bytes, 8);
-        final String[] utf8 = new String[count];
-        final int[] classIndexes = new int[count];
-        int classes = 0;
-        int at = 10;
-        for (int index = 1; index < count; index++) {
-            final int tag = bytes[at] & 0xFF;
-            switch (tag) {
-                case UTF8: {
-                    final int length = u2(bytes, at + 1);
-                    utf8[index] = new String(bytes, at + 3, length, StandardCharsets.UTF_8);
-                    at += 3 + length;
-                    break;
-                }
-                case CLASS:
-                    classIndexes[classes++] = u2(bytes, at + 1);
-                    at += 3;
-                    break;
-                case STRING:
-                case METHOD_TYPE:
-                case MODULE:
-                case PACKAGE:
-                    at += 3;
-                    break;
-                case METHOD_HANDLE:
-                    at += 4;
-                    break;
-                case INTEGER:
-                case FLOAT:
-                case FIELD_REF:
-                case METHOD_REF:
-                case INTERFACE_METHOD_REF:
-                case NAME_AND_TYPE:
-                case DYNAMIC:
-                case INVOKE_DYNAMIC:
-                    at += 5;
-                    break;
-                case LONG:
-                case DOUBLE:
-                    at += 9;
-                    index++;
-                    break;
-                default:
-                    return names;
-            }
-        }
-        for (int i = 0; i < classes; i++) {
-            final String name = utf8[classIndexes[i]];
-            if (name != null && !name.startsWith("[")) {
-                names.add(name);
-            }
-        }
-        return names;
+        return text;
     }
 
     private static int u2(final byte[] bytes, final int at) {

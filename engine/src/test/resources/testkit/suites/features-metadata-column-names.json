@@ -29,9 +29,9 @@
       {"sql": "SELECT WAREHOUSE FROM (SELECT 1 AS WAREHOUSE)", "expect": {"value": "1"}}
     ]},
     {"name": "names-live-reserves-stay-reserved", "steps": [
-      {"sql": "SELECT INCREMENT FROM (SELECT 1 AS \"INCREMENT\")", "expect": {"error": {}}},
+      {"sql": "SELECT INCREMENT FROM (SELECT 1 AS \"INCREMENT\")", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "SELECT \"INCREMENT\" FROM (SELECT 1 AS \"INCREMENT\")", "expect": {"value": "1"}},
-      {"sql": "SELECT ROWS FROM (SELECT 1 AS \"ROWS\")", "expect": {"error": {}}},
+      {"sql": "SELECT ROWS FROM (SELECT 1 AS \"ROWS\")", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "SELECT \"ROWS\" FROM (SELECT 1 AS \"ROWS\")", "expect": {"value": "1"}}
     ]},
     {"name": "show-columns-are-selectable-by-name-through-result-scan", "steps": [
@@ -51,9 +51,9 @@
     ]},
     {"name": "information-schema-columns-are-selectable-by-name", "steps": [
       {"sql": "CREATE FUNCTION name_probe_fn(x INTEGER) RETURNS INTEGER AS $$ SELECT x $$"},
-      {"sql": "SELECT handler, runtime_version FROM INFORMATION_SCHEMA.FUNCTIONS"},
-      {"sql": "SELECT rely FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS"},
-      {"sql": "SELECT \"INCREMENT\" FROM INFORMATION_SCHEMA.SEQUENCES"}
+      {"sql": "SELECT handler, runtime_version FROM INFORMATION_SCHEMA.FUNCTIONS", "expect": {"rows": [[null, null]]}},
+      {"sql": "SELECT rely FROM INFORMATION_SCHEMA.TABLE_CONSTRAINTS", "expect": {"columns": ["RELY"], "rowCount": 0}},
+      {"sql": "SELECT \"INCREMENT\" FROM INFORMATION_SCHEMA.SEQUENCES", "expect": {"columns": ["INCREMENT"], "rowCount": 0}}
     ]}
   ]
 }

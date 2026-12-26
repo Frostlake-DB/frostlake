@@ -27,8 +27,9 @@ import org.antlr.v4.runtime.Token;
 /**
  * The condition of an alert on new data, one written without a schedule: the alert runs when the one table or view
  * its condition reads takes new rows, so the condition is compiled as the alert is written - a name it cannot
- * resolve, a type it cannot convert, a select list that projects nothing, a procedure a CALL names that is not there
- * are refused then, at their place in the condition's own text - and its shape is judged after it, in this order
+ * resolve, a type it cannot convert, a select list that projects nothing, a CALL's arguments, the procedure it names
+ * and that procedure's arity and argument types are refused then, at their place in the condition's own text - and
+ * its shape is judged after it, in this order
  * (live-verified):
  * <pre>
  *   SHOW …                                        Streaming alert condition must not contain a show statement
@@ -67,7 +68,7 @@ final class NewDataAlertCondition {
             throw new RuntimeException(SHOW);
         }
         if (condition.callStatement() != null) {
-            queryExecutor.requireCalledRoutine(condition.callStatement());
+            queryExecutor.compileCall(condition.callStatement());
             throw new RuntimeException(VALUES);
         }
         final FrostlakeParser.SelectStatementContext select = condition.selectStatement();

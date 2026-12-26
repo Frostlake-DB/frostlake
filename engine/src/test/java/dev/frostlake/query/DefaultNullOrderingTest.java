@@ -150,7 +150,8 @@ public class DefaultNullOrderingTest extends MeasuredCellsTestSupport {
         assertAnswer("3|1|2", "SELECT * FROM t734 PIVOT (SUM(g) FOR a IN (ANY ORDER BY a))");
         assertAnswer("2|1|3", "SELECT * FROM t734 PIVOT (SUM(g) FOR a IN (ANY ORDER BY a DESC))");
         assertAnswer("1|2|3", "SELECT * FROM t734 PIVOT (SUM(g) FOR a IN (ANY ORDER BY a NULLS LAST))");
-        answer("SELECT a, PERCENT_RANK() OVER (ORDER BY a) p FROM t734 ORDER BY a, p");
+        assertEngineAnswer("null|0.0 ;; null|0.0 ;; 1|0.6666666666666666 ;; 2|1.0",
+            "SELECT a, PERCENT_RANK() OVER (ORDER BY a) p FROM t734 ORDER BY a, p");
         assertAnswer("null|1 ;; null|2 ;; 1|2 ;; 2|2",
             "SELECT a, CONDITIONAL_TRUE_EVENT(a IS NULL) OVER (ORDER BY a, g) e FROM t734 ORDER BY e, a");
         assertAnswer("null|2 ;; 1|1", "SELECT a, g FROM t734 ORDER BY a, g LIMIT 2 OFFSET 1");

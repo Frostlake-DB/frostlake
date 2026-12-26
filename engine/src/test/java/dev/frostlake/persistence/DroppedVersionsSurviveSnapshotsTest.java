@@ -168,7 +168,7 @@ public class DroppedVersionsSurviveSnapshotsTest {
         original.execute("CREATE TABLE t (a INT)");
         original.execute("DROP TABLE t");
         final List<DroppedObjectSnapshot> saved =
-            DroppedObjectSnapshots.save(original.getCatalog(), original.getStorageEngine());
+            DroppedObjectSnapshots.save(original.getCatalog(), original.getStorageEngine(), null);
         assertEquals(3, saved.size());
         for (final DroppedObjectSnapshot version : saved) {
             // As a snapshot written while the catalog upper-cased its keys holds them.

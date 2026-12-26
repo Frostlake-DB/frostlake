@@ -30,6 +30,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class NumberScalePrecisionTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private double scalar(final String sql) {
         final ResultSet rs = engine.executeQuery(sql);
         return ((Number) rs.getRows().get(0).getValue(0)).doubleValue();
@@ -49,12 +60,8 @@ public class NumberScalePrecisionTest extends BaseDatabaseTest {
     @Test
     public void castIntegerPartOverflowThrows() {
         // 12345.6 rounded to NUMBER(3,0) needs 5 integer digits > 3 -> out of range
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT 12345.6::NUMBER(3,0)");
-            }
-        });
+        assertEquals("Number out of representable range: type FIXED[SB2](3,0){not null}, value 12345.6",
+            refusal("SELECT 12345.6::NUMBER(3,0)"));
     }
 
     @Test

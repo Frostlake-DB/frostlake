@@ -365,6 +365,21 @@ public class HttpWireContractTest {
     }
 
     @Test
+    public void aRefusedPackIsListedInTheHistory() throws Exception {
+        final String id = newSession();
+        ok("CREATE DATABASE IF NOT EXISTS pack_db", id);
+        ok("USE DATABASE pack_db", id);
+        assertFalse(json(executeCounted("/* lead */ SELECT 'pack', 11; SELECT 12", id, null)).get("success")
+            .asBoolean());
+        final JsonNode listed = json(executeCounted("SELECT query_text, error_code FROM TABLE("
+            + "INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION()) WHERE query_text LIKE 'SELECT ''pack''%'", id, null));
+        assertTrue(listed.get("success").asBoolean(), listed.toString());
+        final JsonNode rows = listed.get("resultSets").get(0).get("rows");
+        assertEquals(1, rows.size(), listed.toString());
+        assertEquals("[\"SELECT 'pack', 11; SELECT 12\",8]", rows.get(0).toString().replace("\"8\"", "8"));
+    }
+
+    @Test
     public void aRequestMayAskForThePackItSends() throws Exception {
         final String id = newSession();
         assertEquals(2, json(executeCounted("SELECT 1 AS one; SELECT 2 AS two", id, Integer.valueOf(2)))

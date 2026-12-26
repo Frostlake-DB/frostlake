@@ -28,6 +28,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /** PARSE_IP(ip_address, type [, permissive]) — parses an IP address into a VARIANT OBJECT. */
 public class ParseIpTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String scalar(final String sql) {
         final Object v = engine.executeQuery(sql).getRows().get(0).getValue(0);
         return v == null ? null : v.toString();
@@ -115,12 +126,8 @@ public class ParseIpTest extends BaseDatabaseTest {
 
     @Test
     public void nonPermissiveBadInputThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT PARSE_IP('not.an.ip', 'INET')");
-            }
-        });
+        assertEquals("Error parsing IP: invalid decimal string with non-digital input",
+            refusal("SELECT PARSE_IP('not.an.ip', 'INET')"));
     }
 
     @Test

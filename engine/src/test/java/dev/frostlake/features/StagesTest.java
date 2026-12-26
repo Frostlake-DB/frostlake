@@ -210,50 +210,50 @@ public class StagesTest {
     public void testDropStage() {
         engine.execute("DROP STAGE csv_stage");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nStage 'TEST_DB.PUBLIC.\"csv_stage\"' does not exist or not authorized.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 engine.getCatalog().getStage("csv_stage");
                 
             }
-        }, "Stage should not exist after DROP");
+        }, "Stage should not exist after DROP").getMessage());
     }
 
     @Test
     @Order(7)
     public void testStageAlreadyExists() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nObject 'MY_STAGE' already exists.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 engine.getCatalog().createStage("MY_STAGE", StageType.INTERNAL,
                                                "file://" + testStageDir);
                 
             }
-        }, "Should not allow creating stage with duplicate name");
+        }, "Should not allow creating stage with duplicate name").getMessage());
     }
 
     @Test
     @Order(8)
     public void testDropNonExistentStage() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nStage 'TEST_DB.PUBLIC.\"nonexistent_stage\"' does not exist or not authorized.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 engine.getCatalog().dropStage("nonexistent_stage");
                 
             }
-        }, "Should fail when dropping non-existent stage");
+        }, "Should fail when dropping non-existent stage").getMessage());
     }
 
     @Test
     @Order(9)
     public void testListNonExistentStage() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nStage 'TEST_DB.PUBLIC.\"nonexistent_stage\"' does not exist or not authorized.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 engine.getCatalog().getStage("nonexistent_stage");
                 
             }
-        }, "Should fail when getting non-existent stage");
+        }, "Should fail when getting non-existent stage").getMessage());
     }
 
     @Test

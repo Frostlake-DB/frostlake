@@ -18,6 +18,12 @@ package dev.frostlake.dml;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
+import java.io.ByteArrayOutputStream;
+import java.io.IOException;
+import java.io.UncheckedIOException;
+import java.nio.charset.StandardCharsets;
+import java.util.zip.GZIPOutputStream;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -51,6 +57,18 @@ public class CopyIntoTest extends BaseDatabaseTest {
 
     private static final String NO_FILES = "Copy executed with 0 files processed.";
 
+    /** A query's rows, cells joined by a bar and rows by a comma. */
+    private String rows(final String sql) {
+        final StringBuilder out = new StringBuilder();
+        for (final Row row : engine.executeQuery(sql).getRows()) {
+            out.append(out.length() == 0 ? "" : ",");
+            for (int i = 0; i < row.getValues().size(); i++) {
+                out.append(i == 0 ? "" : "|").append(row.getValue(i));
+            }
+        }
+        return out.toString();
+    }
+
     @Test
     public void testCopyIntoTableFromStageSimple() {
         logger.info("Testing COPY INTO table FROM stage - simple case");
@@ -72,11 +90,13 @@ public class CopyIntoTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE sales (sale_id INTEGER, product VARCHAR, amount DECIMAL(10,2))");
         engine.execute("CREATE STAGE sales_stage");
 
+        stageLocalFile("sales_stage", "sales.csv", "sale_id,product,amount\n1,pen,2.50\n2,ink,7.00\n");
         engine.execute("""
             COPY INTO sales
             FROM @sales_stage
             FILE_FORMAT = (TYPE = 'CSV' FIELD_DELIMITER = ',' SKIP_HEADER = 1)
             """);
+        assertEquals("1|pen|2.50,2|ink|7.00", rows("SELECT * FROM sales ORDER BY 1"));
     }
 
     @Test
@@ -100,13 +120,27 @@ public class CopyIntoTest extends BaseDatabaseTest {
 
         engine.execute("CREATE TABLE transactions (id INTEGER, amount DECIMAL(10,2), status VARCHAR)");
         engine.execute("CREATE STAGE tx_stage");
+        // The middle row's id is no INTEGER: ON_ERROR = CONTINUE skips that row and loads the others.
+        stageLocalFile("tx_stage", "tx.csv", "1,10.50,ok\nbad,2.00,lost\n3,7.25,ok\n");
 
-        engine.execute("""
+        final ResultSet rs = engine.executeQuery("""
             COPY INTO transactions
             FROM @tx_stage
             FILE_FORMAT = (TYPE = 'CSV')
             ON_ERROR = 'CONTINUE'
             """);
+        assertEquals(1, rs.getRowCount());
+        final Row loaded = rs.getRows().get(0);
+        assertEquals("PARTIALLY_LOADED", cell(rs, loaded, "status"));
+        assertEquals("3", cell(rs, loaded, "rows_parsed"));
+        assertEquals("2", cell(rs, loaded, "rows_loaded"));
+        assertEquals("1", cell(rs, loaded, "errors_seen"));
+        assertEquals("Numeric value 'bad' is not recognized", cell(rs, loaded, "first_error"));
+        assertEquals("2", cell(rs, loaded, "first_error_line"));
+        final ResultSet rows = engine.executeQuery("SELECT id, status FROM transactions ORDER BY id");
+        assertEquals(2, rows.getRowCount());
+        assertEquals("1|ok", rows.getRows().get(0).getValue(0) + "|" + rows.getRows().get(0).getValue(1));
+        assertEquals("3|ok", rows.getRows().get(1).getValue(0) + "|" + rows.getRows().get(1).getValue(1));
     }
 
     @Test
@@ -116,11 +150,17 @@ public class CopyIntoTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE test_data (col1 INTEGER, col2 VARCHAR)");
         engine.execute("CREATE STAGE test_stage");
 
-        engine.execute("""
+        stageLocalFile("test_stage", "data.csv", "1,one\nbad,two\n");
+
+        final ResultSet errors = engine.executeQuery("""
             COPY INTO test_data
             FROM @test_stage
             VALIDATION_MODE = 'RETURN_ERRORS'
             """);
+        assertEquals(1, errors.getRowCount());
+        assertEquals("Numeric value 'bad' is not recognized", cell(errors, errors.getRows().get(0), "ERROR"));
+        assertEquals("2", cell(errors, errors.getRows().get(0), "LINE"));
+        assertEquals("0", rows("SELECT COUNT(*) FROM test_data"), "a validation loads nothing");
     }
 
     @Test
@@ -130,11 +170,17 @@ public class CopyIntoTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE reload_data (id INTEGER, value VARCHAR)");
         engine.execute("CREATE STAGE reload_stage");
 
+        stageLocalFile("reload_stage", "reload.csv", "1,one\n");
+        engine.execute("COPY INTO reload_data FROM @reload_stage");
+        engine.execute("COPY INTO reload_data FROM @reload_stage");
+        assertEquals("1|one", rows("SELECT * FROM reload_data"), "a file loaded once is skipped");
+
         engine.execute("""
             COPY INTO reload_data
             FROM @reload_stage
             FORCE = TRUE
             """);
+        assertEquals("1|one,1|one", rows("SELECT * FROM reload_data"));
     }
 
     /**
@@ -170,11 +216,13 @@ public class CopyIntoTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE mapped_data (id INTEGER, name VARCHAR, email VARCHAR)");
         engine.execute("CREATE STAGE mapped_stage");
 
+        stageLocalFile("mapped_stage", "people.csv", "ann@example.com,1,Ann\n");
         engine.execute("""
-            COPY INTO mapped_data (id, name, email)
+            COPY INTO mapped_data (email, id, name)
             FROM @mapped_stage
             FILE_FORMAT = (TYPE = 'CSV')
             """);
+        assertEquals("1|Ann|ann@example.com", rows("SELECT id, name, email FROM mapped_data"));
     }
 
     @Test
@@ -184,11 +232,13 @@ public class CopyIntoTest extends BaseDatabaseTest {
 
         engine.execute("CREATE TABLE s3_data (id INTEGER, value VARCHAR)");
 
-        engine.execute("""
+        // Nothing is under the prefix, so the load reads no file and the table stays empty.
+        assertEquals("Copy executed with 0 files processed.", rows("""
             COPY INTO s3_data
             FROM 's3://mybucket/data/'
             FILE_FORMAT = (TYPE = 'CSV')
-            """);
+            """));
+        assertEquals("0", rows("SELECT COUNT(*) FROM s3_data"));
     }
 
     @Test
@@ -275,6 +325,15 @@ public class CopyIntoTest extends BaseDatabaseTest {
             )
             """);
         engine.execute("CREATE STAGE complex_stage");
+        stageLocalBytes("complex_stage", "data_1.csv.gz", gzip("""
+            id,name,email,created_date
+            1,Ann,a@x.com,2024-01-15
+            2,Bob,b@x.com,2024-02-20
+            """));
+        stageLocalBytes("complex_stage", "other.csv.gz", gzip("""
+            id,name,email,created_date
+            3,Cy,c@x.com,2024-03-25
+            """));
 
         engine.execute("""
             COPY INTO complex_load (id, name, email, created_date)
@@ -291,6 +350,30 @@ public class CopyIntoTest extends BaseDatabaseTest {
             SIZE_LIMIT = 1000000
             PURGE = TRUE
             """);
+        // The file the pattern leaves out stays; the loaded one is purged.
+        assertEquals("1,Ann,a@x.com,2024-01-15;2,Bob,b@x.com,2024-02-20", rowsOf("complex_load"));
+        assertEquals(1, engine.executeQuery("LIST @complex_stage").getRowCount());
+    }
+
+    private byte[] gzip(final String text) {
+        final ByteArrayOutputStream bytes = new ByteArrayOutputStream();
+        try (GZIPOutputStream out = new GZIPOutputStream(bytes)) {
+            out.write(text.getBytes(StandardCharsets.UTF_8));
+        } catch (final IOException e) {
+            throw new UncheckedIOException(e);
+        }
+        return bytes.toByteArray();
+    }
+
+    private String rowsOf(final String table) {
+        final StringBuilder text = new StringBuilder();
+        for (final Row row : engine.executeQuery("SELECT * FROM " + table + " ORDER BY 1").getRows()) {
+            text.append(text.length() == 0 ? "" : ";");
+            for (int i = 0; i < row.getValues().size(); i++) {
+                text.append(i == 0 ? "" : ",").append(row.getValue(i));
+            }
+        }
+        return text.toString();
     }
 
     @Test
@@ -399,6 +482,8 @@ public class CopyIntoTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE batch2 (id INTEGER, data VARCHAR)");
         engine.execute("CREATE STAGE batch_stage");
 
+        stageLocalFile("batch_stage", "batch1_a.csv", "1,first\n");
+        stageLocalFile("batch_stage", "batch2_a.csv", "2,second\n");
         engine.execute("""
             COPY INTO batch1
             FROM @batch_stage
@@ -412,6 +497,8 @@ public class CopyIntoTest extends BaseDatabaseTest {
             PATTERN = '.*batch2_.*\\.csv'
             FILE_FORMAT = (TYPE = 'CSV')
             """);
+        assertEquals("1|first", rows("SELECT * FROM batch1"));
+        assertEquals("2|second", rows("SELECT * FROM batch2"));
     }
 
     @Test
@@ -421,11 +508,13 @@ public class CopyIntoTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE column_match (id INTEGER, name VARCHAR, email VARCHAR)");
         engine.execute("CREATE STAGE column_stage");
 
+        stageLocalFile("column_stage", "people.json", "{\"EMAIL\": \"ann@example.com\", \"name\": \"Ann\", \"id\": 1}\n");
         engine.execute("""
             COPY INTO column_match
             FROM @column_stage
             FILE_FORMAT = (TYPE = 'JSON')
             MATCH_BY_COLUMN_NAME = 'CASE_INSENSITIVE'
             """);
+        assertEquals("1|Ann|ann@example.com", rows("SELECT id, name, email FROM column_match"));
     }
 }

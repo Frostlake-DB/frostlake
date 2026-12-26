@@ -37,6 +37,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class StructuredTypeSyntaxTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     /** A structured OBJECT value with one field, used as a legal modifier SOURCE. */
     private static final String OBJ_X = "CAST(OBJECT_CONSTRUCT('x','a') AS OBJECT(x VARCHAR))";
 
@@ -469,12 +480,8 @@ public class StructuredTypeSyntaxTest extends BaseDatabaseTest {
         assertNull(scalar("SELECT NULL::OBJECT()"));
         assertEquals("{\"z\":null}", String.valueOf(scalar(
             "SELECT CAST(CAST(OBJECT_CONSTRUCT() AS OBJECT()) AS OBJECT(z INT) ADD FIELDS)")));
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT CAST(OBJECT_CONSTRUCT('x','a') AS OBJECT())");
-            }
-        }, "a non-empty object does not fit the zero-field schema");
+        assertEquals("Typed object schema mismatch in conversion",
+            refusal("SELECT CAST(OBJECT_CONSTRUCT('x','a') AS OBJECT())"));
     }
 
     @Test
@@ -483,17 +490,9 @@ public class StructuredTypeSyntaxTest extends BaseDatabaseTest {
         // syntax errors. OBJECT() is separate — it is the zero-field STRUCTURED type, not empty params.
         assertEquals("x", String.valueOf(scalar("SELECT CAST('x' AS VARCHAR())")));
         assertEquals("x", String.valueOf(scalar("SELECT CAST('x' AS NVARCHAR())")));
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT CAST([1,2] AS ARRAY())");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT CAST(OBJECT_CONSTRUCT() AS MAP())");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 27 unexpected ')'.",
+            refusal("SELECT CAST([1,2] AS ARRAY())"));
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 38 unexpected ')'.",
+            refusal("SELECT CAST(OBJECT_CONSTRUCT() AS MAP())"));
     }
 }

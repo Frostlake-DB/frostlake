@@ -31,7 +31,7 @@
        "expect": {"error": {"messageContains": "invalid pipe reference"}}}
     ]},
     {"name": "positional-references-are-unaffected", "steps": [
-      {"sql": "SELECT $2 FROM (VALUES (1, 'x'), (2, 'y')) ORDER BY $1", "expect": {"value": "x"}}
+      {"sql": "SELECT $2 FROM (VALUES (1, 'x'), (2, 'y')) ORDER BY $1", "expect": {"rows": [["x"], ["y"]], "ordered": true}}
     ]}
   ]
 }

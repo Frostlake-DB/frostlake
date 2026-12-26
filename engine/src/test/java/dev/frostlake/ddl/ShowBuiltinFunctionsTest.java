@@ -149,18 +149,18 @@ public class ShowBuiltinFunctionsTest extends BaseDatabaseTest {
         // form and "position 10 unexpected 'BUILTIN'" for the second.
         Assumptions.assumeFalse(isLiveSnowflake(),
             "the live driver reports Snowflake's own syntax error, not Frostlake's exception type");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 13 unexpected 'USER'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SHOW BUILTIN USER FUNCTIONS");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 10 unexpected 'BUILTIN'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SHOW USER BUILTIN FUNCTIONS");
             }
-        });
+        }).getMessage());
     }
 
     @Test

@@ -25,6 +25,7 @@ import dev.frostlake.executor.expressions.UnaryOperator;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.FileFormat;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.types.DecimalText;
@@ -142,7 +143,11 @@ final class InferSchemaArguments {
             throw new RuntimeException(SqlCompilationError.of("missing stage name in URL: " + location));
         }
         stage.requireStage(catalog);
-        final FileFormat format = fileFormat(byName.get(FILE_FORMAT), catalog);
+        if (stage.namedStage() != null) {
+            // Reading a stage's files asks what a query over them asks, ahead of the format (live-verified).
+            executor.requireNamedStagePrivilege(Privilege.READ, stage.namedStage());
+        }
+        final FileFormat format = fileFormat(byName.get(FILE_FORMAT));
         requirePositiveCount(byName.get(MAX_FILE_COUNT), MAX_FILE_COUNT);
         requirePositiveCount(byName.get(MAX_RECORDS_PER_FILE), MAX_RECORDS_PER_FILE);
         final boolean nullKind = kind(byName.get(KIND));
@@ -162,30 +167,33 @@ final class InferSchemaArguments {
     /**
      * The file format a validated FILE_FORMAT names.
      *
-     * @param catalog the catalog
+     * @param executor the executor whose catalog the format resolves in
      * @param name the FILE_FORMAT argument's value
      * @return the file format
      */
-    static FileFormat resolveFileFormat(final Catalog catalog, final String name) {
-        return resolveFileFormat(catalog, name, false);
+    static FileFormat resolveFileFormat(final QueryExecutor executor, final String name) {
+        return resolveFileFormat(executor, name, false);
     }
 
     /**
-     * {@link #resolveFileFormat(Catalog, String)}, where {@code completed} names a missing schema-qualified format
+     * {@link #resolveFileFormat(QueryExecutor, String)}, where {@code completed} names a missing schema-qualified format
      * with the session's database before it, as a staged file's query names one (live-verified:
      * {@code FILE_FORMAT => test_schema."ff"} is {@code File format 'TEST_DB.TEST_SCHEMA."ff"' does not exist}).
      *
-     * @param catalog   the catalog
+     * <p>A format the session holds no privilege on is refused as one that is not there (live-verified).
+     *
+     * @param executor  the executor whose catalog the format resolves in
      * @param name      the format's name as written
      * @param completed whether a refusal completes a schema-qualified name
      * @return the format
      */
-    static FileFormat resolveFileFormat(final Catalog catalog, final String name, final boolean completed) {
+    static FileFormat resolveFileFormat(final QueryExecutor executor, final String name, final boolean completed) {
+        final Catalog catalog = executor.getCatalog();
         final String[] parts = SqlIdentifiers.canonicalTextParts(name);
         final Schema owner = catalog.requireOwningSchema(QualifiedName.of(parts));
         final String last = parts[parts.length - 1];
         // A quoted name names the format of exactly its case: '"ff_csv"' is not FF_CSV (live-verified).
-        if (!owner.hasFileFormatExact(last)) {
+        if (!owner.hasFileFormatExact(last) || executor.isHidden("FILE_FORMAT", parts)) {
             final String[] named = completed && parts.length == 2 && catalog.getCurrentDatabase() != null
                 ? new String[] {catalog.getCurrentDatabase(), parts[0], parts[1]} : parts;
             throw new RuntimeException(SqlCompilationError.doesNotExist("File format", QualifiedName.join(named)));
@@ -225,7 +233,7 @@ final class InferSchemaArguments {
     }
 
     /** FILE_FORMAT's file format, refused unless it is a text naming one that exists. */
-    private FileFormat fileFormat(final FrostlakeParser.NamedArgumentContext argument, final Catalog catalog) {
+    private FileFormat fileFormat(final FrostlakeParser.NamedArgumentContext argument) {
         final Expression value = single(argument);
         if (value == null || !isConstant(value)) {
             throw invalidValue(argument, FILE_FORMAT);
@@ -235,7 +243,7 @@ final class InferSchemaArguments {
             throw new RuntimeException(SqlCompilationError.of("invalid type [" + evaluator.argumentTypeText(value)
                 + "] for parameter 'FILE_FORMAT'"));
         }
-        return resolveFileFormat(catalog, (String) constant);
+        return resolveFileFormat(executor, (String) constant);
     }
 
     /** A count, when given, must be a positive whole number. */

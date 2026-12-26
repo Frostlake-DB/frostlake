@@ -85,7 +85,8 @@ public class SemiStructuredVariableTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "VARCHAR",
             "CALL tv2(TO_VARIANT('2024-01-02 10:00:00'::TIMESTAMP_NTZ))");
-        answer(
+        assertEngineAnswer(
+            "VARCHAR / \"2024-01-02 10:00:00.000\" / 2024-01-02 10:00:00.000",
             "CALL tv3(TO_VARIANT('2024-01-02 10:00:00'::TIMESTAMP_NTZ))");
         assertAnswer(
             "VARCHAR",
@@ -209,7 +210,8 @@ public class SemiStructuredVariableTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "VARCHAR",
             "CALL tv2(TO_VARIANT('2024-01-02 10:00:00 +01:00'::TIMESTAMP_TZ))");
-        answer(
+        assertEngineListing(
+            "VARCHAR / \"<TIME>\" / <TIME>",
             "CALL tv3(TO_VARIANT('2024-01-02 10:00:00 +01:00'::TIMESTAMP_TZ))");
         assertAnswer(
             "VARCHAR",
@@ -219,7 +221,10 @@ public class SemiStructuredVariableTest extends MeasuredCellsTestSupport {
             "no date",
             "EXECUTE IMMEDIATE $$ DECLARE v VARIANT; r VARCHAR; BEGIN v := TO_VARIANT('2024-01-02'::DATE); IF "
                 + "(IS_DATE(v)) THEN r := 'a date'; ELSE r := 'no date'; END IF; RETURN r; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 62 : SQL compilation error: "
+                + "error line 1 at position 43 | Invalid argument types for function '||': (BOOLEAN, VARCHAR(1), "
+                + "BOOLEAN)",
             "EXECUTE IMMEDIATE $$ DECLARE v VARIANT; BEGIN v := TO_VARIANT(3.5::FLOAT); RETURN IS_DOUBLE(v) || ' "
                 + "' || IS_DECIMAL(v); END; $$");
         assertAnswer(
@@ -272,7 +277,8 @@ public class SemiStructuredVariableTest extends MeasuredCellsTestSupport {
             "EXECUTE IMMEDIATE $$ DECLARE v VARIANT; BEGIN v := TO_VARIANT('2024-01-02 10:00:00 "
                 + "+01:00'::TIMESTAMP_TZ); RETURN TYPEOF(v) || ' / ' || REPLACE(REPLACE(TO_JSON(v), '-', '_'), ':', "
                 + "';'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "VARCHAR / \"2024_01_02 10;00;00.000 Z\"",
             "EXECUTE IMMEDIATE $$ DECLARE v VARIANT; BEGIN v := TO_VARIANT('2024-01-02 10:00:00'::TIMESTAMP_LTZ); "
                 + "RETURN TYPEOF(v) || ' / ' || REPLACE(REPLACE(TO_JSON(v), '-', '_'), ':', ';'); END; $$");
         assertAnswer(

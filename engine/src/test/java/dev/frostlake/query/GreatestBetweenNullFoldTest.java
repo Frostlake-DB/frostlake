@@ -16,14 +16,18 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A GREATEST or a LEAST one of whose arguments is a constant that folds to NULL — NULL, a cast of it, a CASE with no
- * branch taken — is NULL, and so is a BETWEEN or a NOT BETWEEN whose subject is: the plan folds them, and a correlated
- * subquery among the other operands is neither judged nor run. A NULL bound, GREATEST_IGNORE_NULLS and a GREATEST
- * over values leave the subquery to be refused (all live-verified).
+ * A GREATEST or a LEAST one of whose arguments is a constant that folds to NULL - NULL, a cast of it, a CASE with no
+ * branch taken - is NULL, and so is a BETWEEN or a NOT BETWEEN whose subject is, whatever a correlated subquery among
+ * the other operands answers. Beside a NULL bound, under GREATEST_IGNORE_NULLS and in a GREATEST over values the
+ * subquery is computed for each outer row. Those four cells are the engine's own answer; every other cell is
+ * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class GreatestBetweenNullFoldTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -47,18 +51,20 @@ public class GreatestBetweenNullFoldTest extends MeasuredCellsTestSupport {
                 "5|null ;; 7|null"},
             {"SELECT id, NULL NOT BETWEEN 1 AND (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id",
                 "5|null ;; 7|null"},
-            {"SELECT id, 1 BETWEEN NULL AND (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) BETWEEN NULL AND 1 AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
-            {"SELECT id, GREATEST_IGNORE_NULLS(NULL, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
-            {"SELECT id, GREATEST(1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 24"},
+        });
+        assertEngineAnswer(
+            "5|null ;; 7|null",
+            "SELECT id, 1 BETWEEN NULL AND (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id");
+        assertEngineAnswer(
+            "5|false ;; 7|null",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) BETWEEN NULL AND 1 AS x FROM fz ORDER BY id");
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, GREATEST_IGNORE_NULLS(NULL, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id");
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, GREATEST(1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id");
+        assertCells(new String[][] {
             {"SELECT id, GREATEST(NULL::INT, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz ORDER BY id",
                 "5|null ;; 7|null"},
             {"SELECT id, LEAST(CASE WHEN FALSE THEN 1 END, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz "

@@ -34,7 +34,6 @@ import dev.frostlake.parser.OperandRefusals;
 import dev.frostlake.parser.StageArgumentSyntax;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.DecimalText;
-import dev.frostlake.types.NumericLiteralTypes;
 import dev.frostlake.types.StructuredTypes;
 import dev.frostlake.types.VectorType;
 import dev.frostlake.values.Decfloats;
@@ -46,7 +45,6 @@ import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.RuleNode;
 import org.antlr.v4.runtime.tree.TerminalNode;
 
-import java.math.BigDecimal;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -177,23 +175,10 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
                         IntegerLiteralRange.sentence(intText))
                     : SqlCompilationError.of(IntegerLiteralRange.sentence(intText)));
             }
-            try {
-                return new LiteralExpression(Long.parseLong(intText), LiteralType.INTEGER);
-            } catch (final NumberFormatException tooWide) {
-                // Integer literal wider than a Java long — Snowflake NUMBER(38,0) allows up to 38 digits,
-                // so represent it exactly as a BigDecimal (e.g. 20+ digit synthetic row IDs) rather than
-                // overflowing with "For input string".
-                return new LiteralExpression(DecimalText.parse(intText), LiteralType.DECIMAL);
-            }
+            return ArgumentLiteral.integer(intText);
         }
         if (lit.FLOAT_LITERAL() != null) {
-            // Past the exact range the family changes: live reads a literal needing more than
-            // thirty-eight digits as a DOUBLE, which is what makes it legal at all — the point-free
-            // spelling of the same magnitude is refused above, and a double has no such ceiling.
-            final BigDecimal exact = NumericLiteralTypes.exactValue(lit.getText());
-            return NumericLiteralTypes.exceedsExactRange(exact)
-                ? new LiteralExpression(Double.valueOf(exact.doubleValue()), LiteralType.DECIMAL)
-                : new LiteralExpression(exact, LiteralType.DECIMAL);
+            return ArgumentLiteral.decimal(lit.getText());
         }
         if (lit.STRING_LITERAL() != null) {
             return new LiteralExpression(
@@ -258,7 +243,7 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
     @Override
     public Expression visitPriorExpr(final FrostlakeParser.PriorExprContext ctx) {
         final String[] parts = ParseTreeText.qualifiedNameParts(ctx.qualifiedName());
-        return new PriorExpression(parts[parts.length - 1]);
+        return new PriorExpression(parts[parts.length - 1], hierarchyReference(ctx.qualifiedName()));
     }
 
     /** {@code CONNECT_BY_ROOT <column>} — the hierarchy root row's value of that column. */
@@ -267,7 +252,7 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
         final String[] parts = ParseTreeText.qualifiedNameParts(ctx.qualifiedName());
         final String column = parts[parts.length - 1];
         if (parts.length == 1) {
-            return new ConnectByRootExpression(null, column);
+            return new ConnectByRootExpression(null, column, hierarchyReference(ctx.qualifiedName()));
         }
         final StringBuilder table = new StringBuilder();
         for (int i = 0; i < parts.length - 1; i++) {
@@ -276,7 +261,13 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
             }
             table.append(parts[i]);
         }
-        return new ConnectByRootExpression(table.toString(), column);
+        return new ConnectByRootExpression(table.toString(), column, hierarchyReference(ctx.qualifiedName()));
+    }
+
+    /** The column a PRIOR or a CONNECT_BY_ROOT names, as a reference of its own: what the walk of names resolves. */
+    private ColumnReferenceExpression hierarchyReference(final FrostlakeParser.QualifiedNameContext name) {
+        final Expression reference = buildColumnReference(name);
+        return reference instanceof ColumnReferenceExpression ? (ColumnReferenceExpression) reference : null;
     }
 
     private Expression buildColumnReference(final FrostlakeParser.QualifiedNameContext qn) {
@@ -305,7 +296,7 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
             // resolution can read the Nth column by place when no relation carries that name.
             final FrostlakeParser.IdentifierContext soleName = qn.nameStartPart().identifier();
             final int ordinal = soleName != null && soleName.POSITIONAL_PARAMETER() != null
-                ? Integer.parseInt(soleName.POSITIONAL_PARAMETER().getText().substring(1)) : 0;
+                ? SqlIdentifiers.positionOf(soleName.POSITIONAL_PARAMETER().getText()) : 0;
             final ColumnReferenceExpression bare =
                 new ColumnReferenceExpression(null, parts[0], position, ordinal);
             bare.setWrittenName(writtenQualifiedName(qn));
@@ -325,7 +316,7 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
         final FrostlakeParser.IdentifierContext lastName = lastPart == null || lastPart.columnDefName() == null
             ? null : lastPart.columnDefName().identifier();
         final int ordinal = lastName != null && lastName.POSITIONAL_PARAMETER() != null
-            ? Integer.parseInt(lastName.POSITIONAL_PARAMETER().getText().substring(1)) : 0;
+            ? SqlIdentifiers.positionOf(lastName.POSITIONAL_PARAMETER().getText()) : 0;
         final ColumnReferenceExpression qualified =
             new ColumnReferenceExpression(table.toString(), column, position, ordinal);
         qualified.setWrittenName(writtenQualifiedName(qn));
@@ -527,6 +518,18 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
         return binary(ctx.expression(0), op, ctx.expression(1), ctx.op);
     }
 
+    /** {@code x DIV y} is the call {@code DIV(x, y)}. */
+    @Override
+    public Expression visitDivExpr(final FrostlakeParser.DivExprContext ctx) {
+        final List<Expression> operands = new ArrayList<>();
+        operands.add(visit(ctx.expression(0)));
+        operands.add(visit(ctx.expression(1)));
+        final FunctionCallExpression call = new FunctionCallExpression("DIV", operands);
+        call.setPosition(new SourcePosition(ctx.DIV().getSymbol().getLine(),
+            ctx.DIV().getSymbol().getCharPositionInLine()));
+        return call;
+    }
+
     /** The caret between two values is never a value: the statement is refused (see {@link CaretOperator}). */
     @Override
     public Expression visitCaretExpr(final FrostlakeParser.CaretExprContext ctx) {
@@ -539,23 +542,17 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
         throw CaretOperator.barRefusal();
     }
 
-    /**
-     * Two parenthesised lists compared. A list of one is a parenthesised SCALAR, not a row: two of them are an
-     * ordinary comparison, and one opposite a row is the row-against-scalar refusal, as live reads
-     * {@code (1, 2) = (1)}.
-     */
+    /** Two rows compared, or the one of them the operator beside the comparison takes (see RowOperandPrecedence). */
     @Override
     public Expression visitRowComparisonExpr(final FrostlakeParser.RowComparisonExprContext ctx) {
-        final boolean oneLeft = ctx.left.expression().size() == 1;
-        final boolean oneRight = ctx.right.expression().size() == 1;
-        if (oneLeft && oneRight) {
-            return comparisonChain(ctx);
+        if (RowOperandPrecedence.givesUpItsRightRow(ctx)) {
+            return rowValue(ctx.right.expression(), ctx.LPAREN(1).getSymbol());
         }
-        // A list of one that holds a row is that row behind parentheses of its own: (1, 2) = ((1, 2)).
-        final List<Expression> left = rowBehind(elementsOf(ctx.left));
-        final List<Expression> right = rowBehind(elementsOf(ctx.right));
-        return positioned(new RowComparisonExpression(left, ctx.op.getText(), right, left.size() == 1,
-            right.size() == 1), ctx.op);
+        if (RowOperandPrecedence.givesUpItsLeftRow(ctx)) {
+            return rowValue(ctx.left.expression(), ctx.getStart());
+        }
+        return positioned(new RowComparisonExpression(elementsOf(ctx.left.expression()), ctx.op.getText(),
+            elementsOf(ctx.right.expression())), ctx.op);
     }
 
     /**
@@ -593,6 +590,9 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
 
     @Override
     public Expression visitRowScalarComparisonExpr(final FrostlakeParser.RowScalarComparisonExprContext ctx) {
+        if (RowOperandPrecedence.givesUpItsLeftRow(ctx)) {
+            return rowValue(ctx.rowLeft, ctx.getStart());
+        }
         final List<Expression> rowMembers = fromlessRowMembers(ctx.scalarRight);
         if (rowMembers != null) {
             // A FROM-less subquery of one ROW item is the row it answers once (live-verified).
@@ -637,31 +637,57 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
             true, false), ctx.op);
     }
 
-    /** The values of the row a list of one holds; the list itself otherwise. */
-    private static List<Expression> rowBehind(final List<Expression> elements) {
-        return elements.size() == 1 && elements.get(0) instanceof RowExpression
-            ? ((RowExpression) elements.get(0)).getArguments() : elements;
-    }
-
     /** A row comparison anchored on its operator, where the account points its refusals. */
     private static RowComparisonExpression positioned(final RowComparisonExpression row, final Token operator) {
         row.setPosition(new SourcePosition(operator.getLine(), operator.getCharPositionInLine()));
         return row;
     }
 
+    /** The ROW of values written in parentheses, placed at the opening one. */
+    private RowExpression rowValue(final List<FrostlakeParser.ExpressionContext> values, final Token open) {
+        final RowExpression row = new RowExpression(elementsOf(values));
+        row.setPosition(new SourcePosition(open.getLine(), open.getCharPositionInLine()));
+        return row;
+    }
+
+    /**
+     * What a unit that opens with a ROW does with the value the operator before it made of that ROW (see
+     * RowOperandPrecedence): {@code = (1, 2)} in {@code TRUE = (1, 2) = (1, 2)}. The unit itself for any other.
+     */
+    private Expression afterLeftRow(final FrostlakeParser.ExpressionContext unit, final Expression value) {
+        if (unit instanceof FrostlakeParser.RowComparisonExprContext) {
+            final FrostlakeParser.RowComparisonExprContext rows = (FrostlakeParser.RowComparisonExprContext) unit;
+            return comparisonNode(value, rows.op, rowValue(rows.right.expression(), rows.LPAREN(1).getSymbol()));
+        }
+        if (unit instanceof FrostlakeParser.RowScalarComparisonExprContext) {
+            final FrostlakeParser.RowScalarComparisonExprContext row =
+                (FrostlakeParser.RowScalarComparisonExprContext) unit;
+            return comparisonNode(value, row.op, visit(row.scalarRight));
+        }
+        if (unit instanceof FrostlakeParser.TupleInListExprContext) {
+            final FrostlakeParser.TupleInListExprContext in = (FrostlakeParser.TupleInListExprContext) unit;
+            final List<Expression> rows = new ArrayList<>();
+            for (final FrostlakeParser.TupleRowContext row : in.tupleRow()) {
+                rows.add(row.expressionList().expression().size() == 1 ? visit(row.expressionList().expression(0))
+                    : rowValue(row.expressionList().expression(), row.getStart()));
+            }
+            return inListStep(value, rows, in.NOT(), in.IN());
+        }
+        if (unit instanceof FrostlakeParser.TupleInFlatListExprContext) {
+            final FrostlakeParser.TupleInFlatListExprContext in = (FrostlakeParser.TupleInFlatListExprContext) unit;
+            return inListStep(value, argList(in.expressionList()), in.NOT(), in.IN());
+        }
+        if (unit instanceof FrostlakeParser.TupleInSubqueryExprContext) {
+            final FrostlakeParser.TupleInSubqueryExprContext in = (FrostlakeParser.TupleInSubqueryExprContext) unit;
+            return inSubqueryStep(value, in.selectStatement(), in.NOT(), in.IN());
+        }
+        return value;
+    }
+
     /** The expressions a row constructor of two or more lists. */
     private List<Expression> elementsOf(final List<FrostlakeParser.ExpressionContext> list) {
         final List<Expression> elements = new ArrayList<>();
         for (final FrostlakeParser.ExpressionContext element : list) {
-            elements.add(visit(element));
-        }
-        return elements;
-    }
-
-    /** The expressions a row constructor lists. */
-    private List<Expression> elementsOf(final FrostlakeParser.ExpressionListContext list) {
-        final List<Expression> elements = new ArrayList<>();
-        for (final FrostlakeParser.ExpressionContext element : list.expression()) {
             elements.add(visit(element));
         }
         return elements;
@@ -741,6 +767,10 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
                 next++;
             }
             built = comparisonStep(step, built, right);
+            if (right != null && RowOperandPrecedence.opensWithARow(right)
+                    && RowOperandPrecedence.givesUpItsLeftRow(right)) {
+                built = afterLeftRow(right, built);
+            }
         }
         return built;
     }
@@ -753,9 +783,6 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
                                       final FrostlakeParser.ExpressionContext right) {
         if (step instanceof FrostlakeParser.ComparisonExprContext) {
             return comparisonNode(left, ((FrostlakeParser.ComparisonExprContext) step).op, visit(right));
-        }
-        if (step instanceof FrostlakeParser.RowComparisonExprContext) {
-            return comparisonNode(left, ((FrostlakeParser.RowComparisonExprContext) step).op, visit(right));
         }
         if (step instanceof FrostlakeParser.LikeExprContext) {
             return likeStep((FrostlakeParser.LikeExprContext) step, left, right);
@@ -787,17 +814,6 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
         if (step instanceof FrostlakeParser.ScalarRowComparisonExprContext) {
             return scalarRowStep((FrostlakeParser.ScalarRowComparisonExprContext) step, left);
         }
-        if (step instanceof FrostlakeParser.TupleInFlatListExprContext) {
-            final FrostlakeParser.TupleInFlatListExprContext in = (FrostlakeParser.TupleInFlatListExprContext) step;
-            return inListStep(left, argList(in.expressionList(1)), in.NOT(), in.IN());
-        }
-        if (step instanceof FrostlakeParser.TupleInSubqueryExprContext) {
-            final FrostlakeParser.TupleInSubqueryExprContext in = (FrostlakeParser.TupleInSubqueryExprContext) step;
-            return inSubqueryStep(left, in.selectStatement(), in.NOT(), in.IN());
-        }
-        if (step instanceof FrostlakeParser.TupleInListExprContext) {
-            return scalarRowListStep((FrostlakeParser.TupleInListExprContext) step, left);
-        }
         return likeAnyValueStep(step, left);
     }
 
@@ -816,35 +832,6 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
             node.markBangSpelled();
         }
         return node;
-    }
-
-    /**
-     * One parenthesized value IN a list of parenthesized rows. Rows of one value each are that many values —
-     * {@code (1) IN ((1), (2))} is TRUE — and a wider row is refused by type, with the value typed as the scalar it
-     * is: live, {@code (1) IN ((1, 2))} is "Invalid argument types for function 'IN': (NUMBER(1,0), ROW(NUMBER(1,0),
-     * NUMBER(1,0)))".
-     */
-    private Expression scalarRowListStep(final FrostlakeParser.TupleInListExprContext ctx, final Expression value) {
-        final List<Expression> members = new ArrayList<>();
-        boolean scalars = true;
-        final List<List<Expression>> rows = new ArrayList<>();
-        for (final FrostlakeParser.TupleRowContext row : ctx.tupleRow()) {
-            final List<Expression> elements = argList(row.expressionList());
-            rows.add(elements);
-            if (elements.size() == 1) {
-                members.add(elements.get(0));
-            } else {
-                scalars = false;
-            }
-        }
-        if (scalars) {
-            return inListStep(value, members, ctx.NOT(), ctx.IN());
-        }
-        final List<Expression> values = new ArrayList<>();
-        values.add(value);
-        final TupleInExpression refused = TupleInExpression.ofScalarRows(values, rows, ctx.NOT() != null);
-        refused.setPosition(keywordPosition(ctx.NOT() != null ? ctx.NOT().getSymbol() : ctx.IN().getSymbol()));
-        return refused;
     }
 
     /**
@@ -979,6 +966,20 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
         if (readsPatternList(ctx)) {
             return comparisonChain(ctx);
         }
+        final Expression test = distinctTest(ctx);
+        // The one tight operator two ROW values go through: what the grammar read around either ROW is compared with
+        // its answer.
+        if (ctx.expression(0) instanceof FrostlakeParser.RowComparisonExprContext) {
+            final FrostlakeParser.RowComparisonExprContext rows =
+                (FrostlakeParser.RowComparisonExprContext) ctx.expression(0);
+            return comparisonNode(rowValue(rows.left.expression(), rows.getStart()), rows.op,
+                afterLeftRow(ctx.expression(1), test));
+        }
+        return afterLeftRow(ctx.expression(1), test);
+    }
+
+    /** {@code a IS [NOT] DISTINCT FROM b} over its two operands. */
+    private Expression distinctTest(final FrostlakeParser.IsDistinctExprContext ctx) {
         // a IS [NOT] DISTINCT FROM b — NULL-safe (in)equality, expressed via EQUAL_NULL(a, b):
         //   IS NOT DISTINCT FROM => EQUAL_NULL(a, b);  IS DISTINCT FROM => NOT EQUAL_NULL(a, b).
         final List<Expression> args = new ArrayList<>();
@@ -1492,8 +1493,8 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
 
     /**
      * A CALL of a procedure the CALL defines for itself, as a value: the statement it runs, from the definition to
-     * the CALL's closing parenthesis with a {@code ?} for each value written for an argument, and those values (see
-     * {@link AnonymousCallExpression}).
+     * the CALL's closing parenthesis with a {@code ?} for each value but a literal written for an argument, and those
+     * values (see {@link AnonymousCallExpression}).
      */
     @Override
     public Expression visitAnonymousCallExpr(final FrostlakeParser.AnonymousCallExprContext ctx) {
@@ -1502,24 +1503,27 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
             new Interval(defined.start.getStartIndex(), ctx.CALL().getSymbol().getStopIndex())));
         call.append(' ').append(originalText(ctx.qualifiedName())).append('(');
         final List<Expression> arguments = new ArrayList<>();
+        final List<Integer> places = new ArrayList<>();
         if (ctx.callArguments() != null) {
             boolean first = true;
             for (final FrostlakeParser.CallArgumentContext argument : ctx.callArguments().callArgument()) {
                 call.append(first ? "" : ", ");
                 first = false;
-                if (argument.expression() != null) {
-                    call.append('?');
-                    arguments.add(visit(argument.expression()));
-                } else if (argument.booleanExpr() != null) {
-                    call.append('?');
-                    arguments.add(visit(argument.booleanExpr()));
-                } else {
+                final ParserRuleContext written = argument.expression() != null ? argument.expression()
+                    : argument.booleanExpr();
+                final Expression value = written == null ? null : visit(written);
+                if (value == null || value instanceof LiteralExpression) {
+                    // A literal stays the literal it is written as.
                     call.append(originalText(argument));
+                } else {
+                    places.add(call.length());
+                    call.append('?');
+                    arguments.add(value);
                 }
             }
         }
         call.append(')');
-        return new AnonymousCallExpression(call.toString(), arguments,
+        return new AnonymousCallExpression(call.toString(), arguments, places,
             AnonymousCallValues.unknownRoutine(defined, ctx.qualifiedName()));
     }
 
@@ -1529,6 +1533,7 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
         if (withCall != null) {
             // A CALL after a WITH that defines no procedure: refused by the name it calls where it is reached.
             return new AnonymousCallExpression(originalText(ctx.selectStatement()), new ArrayList<Expression>(),
+                new ArrayList<Integer>(),
                 AnonymousCallValues.unknownRoutine(withCall.qualifiedName()));
         }
         final SubqueryExpression subquery = new SubqueryExpression(originalText(ctx.selectStatement()));
@@ -2031,41 +2036,23 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
      */
     private Expression positionInForm(final FrostlakeParser.FunctionCallExprContext ctx,
                                       final FrostlakeParser.ExpressionContext test) {
-        final List<FrostlakeParser.ExpressionContext> needle;
+        final FrostlakeParser.ExpressionContext needle;
         final FrostlakeParser.SelectStatementContext query;
         final List<FrostlakeParser.ExpressionContext> list;
         if (test instanceof FrostlakeParser.InSubqueryExprContext) {
             final FrostlakeParser.InSubqueryExprContext in = (FrostlakeParser.InSubqueryExprContext) test;
-            needle = Collections.singletonList(in.expression());
+            needle = in.expression();
             query = in.selectStatement();
             list = null;
         } else if (test instanceof FrostlakeParser.InListExprContext) {
             final FrostlakeParser.InListExprContext in = (FrostlakeParser.InListExprContext) test;
-            needle = Collections.singletonList(in.expression());
+            needle = in.expression();
             query = null;
             list = in.expressionList().expression();
-        } else if (test instanceof FrostlakeParser.TupleInSubqueryExprContext) {
-            final FrostlakeParser.TupleInSubqueryExprContext tuple =
-                (FrostlakeParser.TupleInSubqueryExprContext) test;
-            needle = tuple.expressionList().expression();
-            query = tuple.selectStatement();
-            list = null;
-        } else if (test instanceof FrostlakeParser.TupleInFlatListExprContext) {
-            final FrostlakeParser.TupleInFlatListExprContext tuple =
-                (FrostlakeParser.TupleInFlatListExprContext) test;
-            needle = tuple.expressionList(0).expression();
-            query = null;
-            list = tuple.expressionList(1).expression();
         } else {
-            final FrostlakeParser.TupleInListExprContext tuple = (FrostlakeParser.TupleInListExprContext) test;
-            if (tuple.tupleRow().size() != 1) {
-                return null;
-            }
-            needle = tuple.expressionList().expression();
-            query = null;
-            list = tuple.tupleRow(0).expressionList().expression();
+            return null;
         }
-        if (needle.size() != 1 || (query != null ? selectItemCount(query) > 1 : list.size() != 1)) {
+        if (query != null ? selectItemCount(query) > 1 : list.size() != 1) {
             return null;
         }
         final Expression haystack;
@@ -2078,7 +2065,7 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
             haystack = visit(list.get(0));
         }
         final List<Expression> args = new ArrayList<>();
-        args.add(visit(needle.get(0)));
+        args.add(visit(needle));
         args.add(haystack);
         final FunctionCallExpression position = new FunctionCallExpression("POSITION", args, false, false);
         position.setPosition(new SourcePosition(
@@ -2135,14 +2122,18 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
     }
 
     /**
-     * Gives a call its name's canonical parts — a built-in named under INFORMATION_SCHEMA its own name alone, the
-     * database written before the schema kept to be looked up.
+     * Gives a call its name's canonical parts — a built-in named under INFORMATION_SCHEMA its own name alone — and
+     * keeps the database a name under INFORMATION_SCHEMA is written with, to be looked up.
      */
     private void nameCall(final FunctionCallExpression call, final FrostlakeParser.FunctionNameContext nameCtx) {
         final List<String> parts = functionNameParts(nameCtx);
         final String builtIn = InformationSchemaCalls.builtIn(parts);
         if (builtIn == null) {
             call.setNameParts(parts);
+            // Any other name under a database's INFORMATION_SCHEMA looks the database up all the same.
+            if (InformationSchemaCalls.isUnder(parts)) {
+                call.setQualifierDatabase(InformationSchemaCalls.database(parts));
+            }
             return;
         }
         call.setNameParts(new ArrayList<>(Collections.singletonList(builtIn)));
@@ -2253,47 +2244,47 @@ public class ExpressionAstBuilder extends FrostlakeBaseVisitor<Expression> {
 
     @Override
     public Expression visitTupleInListExpr(final FrostlakeParser.TupleInListExprContext ctx) {
-        if (ComparisonLevelChain.isStep(ctx)) {
-            return comparisonChain(ctx);
+        if (RowOperandPrecedence.givesUpItsLeftRow(ctx)) {
+            return rowValue(ctx.rowElements().expression(), ctx.getStart());
         }
         final List<List<Expression>> rows = new ArrayList<>();
         for (final FrostlakeParser.TupleRowContext row : ctx.tupleRow()) {
             rows.add(argList(row.expressionList()));
         }
         final TupleInExpression tuple =
-            TupleInExpression.ofTupleRows(argList(ctx.expressionList()), rows, ctx.NOT() != null);
+            TupleInExpression.ofTupleRows(elementsOf(ctx.rowElements().expression()), rows, ctx.NOT() != null);
         tuple.setPosition(keywordPosition(ctx.NOT() != null ? ctx.NOT().getSymbol() : ctx.IN().getSymbol()));
         return tuple;
     }
 
     @Override
     public Expression visitTupleInFlatListExpr(final FrostlakeParser.TupleInFlatListExprContext ctx) {
-        if (ComparisonLevelChain.isStep(ctx)) {
-            return comparisonChain(ctx);
+        if (RowOperandPrecedence.givesUpItsLeftRow(ctx)) {
+            return rowValue(ctx.rowElements().expression(), ctx.getStart());
         }
         final TupleInExpression tuple = TupleInExpression.ofFlatList(
-            argList(ctx.expressionList(0)), argList(ctx.expressionList(1)), ctx.NOT() != null);
+            elementsOf(ctx.rowElements().expression()), argList(ctx.expressionList()), ctx.NOT() != null);
         tuple.setPosition(keywordPosition(ctx.NOT() != null ? ctx.NOT().getSymbol() : ctx.IN().getSymbol()));
         return tuple;
     }
 
     @Override
     public Expression visitTupleInSubqueryExpr(final FrostlakeParser.TupleInSubqueryExprContext ctx) {
-        if (ComparisonLevelChain.isStep(ctx)) {
-            return comparisonChain(ctx);
+        if (RowOperandPrecedence.givesUpItsLeftRow(ctx)) {
+            return rowValue(ctx.rowElements().expression(), ctx.getStart());
         }
         final FrostlakeParser.RowExprContext row = SelectItemAccessors.fromlessRowItem(ctx.selectStatement());
         if (row != null) {
             // A row IN a FROM-less subquery of one ROW item is the row IN that one row (live-verified).
             final List<List<Expression>> rows = new ArrayList<>();
             rows.add(fromlessRowMembers(row));
-            final TupleInExpression tuple = TupleInExpression.ofTupleRows(argList(ctx.expressionList()), rows,
-                ctx.NOT() != null);
+            final TupleInExpression tuple = TupleInExpression.ofTupleRows(
+                elementsOf(ctx.rowElements().expression()), rows, ctx.NOT() != null);
             tuple.setPosition(keywordPosition(ctx.NOT() != null ? ctx.NOT().getSymbol() : ctx.IN().getSymbol()));
             return tuple;
         }
         final TupleInExpression tuple = TupleInExpression.ofSubquery(
-            argList(ctx.expressionList()),
+            elementsOf(ctx.rowElements().expression()),
             positionedSubquery(ctx.selectStatement()),
             ctx.NOT() != null);
         tuple.setPosition(keywordPosition(ctx.NOT() != null ? ctx.NOT().getSymbol() : ctx.IN().getSymbol()));

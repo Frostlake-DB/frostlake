@@ -8,7 +8,7 @@
     ]},
     {"name": "either-true-is-true-and-a-boolean-argument-is-rejected", "steps": [
       {"sql": "SELECT BOOLOR(1, 0)", "expect": {"value": "true"}},
-      {"sql": "SELECT BOOLOR(false, true)", "expect": {"error": {}}}
+      {"sql": "SELECT BOOLOR(false, true)", "expect": {"error": {"messageContains": "Invalid argument types for function 'BOOLOR': (BOOLEAN, BOOLEAN)"}}}
     ]},
     {"name": "true-with-null-is-true", "steps": [
       {"sql": "SELECT BOOLOR(1, NULL)", "expect": {"value": "true"}}

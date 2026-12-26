@@ -79,24 +79,24 @@ public class BareLateralTableFunctionTest extends BaseDatabaseTest {
     @Test
     public void withoutLateralTheBareFormIsRejected() {
         // FROM t, SPLIT_TO_TABLE(...) — no LATERAL — is a syntax error on Snowflake.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 38 unexpected '('.\nsyntax error line 1 at position 47 unexpected ')'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT COUNT(*) FROM t, SPLIT_TO_TABLE(t.s, ',') f");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void standaloneBareTableFunctionIsRejected() {
         // FROM SPLIT_TO_TABLE(...) standalone — no LATERAL, no left source — is also refused; only
         // TABLE(SPLIT_TO_TABLE(...)) is valid in that position.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 32 unexpected '('.\nsyntax error line 1 at position 45 unexpected ')'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT value FROM SPLIT_TO_TABLE('x,y,z', ',')");
             }
-        });
+        }).getMessage());
         // the TABLE()-wrapped spelling works there
         final ResultSet ok = engine.executeQuery(
             "SELECT value FROM TABLE(SPLIT_TO_TABLE('x,y,z', ',')) ORDER BY index");

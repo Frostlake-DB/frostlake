@@ -21,7 +21,9 @@ import dev.frostlake.executor.SessionInputFormats;
 import dev.frostlake.executor.SessionTimestampMapping;
 import dev.frostlake.executor.SignedStorageWidth;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
+import dev.frostlake.functions.scalar.conversion.BooleanWords;
 import dev.frostlake.functions.scalar.conversion.TimestampFlavourConversion;
+import dev.frostlake.functions.scalar.conversion.ToDecfloat;
 import dev.frostlake.functions.scalar.conversion.ToUuid;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
@@ -31,9 +33,11 @@ import dev.frostlake.values.DayTimeInterval;
 import dev.frostlake.values.DecfloatRangeException;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.Decfloats;
+import dev.frostlake.values.TypedScalarNode;
 import dev.frostlake.values.VariantBooleans;
 import dev.frostlake.values.VariantJsonText;
 import dev.frostlake.values.VariantValue;
+import dev.frostlake.values.XmlVariants;
 import dev.frostlake.values.YearMonthInterval;
 
 import tools.jackson.databind.JsonNode;
@@ -50,6 +54,14 @@ import java.math.RoundingMode;
  */
 public final class ValueCaster {
 
+    // The texts this thread's casts have read as a date, a time or a timestamp so far (see temporalTextsRead).
+    private static final ThreadLocal<long[]> TEMPORAL_TEXTS_READ = new ThreadLocal<long[]>() {
+        @Override
+        protected long[] initialValue() {
+            return new long[1];
+        }
+    };
+
     /** The widest NUMBER, which an unparameterised exact target is. */
     private static final int MAX_NUMBER_PRECISION = 38;
 
@@ -58,6 +70,17 @@ public final class ValueCaster {
 
     public static Object castValue(final Object value, final String targetType) {
         return castValue(value, targetType, false);
+    }
+
+    /**
+     * How many texts the casts run by this thread have read as a date, a time or a timestamp so far: one for each
+     * conversion carried out, so a text constant cast in a filter counts once for the rows an evaluator reads (see
+     * {@link ConstantTemporalCastFold}) and a column's text once for each row.
+     *
+     * @return the count
+     */
+    public static long temporalTextsRead() {
+        return TEMPORAL_TEXTS_READ.get()[0];
     }
 
     /**
@@ -82,16 +105,29 @@ public final class ValueCaster {
      */
     public static Object castValue(final Object value, final String targetType, final boolean nullableSource,
                                    final int sourcePrecision) {
+        return castValue(value, targetType, nullableSource, sourcePrecision, -1);
+    }
+
+    /**
+     * A cast whose source's NUMBER scale is known: a number too wide for the target is printed at that scale,
+     * trailing zeros and all, as live prints it — {@code (1234567.1234 / 1)::NUMBER(10,4)} names
+     * {@code value 1234567.1234000000}, the quotient at its scale of ten, and a NUMBER(10,2) column holding 1000
+     * cast to NUMBER(2,0) names {@code value 1000.00} (live-verified).
+     *
+     * @param value           the value
+     * @param targetType      the type cast to, as written
+     * @param nullableSource  whether the source may be NULL
+     * @param sourcePrecision the precision the source is tagged by, or 0 where the plan knows its interval
+     * @param sourceScale     the scale of the source's NUMBER type, or -1 where it is not a typed NUMBER
+     * @return the value cast
+     */
+    public static Object castValue(final Object value, final String targetType, final boolean nullableSource,
+                                   final int sourcePrecision, final int sourceScale) {
         if (value == null) {
             return null;
         }
 
-        String baseType = targetType.toUpperCase(Locale.ROOT);
-        final int parenIndex = baseType.indexOf('(');
-        if (parenIndex > 0) {
-            baseType = baseType.substring(0, parenIndex).trim();
-        }
-        baseType = normalizeTypeAlias(baseType);
+        final String baseType = baseTypeOf(targetType);
 
         // Only the TEMPORAL targets need the variant unwrapped here: the numeric and string
         // ones read their source themselves, and the numeric refusal names the VARIANT's own
@@ -112,6 +148,9 @@ public final class ValueCaster {
             // digit it carries, its scale becoming the type's precision: 2.5::TIMESTAMP_NTZ(0) is 2.5
             // seconds past the epoch, a TIMESTAMP_NTZ(1) (live-verified).
             final Object temporal = SharedFunctionHelpers.toTemporalValue(baseType, unwrapped);
+            if (unwrapped instanceof String && temporal != unwrapped) {
+                TEMPORAL_TEXTS_READ.get()[0]++;
+            }
             return unwrapped instanceof Number ? temporal
                 : SharedFunctionHelpers.atDeclaredPrecision(temporal, declaredFractionalPrecision(targetType));
         }
@@ -141,7 +180,11 @@ public final class ValueCaster {
                 return ApproximateText.read(castSourceText(value));
 
             case DECFLOAT:
-                // A decimal of 38 significant digits, a FLOAT taken at its exact binary value (see Decfloats).
+                // A decimal of 38 significant digits, a FLOAT taken at its exact binary value (see Decfloats), which a
+                // VARIANT's DOUBLE is not (live-verified).
+                if (value instanceof VariantValue && holdsDouble(((VariantValue) value).node())) {
+                    throw new RuntimeException(ToDecfloat.NO_VARIANT_DOUBLE);
+                }
                 if (value instanceof Number) {
                     return Decfloats.of((Number) value, "TO_DECFLOAT");
                 }
@@ -159,7 +202,7 @@ public final class ValueCaster {
             case DECIMAL:
                 rejectNonFinite(value, targetType, nullableSource);
                 return applyNumberScaleAndPrecision(toBigDecimalCast(value, "FIXED"), targetType,
-                    value, nullableSource, sourcePrecision);
+                    value, nullableSource, sourcePrecision, sourceScale);
 
             case UUID:
                 // The canonical lower-case text, and the conversion's own sentence for anything else,
@@ -179,6 +222,14 @@ public final class ValueCaster {
                 final String convertedJson = VariantJsonText.stringConversionTextOf(value);
                 if (convertedJson != null) {
                     return convertedJson;
+                }
+                if (value instanceof VariantValue && (((VariantValue) value).node().isArray()
+                        || ((VariantValue) value).node().isObject())
+                        && !XmlVariants.isXmlElement(((VariantValue) value).node())) {
+                    // An array's or an object's text is compact whatever the session's JSON_INDENT, which lays out
+                    // only how a result column is displayed (live-verified: at JSON_INDENT 4, LENGTH(v::VARCHAR) of
+                    // {"a":null,"b":[1,2]} is 20).
+                    return ((VariantValue) value).text();
                 }
                 return SharedFunctionHelpers.textOf(value);
             }
@@ -237,6 +288,50 @@ public final class ValueCaster {
         }
     }
 
+    /** The name a cast's target is dispatched by: upper case, without its parameters, its aliases folded. */
+    private static String baseTypeOf(final String targetType) {
+        String baseType = targetType.toUpperCase(Locale.ROOT);
+        final int parenIndex = baseType.indexOf('(');
+        if (parenIndex > 0) {
+            baseType = baseType.substring(0, parenIndex).trim();
+        }
+        return normalizeTypeAlias(baseType);
+    }
+
+    /**
+     * Whether {@link #castValue} can only refuse a text, known from the text alone: one no reading of the date, time
+     * or timestamp cast to takes, one that spells no number cast to a number, or one that is no boolean word cast
+     * to a BOOLEAN. A conversion that answers NULL for what the cast refuses asks this first, so that a column of
+     * such texts costs a scan of each and no refusal raised to be caught. False for every other value and target,
+     * and wherever the cast might read the text: the cast itself then decides.
+     *
+     * @param value      the cast's source
+     * @param targetType the type cast to, as written
+     * @return whether the cast is certain to refuse the value
+     */
+    public static boolean refusesText(final Object value, final String targetType) {
+        if (!(value instanceof String)) {
+            return false;
+        }
+        final String baseType = baseTypeOf(targetType);
+        final CastTargetCategory category = CastTargetCategory.fromTypeName(baseType);
+        if (category == null) {
+            return SharedFunctionHelpers.isUnreadableTemporalText(baseType, (String) value);
+        }
+        switch (category) {
+            case INTEGER:
+            case DECIMAL:
+            case DECFLOAT:
+                return DecimalText.spelled(castSourceText(value)) == null;
+            case FLOAT:
+                return ApproximateText.folded(castSourceText(value)) == null;
+            case BOOLEAN:
+                return BooleanWords.read((String) value) == null;
+            default:
+                return false;
+        }
+    }
+
     /**
      * Apply a NUMBER/DECIMAL cast's declared {@code (precision, scale)}: round to {@code scale} fractional
      * digits (HALF_UP, as Snowflake does) and reject a value whose integer part needs more than
@@ -263,7 +358,7 @@ public final class ValueCaster {
 
     private static BigDecimal applyNumberScaleAndPrecision(final BigDecimal number, final String targetType,
                                                            final Object source, final boolean nullableSource,
-                                                           final int sourcePrecision) {
+                                                           final int sourcePrecision, final int sourceScale) {
         final int open = targetType.indexOf('(');
         final int close = targetType.indexOf(')');
         if (open < 0 || close <= open) {
@@ -273,7 +368,7 @@ public final class ValueCaster {
             // then refused.
             if (NumericRangeRefusal.exceeds(number, MAX_NUMBER_PRECISION, 0)) {
                 throw new RuntimeException(rangeRefusal(number, source, MAX_NUMBER_PRECISION, 0, nullableSource,
-                    sourcePrecision));
+                    sourcePrecision, sourceScale));
             }
             return NumericRangeRefusal.atScale(number, 0);
         }
@@ -289,7 +384,7 @@ public final class ValueCaster {
         // (precision - scale) is the maximum number of digits allowed left of the decimal point.
         if (NumericRangeRefusal.exceeds(number, precision, scale)) {
             throw new RuntimeException(rangeRefusal(number, source, precision, scale, nullableSource,
-                sourcePrecision));
+                sourcePrecision, sourceScale));
         }
         return NumericRangeRefusal.atScale(number, scale);
     }
@@ -351,7 +446,8 @@ public final class ValueCaster {
      * target's own precision rather than from the value.
      */
     private static String rangeRefusal(final BigDecimal number, final Object source, final int precision,
-                                       final int scale, final boolean nullableSource, final int sourcePrecision) {
+                                       final int scale, final boolean nullableSource, final int sourcePrecision,
+                                       final int sourceScale) {
         if (source instanceof CharSequence) {
             // Two sentences, and which one depends on whether ANY number could have held the value:
             // one that overflows only this target is out of range, one that overflows them all was
@@ -381,6 +477,10 @@ public final class ValueCaster {
             return NumericRangeRefusal.typedText(SignedStorageWidth.tagOfPrecision(sourcePrecision), precision, scale,
                 nullableSource, number.setScale(scale, RoundingMode.HALF_UP).toPlainString());
         }
+        if (sourceScale >= 0 && number.stripTrailingZeros().scale() <= sourceScale) {
+            return NumericRangeRefusal.typedText(SignedStorageWidth.tagOf(number, scale), precision, scale,
+                nullableSource, number.setScale(sourceScale, RoundingMode.UNNECESSARY).toPlainString());
+        }
         return NumericRangeRefusal.typed(SignedStorageWidth.tagOf(number, scale), precision, scale, nullableSource,
             number);
     }
@@ -401,7 +501,7 @@ public final class ValueCaster {
         final BigDecimal decimal = value instanceof BigDecimal
             ? (BigDecimal) value
             : toBigDecimalCast(value, "FIXED");
-        final BigDecimal whole = applyNumberScaleAndPrecision(decimal, "NUMBER", value, nullableSource, 0);
+        final BigDecimal whole = applyNumberScaleAndPrecision(decimal, "NUMBER", value, nullableSource, 0, -1);
         return whole.unscaledValue().bitLength() < Long.SIZE ? (Object) whole.longValueExact() : whole;
     }
 
@@ -446,11 +546,13 @@ public final class ValueCaster {
         if (variantBooleanNumber(value) != null) {
             return new BigDecimal(variantBooleanNumber(value).intValue());
         }
-        try {
-            return DecimalText.parse(castSourceText(value));
-        } catch (final NumberFormatException notNumeric) {
+        // Asked of the text, never by catching the parse's refusal: a text that spells no number costs the one
+        // refusal it is answered with.
+        final BigDecimal spelled = DecimalText.spelled(castSourceText(value));
+        if (spelled == null) {
             throw numericCastFailure(value, family);
         }
+        return spelled;
     }
 
     /**
@@ -490,6 +592,10 @@ public final class ValueCaster {
     }
 
 
+    private static boolean holdsDouble(final JsonNode node) {
+        return (node.isDouble() || node.isFloat()) && TypedScalarNode.typedValueOf(node) == null;
+    }
+
     /**
      * A VARIANT cast to BINARY: a string it holds read as the session's BINARY_INPUT_FORMAT says, and any other
      * value, or a string that format refuses, refused as the variant it is - {@code Failed to cast variant value
@@ -507,7 +613,7 @@ public final class ValueCaster {
                 // Refused as the variant it is, below.
             }
         }
-        throw new RuntimeException("Failed to cast variant value " + variant.text() + " to BINARY");
+        throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(variant) + " to BINARY");
     }
 
     /**
@@ -539,7 +645,7 @@ public final class ValueCaster {
         }
         if (VARIANT_ONLY_FROM_TEXT.contains(baseType)) {
             throw new RuntimeException("Failed to cast variant value "
-                + ((VariantValue) value).text() + " to " + baseType);
+                + VariantJsonText.castEchoOf((VariantValue) value) + " to " + baseType);
         }
         final String flavour = timestampFlavour(baseType);
         if (flavour != null) {
@@ -564,7 +670,8 @@ public final class ValueCaster {
             ? "FIXED" : category == CastTargetCategory.FLOAT ? "REAL"
             : category == CastTargetCategory.BOOLEAN ? "BOOLEAN" : null;
         if (family != null) {
-            throw new RuntimeException("Failed to cast variant value " + value.text() + " to " + family);
+            throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(value) + " to "
+                + family);
         }
         return value.node().asString();
     }
@@ -600,7 +707,7 @@ public final class ValueCaster {
     private static RuntimeException numericCastFailure(final Object value, final String family) {
         if (value instanceof VariantValue) {
             return new RuntimeException("Failed to cast variant value "
-                + ((VariantValue) value).text() + " to " + family);
+                + VariantJsonText.castEchoOf((VariantValue) value) + " to " + family);
         }
         return new RuntimeException("Numeric value '" + castSourceText(value) + "' is not recognized");
     }

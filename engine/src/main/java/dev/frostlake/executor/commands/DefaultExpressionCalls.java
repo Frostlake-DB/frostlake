@@ -81,7 +81,7 @@ import java.util.Set;
  * {@code invalid default argument expression F1()}, placed where the expression stands - at an operator for an
  * operation - and a bare name there is an invalid identifier, a parameter's own name too.
  */
-final class DefaultExpressionCalls {
+public final class DefaultExpressionCalls {
 
     /** The words a bare DEFAULT names that read no column: the clock and the constants. */
     private static final Set<String> CLOCK_WORDS = new HashSet<String>(Arrays.asList("CURRENT_TIMESTAMP",
@@ -144,6 +144,29 @@ final class DefaultExpressionCalls {
                 throw invalidColumnDefault(planText(expanded));
             }
         }
+    }
+
+    /**
+     * The refusal of a stored column DEFAULT whose function was replaced by one no default expands: the sentence
+     * CREATE TABLE refuses the default with, read against the functions there now.
+     *
+     * @param queryExecutor the executor
+     * @param text          the default as written
+     * @param reached       the refusal of the call the default reached, answered where the default reads as sound
+     * @return the refusal to raise
+     */
+    public static RuntimeException refusalAsItReadsNow(final QueryExecutor queryExecutor, final String text,
+                                                       final RuntimeException reached) {
+        try {
+            final FrostlakeParser.BooleanExprContext written = AntlrExpressionParser.parseTree(text);
+            if (written instanceof FrostlakeParser.ValueExprContext) {
+                new DefaultExpressionCalls(queryExecutor).requireColumnDefault(
+                    ((FrostlakeParser.ValueExprContext) written).expression(), null);
+            }
+        } catch (final RuntimeException refused) {
+            return refused;
+        }
+        return reached;
     }
 
     /**

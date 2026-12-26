@@ -103,29 +103,4 @@ public class VectorAggregateAccumulator implements AggregateFunction.Accumulator
         }
         return VectorValue.of(VectorElementType.FLOAT, mean);
     }
-
-    @Override
-    public void reset() {
-        elementType = null;
-        accumulated = null;
-        rows = 0;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final VectorAggregateAccumulator o = (VectorAggregateAccumulator) other;
-        if (o.accumulated == null) {
-            return;
-        }
-        if (accumulated == null) {
-            elementType = o.elementType;
-            accumulated = o.accumulated.clone();
-            rows = o.rows;
-            return;
-        }
-        for (int i = 0; i < accumulated.length && i < o.accumulated.length; i++) {
-            accumulated[i] = combine(accumulated[i], o.accumulated[i]);
-        }
-        rows += o.rows;
-    }
 }

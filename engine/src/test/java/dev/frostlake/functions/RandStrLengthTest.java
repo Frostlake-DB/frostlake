@@ -28,9 +28,9 @@ public class RandStrLengthTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNullLengthAndANullSeed() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED Invalid parameter value: NULL. Reason: length must not be NULL",
@@ -63,13 +63,13 @@ public class RandStrLengthTest extends MeasuredCellsTestSupport {
 
     @Test
     public void fractionsTextsAndAnEmptyTable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (arr ARRAY, v VARIANT, b BOOLEAN, d DATE)");
-        answer(
+        engine.execute(
             "INSERT INTO ta SELECT ARRAY_CONSTRUCT(1, 2), PARSE_JSON('[1]'), TRUE, '2024-01-02'::DATE");
         assertAnswer(
             "REFUSED Invalid parameter value: -2. Reason: length must not be negative",
@@ -96,9 +96,9 @@ public class RandStrLengthTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTextThatSpellsTheLength() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "true",

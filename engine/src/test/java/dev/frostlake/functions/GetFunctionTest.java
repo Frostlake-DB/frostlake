@@ -53,4 +53,29 @@ public class GetFunctionTest extends BaseDatabaseTest {
             "SELECT GET(OBJECT_KEYS(a.c:owner), 0)::STRING FROM t1 a");
         assertEquals("alice", rs.getRows().get(0).getValue(0));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [GET(ARRAY_CONSTRUCT(1))], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT GET([1])"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [GET(ARRAY_CONSTRUCT(1), 0, 1)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT GET([1], 0, 1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'GET': (VARCHAR(1), NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT GET('a', 0)"));
+    }
+
+    /** A NULL to read from answers NULL, as an index or a key that is not there does. */
+    @Test
+    public void aNullContainerAnswersNull() {
+        assertEquals(
+            "[null, null, null, null, null]",
+            StatementAnswers.firstRowOf(engine, "SELECT GET(NULL::VARIANT, 'a'), GET(NULL::ARRAY, 0), GET(NULL::OBJECT, 'a'), GET([1], 5), GET({'a':1}, 'b')").toString());
+    }
 }

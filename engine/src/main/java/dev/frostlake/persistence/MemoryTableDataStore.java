@@ -16,14 +16,36 @@
 
 package dev.frostlake.persistence;
 
+import dev.frostlake.metastore.QualifiedName;
+
 import java.util.HashMap;
 import java.util.Map;
 
 /** {@link TableDataStore} held entirely in memory — the transport for in-JVM engine cloning. */
 public final class MemoryTableDataStore implements TableDataStore {
 
-    private final Map<String, TableDataSnapshot> tables = new HashMap<>();
-    private final Map<String, TableDataSnapshot> shadowedTables = new HashMap<>();
+    private final Map<String, TableDataSnapshot> tables;
+    private final Map<String, TableDataSnapshot> shadowedTables;
+
+    public MemoryTableDataStore() {
+        this(new HashMap<>(), new HashMap<>());
+    }
+
+    MemoryTableDataStore(final Map<String, TableDataSnapshot> tables,
+                         final Map<String, TableDataSnapshot> shadowedTables) {
+        this.tables = tables;
+        this.shadowedTables = shadowedTables;
+    }
+
+    /** Every table's data, by the table. */
+    Map<String, TableDataSnapshot> tables() {
+        return tables;
+    }
+
+    /** Every hidden table's, alike. */
+    Map<String, TableDataSnapshot> shadowedTables() {
+        return shadowedTables;
+    }
 
     @Override
     public void save(final String database, final String schema, final String table, final TableDataSnapshot data) {
@@ -47,6 +69,6 @@ public final class MemoryTableDataStore implements TableDataStore {
     }
 
     private static String key(final String database, final String schema, final String table) {
-        return database + " " + schema + " " + table;
+        return QualifiedName.key(database, schema, table);
     }
 }

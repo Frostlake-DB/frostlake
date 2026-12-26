@@ -182,7 +182,7 @@ final class TableProcedureArguments {
     /** A name as an invalid identifier names it: {@code $1}, or its parts each spelled as it resolves. */
     private static String spelled(final ColumnReferenceExpression reference) {
         if (reference.getPositionalOrdinal() > 0) {
-            return "$" + reference.getPositionalOrdinal();
+            return reference.positionText();
         }
         return (reference.isQualified() ? SqlIdentifiers.spellCanonicalPath(reference.getTableName()) + "." : "")
             + SqlIdentifiers.spellCanonical(reference.getColumnName());

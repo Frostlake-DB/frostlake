@@ -20,6 +20,8 @@ import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.LiveSnowflake;
 import dev.frostlake.http.DatabaseHttpServer;
 
+import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 import java.io.IOException;
@@ -46,6 +48,21 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * Gregorian count. Both of Frostlake's transports agree with the account's driver.
  */
 public class CalendarBeforeGregorianTest extends BaseDatabaseTest {
+
+    /** The zone the host runs in, given back after each test. */
+    private TimeZone hostZone;
+
+    /** A zone of one offset at all times: a city's in 1500 is its sun time, which its Calendar's offset is not. */
+    @BeforeEach
+    public void runInAZoneOfOneOffset() {
+        hostZone = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("GMT+02:00"));
+    }
+
+    @AfterEach
+    public void runInTheHostsZone() {
+        TimeZone.setDefault(hostZone);
+    }
 
     @Test
     public void aCalendarOfTheJvmsZoneReadsAndBindsAsNoCalendarDoes() throws SQLException, IOException {

@@ -7,40 +7,40 @@
       {"sql": "CREATE TABLE cd_t (k NUMBER, s VARCHAR(4))"},
       {"sql": "INSERT INTO cd_t VALUES (1, 'a')"},
       {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k + 1 FROM cd_t", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["original"]}},
+      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k + 1 FROM cd_t", "expect": {"error": {"messageContains": "Missing column specification"}}},
+      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["ORIGINAL"]}},
       {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT no_such_fn(k) AS x FROM cd_t", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["original"]}},
+      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT no_such_fn(k) AS x FROM cd_t", "expect": {"error": {"messageContains": "Unknown function NO_SUCH_FN"}}},
+      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["ORIGINAL"]}},
       {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE VIEW cd_v (a, b) AS SELECT k FROM cd_t", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["original"]}},
+      {"sql": "CREATE OR REPLACE VIEW cd_v (a, b) AS SELECT k FROM cd_t", "expect": {"error": {"messageContains": "Invalid column definition list"}}},
+      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["ORIGINAL"]}},
       {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS x FROM no_such_table", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["original"]}},
+      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS x FROM no_such_table", "expect": {"error": {"messageContains": "NO_SUCH_TABLE' does not exist or not authorized"}}},
+      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["ORIGINAL"]}},
       {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT no_such_col AS x FROM cd_t", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["original"]}}
+      {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT no_such_col AS x FROM cd_t", "expect": {"error": {"messageContains": "invalid identifier 'NO_SUCH_COL'"}}},
+      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["ORIGINAL"]}}
     ]},
     {"name": "a-failed-materialized-replacement-leaves-the-original-standing", "steps": [
       {"sql": "CREATE TABLE cd_t (k NUMBER, s VARCHAR(4))"},
       {"sql": "INSERT INTO cd_t VALUES (1, 'a')"},
       {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_fn(k) AS x FROM cd_t", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_mv", "expect": {"columns": ["original"]}},
+      {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_fn(k) AS x FROM cd_t", "expect": {"error": {"messageContains": "Unknown function NO_SUCH_FN"}}},
+      {"sql": "SELECT * FROM cd_mv", "expect": {"columns": ["ORIGINAL"]}},
       {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS x FROM no_such_table", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_mv", "expect": {"columns": ["original"]}},
+      {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS x FROM no_such_table", "expect": {"error": {"messageContains": "NO_SUCH_TABLE' does not exist or not authorized"}}},
+      {"sql": "SELECT * FROM cd_mv", "expect": {"columns": ["ORIGINAL"]}},
       {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT k AS original FROM cd_t"},
-      {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_col AS x FROM cd_t", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM cd_mv", "expect": {"columns": ["original"]}}
+      {"sql": "CREATE OR REPLACE MATERIALIZED VIEW cd_mv AS SELECT no_such_col AS x FROM cd_t", "expect": {"error": {"messageContains": "invalid identifier 'NO_SUCH_COL'"}}},
+      {"sql": "SELECT * FROM cd_mv", "expect": {"columns": ["ORIGINAL"]}}
     ]},
     {"name": "a-valid-replacement-still-replaces", "steps": [
       {"sql": "CREATE TABLE cd_t (k NUMBER, s VARCHAR(4))"},
       {"sql": "INSERT INTO cd_t VALUES (1, 'a')"},
       {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT k AS original FROM cd_t"},
       {"sql": "CREATE OR REPLACE VIEW cd_v AS SELECT s AS replaced FROM cd_t"},
-      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["replaced"]}}
+      {"sql": "SELECT * FROM cd_v", "expect": {"columns": ["REPLACED"]}}
     ]},
     {"name": "the-body-compiles-before-either-column-check", "steps": [
       {"sql": "CREATE TABLE cd_t (k NUMBER, s VARCHAR(4))"},
@@ -59,7 +59,7 @@
     {"name": "a-declared-list-names-an-unnamable-item", "steps": [
       {"sql": "CREATE TABLE cd_t (k NUMBER, s VARCHAR(4))"},
       {"sql": "CREATE VIEW cd_e (a) AS SELECT k + 1 FROM cd_t"},
-      {"sql": "SELECT * FROM cd_e", "expect": {"columns": ["a"]}}
+      {"sql": "SELECT * FROM cd_e", "expect": {"columns": ["A"]}}
     ]},
     {"name": "a-missing-table-is-refused", "steps": [
       {"sql": "CREATE TABLE bv_t (k NUMBER, w VARCHAR(4))"},
@@ -83,7 +83,7 @@
     ]},
     {"name": "a-refused-create-leaves-nothing-behind", "steps": [
       {"sql": "CREATE TABLE bv_t (k NUMBER, w VARCHAR(4))"},
-      {"sql": "CREATE VIEW bv_gone AS SELECT * FROM no_such_table", "expect": {"error": {}}},
+      {"sql": "CREATE VIEW bv_gone AS SELECT * FROM no_such_table", "expect": {"error": {"messageContains": "NO_SUCH_TABLE' does not exist or not authorized"}}},
       {"sql": "SELECT * FROM bv_gone", "expect": {"error": {"messageContains": "BV_GONE"}}}
     ]},
     {"name": "create-simple-view", "steps": [

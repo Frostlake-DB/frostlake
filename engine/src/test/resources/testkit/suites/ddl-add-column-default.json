@@ -57,7 +57,8 @@
       {"sql": "ALTER TABLE ac_t ADD COLUMN e3 NUMBER(5,1) DEFAULT 7.55"},
       {"sql": "ALTER TABLE ac_t ADD COLUMN e4 FLOAT DEFAULT 7"},
       {"sql": "ALTER TABLE ac_t ADD COLUMN e5 BOOLEAN DEFAULT TRUE"},
-      {"sql": "ALTER TABLE ac_t ADD COLUMN e6 VARCHAR(9) DEFAULT 'ok'"}
+      {"sql": "ALTER TABLE ac_t ADD COLUMN e6 VARCHAR(9) DEFAULT 'ok'"},
+      {"sql": "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'AC_T' ORDER BY ordinal_position", "expect": {"rows": [["ID", "NUMBER"], ["E1", "TEXT"], ["E2", "NUMBER"], ["E3", "NUMBER"], ["E4", "FLOAT"], ["E5", "BOOLEAN"], ["E6", "TEXT"]], "ordered": true}}
     ]},
     {"name": "variant-falls-through-to-the-coercion-rule", "steps": [
       {"sql": "CREATE TABLE ac_t (id NUMBER)"},
@@ -71,7 +72,8 @@
       {"sql": "ALTER TABLE ac_t ADD COLUMN g2 ARRAY DEFAULT 'abc'"},
       {"sql": "ALTER TABLE ac_t ADD COLUMN g3 GEOGRAPHY DEFAULT TRUE"},
       {"sql": "ALTER TABLE ac_t ADD COLUMN g4 GEOMETRY DEFAULT 7"},
-      {"sql": "ALTER TABLE ac_t ADD COLUMN g5 FILE DEFAULT 'abc'"}
+      {"sql": "ALTER TABLE ac_t ADD COLUMN g5 FILE DEFAULT 'abc'"},
+      {"sql": "SELECT column_name, data_type FROM information_schema.columns WHERE table_name = 'AC_T' ORDER BY ordinal_position", "expect": {"rows": [["ID", "NUMBER"], ["G1", "OBJECT"], ["G2", "ARRAY"], ["G3", "GEOGRAPHY"], ["G4", "GEOMETRY"], ["G5", "FILE"]], "ordered": true}}
     ]},
     {"name": "map-and-vector-accept-no-literal-at-all", "steps": [
       {"sql": "CREATE TABLE ac_t (id NUMBER)"},
@@ -88,7 +90,9 @@
     {"name": "a-negative-literal-is-accepted", "steps": [
       {"sql": "CREATE TABLE ac_t (id NUMBER)"},
       {"sql": "ALTER TABLE ac_t ADD COLUMN n1 NUMBER DEFAULT -1"},
-      {"sql": "ALTER TABLE ac_t ADD COLUMN n2 NUMBER(5,1) DEFAULT -7.5"}
+      {"sql": "ALTER TABLE ac_t ADD COLUMN n2 NUMBER(5,1) DEFAULT -7.5"},
+      {"sql": "INSERT INTO ac_t (id) VALUES (1)"},
+      {"sql": "SELECT id, n1, n2 FROM ac_t", "expect": {"rows": [["1", "-1", "-7.5"]]}}
     ]},
     {"name": "a-binary-column-still-takes-no-default", "steps": [
       {"sql": "CREATE TABLE ac_t (id NUMBER)"},

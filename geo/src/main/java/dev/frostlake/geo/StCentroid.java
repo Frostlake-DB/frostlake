@@ -33,7 +33,8 @@ public class StCentroid extends BuiltInFunction {
     public Object evaluate(final List<Object> args) {
         final GeoValue geo = GeoShapes.asGeo(args.get(0));
         if (geo == null) return null;
-        final double[] c = GeoShapes.centroid(geo.node());
+        final double[] spherical = geo.isGeography() ? GeoShapes.sphericalLineCentroid(geo.node()) : null;
+        final double[] c = spherical != null ? spherical : GeoShapes.centroid(geo.node());
         if (c == null) return null;
         return GeoValue.ofNode(GeoShapes.pointModel(c[0], c[1]), geo.isGeography(), geo.getSrid());
     }

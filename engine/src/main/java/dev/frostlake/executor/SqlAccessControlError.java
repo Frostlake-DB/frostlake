@@ -66,7 +66,7 @@ public final class SqlAccessControlError {
      */
     public static String ownershipRequired(final String kind, final String name, final String primaryRole,
                                            final String fullName) {
-        return insufficientPrivileges(kind.toLowerCase(Locale.ROOT), name) + " Your primary role " + primaryRole
+        return insufficientPrivileges(operatedKind(kind), name) + " Your primary role " + primaryRole
             + " must have OWNERSHIP granted on " + grantedOnKind(kind) + " " + fullName + ".";
     }
 
@@ -112,7 +112,7 @@ public final class SqlAccessControlError {
     public static String privilegeRequired(final String kind, final String name, final String primaryRole,
                                            final boolean secondary, final String privilege,
                                            final String fullName) {
-        return insufficientPrivileges(kind.toLowerCase(Locale.ROOT).replace(' ', '_'), name)
+        return insufficientPrivileges(operatedKind(kind), name)
             + " Your primary role " + primaryRole + (secondary ? " or one of your secondary roles" : "")
             + " must have "
             + (privilege == null ? "at least one privilege" : privilege) + " granted on "
@@ -120,14 +120,91 @@ public final class SqlAccessControlError {
     }
 
     /**
-     * The refusal of a listing of the organization's accounts to a role that does not administer the organization:
-     * what the session may not operate on is the account's own system, named with no kind, and no privilege is named
-     * (live-verified, the two spaces before the name included).
+     * The refusal of a stream's read to a role that may read the stream but not its table, which is named as the
+     * stream's source: {@code Insufficient privileges to operate on source table 'T'. Your primary role R must have
+     * SELECT granted on TABLE D.S.T.} (live-verified).
      *
+     * @param name        the table's own name
+     * @param primaryRole the session's primary role
+     * @param secondary   whether the session asked for secondary roles
+     * @param fullName    the table's name in full
      * @return the refusal
      */
-    public static String organizationListingRefused() {
-        return insufficientPrivileges("", "SYSTEM");
+    public static String streamSourceSelectRequired(final String name, final String primaryRole,
+                                                    final boolean secondary, final String fullName) {
+        return insufficientPrivileges("source table", name) + " Your primary role " + primaryRole
+            + (secondary ? " or one of your secondary roles" : "") + " must have SELECT granted on TABLE " + fullName
+            + ".";
+    }
+
+    /**
+     * The refusal of a query that joins a stream the role may read to other relations, where the role may not read the
+     * stream's table: {@code Base table 'D.S.T' dropped, cannot read from stream 'ST' in line 1 position 21.}, the
+     * place being the stream's name in the statement (live-verified).
+     *
+     * @param fullName the table's name in full
+     * @param stream   the stream's own name
+     * @param line     the line the stream is named in
+     * @param position the place in that line
+     * @return the refusal
+     */
+    public static String joinedStreamSourceUnread(final String fullName, final String stream, final int line,
+                                                  final int position) {
+        return "Base table '" + fullName + "' dropped, cannot read from stream '" + stream + "' in line " + line
+            + " position " + position + ".";
+    }
+
+    /**
+     * The refusal of a future grant, or of its revoke, to a role that does not decide every grant: {@code Insufficient
+     * privileges to operate on SCHEMA 'S'. Your primary role R must have MANAGE GRANTS granted on ACCOUNT <locator>.},
+     * the container's kind in capitals (live-verified).
+     *
+     * @param containerKind the kind of the container the future grant is for, {@code SCHEMA} or {@code DATABASE}
+     * @param name          the container's own name
+     * @param primaryRole   the session's primary role
+     * @param secondary     whether the session asked for secondary roles
+     * @param locator       the account's locator
+     * @return the refusal
+     */
+    public static String manageGrantsRequired(final String containerKind, final String name, final String primaryRole,
+                                              final boolean secondary, final String locator) {
+        return insufficientPrivileges(containerKind, name) + " Your primary role " + primaryRole
+            + (secondary ? " or one of your secondary roles" : "") + " must have MANAGE GRANTS granted on ACCOUNT "
+            + locator + ".";
+    }
+
+    /**
+     * The refusal of a listing of the organization's accounts to a role that does not administer the organization:
+     * what the session may not operate on is the account's own system, named with no kind, then the MANAGE ACCOUNTS
+     * the role lacks (live-verified, the two spaces before the name included).
+     *
+     * @param primaryRole the session's primary role
+     * @param secondary   whether the session asked for secondary roles
+     * @param locator     the account's locator
+     * @return the refusal
+     */
+    public static String organizationListingRefused(final String primaryRole, final boolean secondary,
+                                                    final String locator) {
+        return manageAccountsRequired("", "SYSTEM", primaryRole, secondary, locator);
+    }
+
+    /**
+     * The refusal of an operation on an organization's account to a role that does not administer the organization:
+     * {@code Insufficient privileges to operate on account 'X'. Your primary role R must have MANAGE ACCOUNTS granted
+     * on ACCOUNT L.} (live-verified).
+     *
+     * @param objectKind  the kind named, or empty for the account's own system
+     * @param name        the account, or SYSTEM
+     * @param primaryRole the session's primary role
+     * @param secondary   whether the session asked for secondary roles
+     * @param locator     the account's locator
+     * @return the refusal
+     */
+    public static String manageAccountsRequired(final String objectKind, final String name, final String primaryRole,
+                                                final boolean secondary, final String locator) {
+        return insufficientPrivileges(objectKind, name) + " Your primary role " + primaryRole
+            + (secondary ? " or one of your secondary roles" : "") + " must have MANAGE ACCOUNTS granted on ACCOUNT "
+            + locator + ".";
     }
 
     /**
@@ -164,11 +241,23 @@ public final class SqlAccessControlError {
     }
 
     /**
-     * How the second sentence names a kind: the kind a view or a schema policy is granted on, words spaced. A
-     * network policy, an account object, keeps its own two words.
+     * How the first sentence names a kind: lower case with its words joined by underscores, but for a dynamic table,
+     * whose two words stand apart (live-verified).
+     *
+     * @param kind the object's kind as {@link GrantedObject#getKind()} reports it
+     * @return the kind's words
+     */
+    static String operatedKind(final String kind) {
+        final String words = kind.toLowerCase(Locale.ROOT).replace(' ', '_');
+        return "dynamic_table".equals(words) ? "dynamic table" : words;
+    }
+
+    /**
+     * How the second sentence names a kind: the kind a view, a dynamic table or a schema policy is granted on, words
+     * spaced. A network policy, an account object, keeps its own two words.
      */
     private static String grantedOnKind(final String kind) {
-        if ("VIEW".equals(kind) || "MATERIALIZED_VIEW".equals(kind)) {
+        if ("VIEW".equals(kind) || "MATERIALIZED_VIEW".equals(kind) || "DYNAMIC_TABLE".equals(kind)) {
             return "TABLE";
         }
         if (kind.endsWith("_POLICY") && !"NETWORK_POLICY".equals(kind)) {

@@ -197,16 +197,16 @@
     ]},
     {"name": "a-qualified-reference-to-a-missing-schema-still-fails", "steps": [
       {"sql": "CREATE OR REPLACE DATABASE fl_scope_a"},
-      {"sql": "SHOW TABLES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
-      {"sql": "SHOW OBJECTS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
-      {"sql": "SHOW STAGES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
-      {"sql": "SHOW STREAMS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
-      {"sql": "SHOW TASKS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
-      {"sql": "SHOW SEQUENCES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
-      {"sql": "SHOW FILE FORMATS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
+      {"sql": "SHOW TABLES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "Object does not exist, or operation cannot be performed"}}},
+      {"sql": "SHOW OBJECTS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "Object does not exist, or operation cannot be performed"}}},
+      {"sql": "SHOW STAGES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "Object does not exist, or operation cannot be performed"}}},
+      {"sql": "SHOW STREAMS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "NOSUCHSCHEMA' does not exist or not authorized"}}},
+      {"sql": "SHOW TASKS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "NOSUCHSCHEMA' does not exist or not authorized"}}},
+      {"sql": "SHOW SEQUENCES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "NOSUCHSCHEMA' does not exist or not authorized"}}},
+      {"sql": "SHOW FILE FORMATS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "Object does not exist, or operation cannot be performed"}}},
       {"sql": "SHOW TAGS IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "Schema 'FL_SCOPE_A.NOSUCHSCHEMA' does not exist or not authorized"}}},
-      {"sql": "SHOW MASKING POLICIES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
-      {"sql": "SHOW ROW ACCESS POLICIES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {}}},
+      {"sql": "SHOW MASKING POLICIES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "NOSUCHSCHEMA' does not exist or not authorized"}}},
+      {"sql": "SHOW ROW ACCESS POLICIES IN SCHEMA fl_scope_a.nosuchschema", "expect": {"error": {"messageContains": "NOSUCHSCHEMA' does not exist or not authorized"}}},
       {"sql": "DROP DATABASE fl_scope_a"}
     ]},
     {"name": "terse-projects-the-reduced-column-set", "steps": [
@@ -320,7 +320,7 @@
       {"sql": "SHOW USERS LIKE '_foo%' STARTS WITH 'bar' LIMIT 5 FROM 'baz'"},
       {"sql": "SHOW TERSE USERS"}
     ]},
-    {"name": "with-privileges-suffix-is-accepted", "steps": [
+    {"name": "with-privileges-suffix-is-accepted", "tags": ["runs-only"], "steps": [
       {"sql": "SHOW WAREHOUSES WITH PRIVILEGES USAGE, MODIFY"},
       {"sql": "SHOW DATABASES WITH PRIVILEGES USAGE"},
       {"sql": "SHOW SCHEMAS WITH PRIVILEGES USAGE"},

@@ -20,11 +20,9 @@ import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.FrostlakeJdbc;
 
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -39,6 +37,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 public class SqlSyntaxErrorTest extends BaseDatabaseTest {
 
     private static final Logger logger = LoggerFactory.getLogger(SqlSyntaxErrorTest.class);
+
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     /** Whether the typed engine-side exception object survives to the test (no JDBC in between). */
     private static boolean typedSurface() {
@@ -78,7 +81,8 @@ public class SqlSyntaxErrorTest extends BaseDatabaseTest {
     @Test
     public void testMissingFromClause() {
         // WHERE is allowed without FROM, so this parses and fails resolving the identifier.
-        refusal("SELECT name WHERE age > 18");
+        assertEquals("SQL compilation error: error line 1 at position 7\ninvalid identifier 'NAME'",
+            refusal("SELECT name WHERE age > 18").getMessage());
     }
 
     @Test
@@ -123,17 +127,13 @@ public class SqlSyntaxErrorTest extends BaseDatabaseTest {
 
     @Test
     public void testValidQueryDoesNotThrow() {
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE TABLE test_table (id INTEGER, name VARCHAR)");
-                engine.execute("INSERT INTO test_table VALUES (1, 'Alice')");
-                engine.execute("SELECT * FROM test_table WHERE id = 1");
-                engine.execute("UPDATE test_table SET name = 'Bob' WHERE id = 1");
-                engine.execute("DELETE FROM test_table WHERE id = 1");
-            }
-        });
-        logger.info("Valid queries executed successfully");
+        engine.execute("CREATE TABLE test_table (id INTEGER, name VARCHAR)");
+        engine.execute("INSERT INTO test_table VALUES (1, 'Alice')");
+        assertEquals("Alice", answerOf("SELECT name FROM test_table WHERE id = 1"));
+        engine.execute("UPDATE test_table SET name = 'Bob' WHERE id = 1");
+        assertEquals("Bob", answerOf("SELECT name FROM test_table WHERE id = 1"));
+        engine.execute("DELETE FROM test_table WHERE id = 1");
+        assertEquals("0", answerOf("SELECT COUNT(*) FROM test_table"));
     }
 
     @Test

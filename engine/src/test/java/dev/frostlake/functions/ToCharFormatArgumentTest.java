@@ -28,9 +28,9 @@ public class ToCharFormatArgumentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theBareWordANumberAndANullText() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED SQL compilation error: | Format argument for function 'TO_CHAR' needs to be a string",
@@ -76,13 +76,13 @@ public class ToCharFormatArgumentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void everyOtherTypeAndWhatTakesNoFormat() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (arr ARRAY, v VARIANT, b BOOLEAN, d DATE)");
-        answer(
+        engine.execute(
             "INSERT INTO ta SELECT ARRAY_CONSTRUCT(1, 2), PARSE_JSON('[1]'), TRUE, '2024-01-02'::DATE");
         assertAnswer(
             "REFUSED SQL compilation error: | Format argument for function 'TO_CHAR' needs to be a string",
@@ -142,9 +142,9 @@ public class ToCharFormatArgumentTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aBooleanSubject() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (a INT, n INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (1, NULL, NULL)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function "

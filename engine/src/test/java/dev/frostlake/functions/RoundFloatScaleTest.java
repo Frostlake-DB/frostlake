@@ -31,8 +31,9 @@ public class RoundFloatScaleTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE TABLE rf (n NUMBER(10,4), f FLOAT)");
         engine.execute("INSERT INTO rf VALUES (1.2345, 2.0)");
         assertAnswer("1.23|FLOAT[DOUBLE]", "SELECT ROUND(1.2345, 2::FLOAT), SYSTEM$TYPEOF(ROUND(1.2345, 2::FLOAT))");
-        answer("SELECT ROUND(1.2345, 2.5::FLOAT)");
-        answer("SELECT ROUND(1.2389, 2.5::FLOAT), TRUNC(1.2389, 2.5::FLOAT)");
+        assertEngineAnswer("1.2332882874656679", "SELECT ROUND(1.2345, 2.5::FLOAT)");
+        assertEngineAnswer("1.2396128427860047|1.2364505651258364",
+            "SELECT ROUND(1.2389, 2.5::FLOAT), TRUNC(1.2389, 2.5::FLOAT)");
         assertAnswer("1.23|FLOAT[DOUBLE]", "SELECT TRUNC(1.2345, 2::FLOAT), SYSTEM$TYPEOF(TRUNC(1.2345, 2::FLOAT))");
         assertAnswer("1.23|NUMBER(6,2)[SB4]", "SELECT ROUND(1.2345, 2.0E0), SYSTEM$TYPEOF(ROUND(1.2345, 2.0E0))");
         assertAnswer("20.0|FLOAT[DOUBLE]", "SELECT ROUND(15, -1::FLOAT), SYSTEM$TYPEOF(ROUND(15, -1::FLOAT))");
@@ -47,7 +48,7 @@ public class RoundFloatScaleTest extends MeasuredCellsTestSupport {
         assertAnswer("1.23|FLOAT[DOUBLE]", "SELECT ROUND(n, f), SYSTEM$TYPEOF(ROUND(n, f)) FROM rf");
         assertAnswer("1.23|FLOAT[DOUBLE]",
             "SELECT ROUND(1.2345::FLOAT, 2::FLOAT), SYSTEM$TYPEOF(ROUND(1.2345::FLOAT, 2::FLOAT))");
-        answer("SELECT ROUND(12345, 2.7::FLOAT), ROUND(1.2345, -0.5::FLOAT)");
+        assertEngineAnswer("12344.99920363359|0.0", "SELECT ROUND(12345, 2.7::FLOAT), ROUND(1.2345, -0.5::FLOAT)");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function "
                 + "[ROUND] expected 2, got 3",
             "SELECT ROUND(1.2345, 2::FLOAT, 'HALF_TO_EVEN')");

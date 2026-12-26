@@ -108,7 +108,8 @@ public class DecfloatPrecisionTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Table TP_DF successfully created.",
             "CREATE OR REPLACE TABLE tp_df (a DECFLOAT)");
-        answer(
+        assertEngineAnswer(
+            "DECFLOAT(38)[DECFLOAT18]|DECFLOAT(38)[DECFLOAT18]",
             "SELECT SYSTEM$TYPEOF(1::DECFLOAT), SYSTEM$TYPEOF(1::DECFLOAT(38))");
         assertAnswer(
             "REFUSED SQL compilation error:  | Unsupported DECFLOAT precision: 5.",

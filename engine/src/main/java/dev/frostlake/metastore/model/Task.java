@@ -105,7 +105,9 @@ public class Task implements Named, Taggable, ContactHolder {
     }
 
     public void recordExecution(final TaskExecution execution) {
-        executionHistory.add(execution);
+        synchronized (executionHistory) {
+            executionHistory.add(execution);
+        }
         lastRunTime = execution.getStartInstant();
 
         if (execution.getState().equals("SUCCEEDED")) {
@@ -121,6 +123,15 @@ public class Task implements Named, Taggable, ContactHolder {
      */
     public int countFailedGraphRun() {
         return ++failureCount;
+    }
+
+    /**
+     * Puts back how many graph runs of this root failed in a row, as a snapshot or the write-ahead log keeps it.
+     *
+     * @param failures the count
+     */
+    public void restoreFailedGraphRuns(final int failures) {
+        failureCount = failures;
     }
 
     /** A graph run of this root succeeded, or the root was suspended: the failures in a row are counted afresh. */
@@ -298,8 +309,11 @@ public class Task implements Named, Taggable, ContactHolder {
         }
     }
 
+    /** The runs recorded so far, oldest first: a copy, as a run may be recorded meanwhile. */
     public List<TaskExecution> getExecutionHistory() {
-        return executionHistory;
+        synchronized (executionHistory) {
+            return new ArrayList<>(executionHistory);
+        }
     }
 
     public int getSuccessCount() {

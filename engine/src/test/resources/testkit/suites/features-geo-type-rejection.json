@@ -297,39 +297,39 @@
     ]},
     {"name": "distinct-count-and-carrying-forms-are-accepted", "steps": [
       {"sql": "CREATE TABLE gt (id INTEGER, g GEOGRAPHY, gm GEOMETRY, s VARCHAR, n NUMBER)"},
-      {"sql": "SELECT DISTINCT g FROM gt"},
-      {"sql": "SELECT DISTINCT gm FROM gt"},
-      {"sql": "SELECT DISTINCT g, gm FROM gt"},
-      {"sql": "SELECT DISTINCT g, n FROM gt"},
-      {"sql": "SELECT COUNT(g) FROM gt"},
-      {"sql": "SELECT COUNT(DISTINCT g) FROM gt"},
-      {"sql": "SELECT COUNT(g) OVER () FROM gt"},
-      {"sql": "SELECT ANY_VALUE(g) FROM gt"},
-      {"sql": "SELECT ANY_VALUE(gm) FROM gt"},
-      {"sql": "SELECT HASH(g) FROM gt"}
+      {"sql": "SELECT DISTINCT g FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT DISTINCT gm FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT DISTINCT g, gm FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT DISTINCT g, n FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT COUNT(g) FROM gt", "expect": {"value": "0"}},
+      {"sql": "SELECT COUNT(DISTINCT g) FROM gt", "expect": {"value": "0"}},
+      {"sql": "SELECT COUNT(g) OVER () FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT ANY_VALUE(g) FROM gt", "expect": {"value": null}},
+      {"sql": "SELECT ANY_VALUE(gm) FROM gt", "expect": {"value": null}},
+      {"sql": "SELECT HASH(g) FROM gt", "expect": {"rowCount": 0}}
     ]},
     {"name": "null-choosing-conditionals-over-geo-are-accepted", "steps": [
       {"sql": "CREATE TABLE gt (id INTEGER, g GEOGRAPHY, gm GEOMETRY, s VARCHAR, n NUMBER)"},
-      {"sql": "SELECT IFF(TRUE, g, g) FROM gt"},
-      {"sql": "SELECT COALESCE(g, g) FROM gt"},
-      {"sql": "SELECT NVL(g, g) FROM gt"},
-      {"sql": "SELECT IFNULL(g, g) FROM gt"},
-      {"sql": "SELECT CASE WHEN TRUE THEN g ELSE g END FROM gt"},
-      {"sql": "SELECT COALESCE(g, NULL) FROM gt"}
+      {"sql": "SELECT IFF(TRUE, g, g) FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT COALESCE(g, g) FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT NVL(g, g) FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT IFNULL(g, g) FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT CASE WHEN TRUE THEN g ELSE g END FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT COALESCE(g, NULL) FROM gt", "expect": {"rowCount": 0}}
     ]},
     {"name": "first-and-last-value-over-geo-are-accepted", "steps": [
       {"sql": "CREATE TABLE gt (id INTEGER, g GEOGRAPHY, gm GEOMETRY, s VARCHAR, n NUMBER)"},
-      {"sql": "SELECT FIRST_VALUE(g) OVER (ORDER BY id) FROM gt"},
-      {"sql": "SELECT LAST_VALUE(g) OVER (ORDER BY id) FROM gt"}
+      {"sql": "SELECT FIRST_VALUE(g) OVER (ORDER BY id) FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT LAST_VALUE(g) OVER (ORDER BY id) FROM gt", "expect": {"rowCount": 0}}
     ]},
     {"name": "set-operators-and-null-tests-over-geo-are-accepted", "steps": [
       {"sql": "CREATE TABLE gt (id INTEGER, g GEOGRAPHY, gm GEOMETRY, s VARCHAR, n NUMBER)"},
-      {"sql": "SELECT g FROM gt UNION ALL SELECT g FROM gt"},
-      {"sql": "SELECT g FROM gt UNION SELECT g FROM gt"},
-      {"sql": "SELECT g FROM gt INTERSECT SELECT g FROM gt"},
-      {"sql": "SELECT g FROM gt EXCEPT SELECT g FROM gt"},
-      {"sql": "SELECT id FROM gt WHERE g IS NULL"},
-      {"sql": "SELECT id FROM gt WHERE gm IS NOT NULL"}
+      {"sql": "SELECT g FROM gt UNION ALL SELECT g FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT g FROM gt UNION SELECT g FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT g FROM gt INTERSECT SELECT g FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT g FROM gt EXCEPT SELECT g FROM gt", "expect": {"rowCount": 0}},
+      {"sql": "SELECT id FROM gt WHERE g IS NULL", "expect": {"rowCount": 0}},
+      {"sql": "SELECT id FROM gt WHERE gm IS NOT NULL", "expect": {"rowCount": 0}}
     ]},
     {"name": "the-rules-do-not-touch-the-non-geo-columns", "steps": [
       {"sql": "CREATE TABLE gt (id INTEGER, g GEOGRAPHY, gm GEOMETRY, s VARCHAR, n NUMBER)"},
@@ -345,10 +345,10 @@
     ]},
     {"name": "projecting-and-inserting-a-geo-column-is-accepted", "steps": [
       {"sql": "CREATE TABLE gt (id INTEGER, g GEOGRAPHY, gm GEOMETRY, s VARCHAR, n NUMBER)"},
-      {"sql": "SELECT g FROM gt"},
-      {"sql": "SELECT g, gm FROM gt"},
-      {"sql": "SELECT * FROM gt"},
-      {"sql": "SELECT * FROM (SELECT g FROM gt) WHERE 1 = 1"}
+      {"sql": "SELECT g FROM gt", "expect": {"columns": ["G"], "rowCount": 0}},
+      {"sql": "SELECT g, gm FROM gt", "expect": {"columns": ["G", "GM"], "rowCount": 0}},
+      {"sql": "SELECT * FROM gt", "expect": {"columns": ["ID", "G", "GM", "S", "N"], "rowCount": 0}},
+      {"sql": "SELECT * FROM (SELECT g FROM gt) WHERE 1 = 1", "expect": {"columns": ["G"], "rowCount": 0}}
     ]}
   ]
 }

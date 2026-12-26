@@ -55,13 +55,10 @@ public class QualifyOperator implements Operator {
         final List<Row> filtered = new ArrayList<>();
         for (int rowIdx = 0; rowIdx < input.size(); rowIdx++) {
             final Row row = input.get(rowIdx);
-            try {
-                final boolean passes = qualifyEvaluator.evaluate(condition, row, rowIdx);
-                if (passes) {
-                    filtered.add(row);
-                }
-            } catch (final Exception e) {
-                logger.warn("Failed to evaluate QUALIFY condition for row {}: {}", rowIdx, e.getMessage());
+            // A value the condition cannot compute refuses the statement rather than dropping the row, as in a WHERE
+            // or a HAVING.
+            if (qualifyEvaluator.evaluate(condition, row, rowIdx)) {
+                filtered.add(row);
             }
         }
 

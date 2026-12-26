@@ -30,6 +30,7 @@ import dev.frostlake.values.BinaryValue;
 import dev.frostlake.values.DayTimeInterval;
 import dev.frostlake.values.HexDoubleText;
 import dev.frostlake.values.NonFiniteDoubles;
+import dev.frostlake.values.TextOrder;
 import dev.frostlake.values.VariantBooleans;
 import dev.frostlake.values.VariantJsonNulls;
 import dev.frostlake.values.VariantJsonText;
@@ -83,11 +84,7 @@ public final class ExpressionArithmetic {
         if (value instanceof CharSequence) {
             final String text = value.toString().trim();
             if (!text.isEmpty()) {
-                try {
-                    return DecimalText.parse(text);
-                } catch (final NumberFormatException notNumeric) {
-                    return null;
-                }
+                return DecimalText.spelled(text);
             }
         }
         return null;
@@ -828,9 +825,10 @@ public final class ExpressionArithmetic {
             // A FLOAT operand makes the result FLOAT, as it does for the other four operators. Without
             // this the BigDecimal below answered a scale-0 decimal whenever the remainder happened to
             // be whole — 2 % 7.5 read back as 2 where live gives 2.0 — and only that shape showed it,
-            // because any remainder with a fraction rendered the same either way.
+            // because any remainder with a fraction rendered the same either way. A zero one is a POSITIVE zero, as
+            // MOD's is.
             if (isFloatType(left) || isFloatType(right)) {
-                return ((Number) left).doubleValue() % ((Number) right).doubleValue();
+                return ((Number) left).doubleValue() % ((Number) right).doubleValue() + 0.0;
             }
             // Otherwise use BigDecimal.remainder (also dividend-signed) for precision. Only the operand
             // RESCALE can overflow here — the remainder's raw is bounded by the divisor's, which fit.
@@ -853,19 +851,18 @@ public final class ExpressionArithmetic {
      * raw by {@code 10^(target - own)} can walk it out of the 128-bit carrier before any arithmetic
      * happens, and live refuses THAT step with the aligned type, the operand's own digits printed
      * plain, and the operand's nullability (live-verified: {@code a + 0.5} over a NUMBER(38,0) of 38
-     * nines refuses as {@code (38,1)}, echoing the column's value).
+     * nines refuses as {@code (38,1)}, echoing the column's value). The bound is the 38 digits, not the carrier's
+     * bits: {@code a + 0.5} over a NUMBER(38,0) holding 1e37 is refused too, its raw at scale 1 being 39 digits
+     * though inside the 128-bit window (live-verified).
      */
     private static void requireRescalable(final BigDecimal value, final BigDecimal other, final boolean left) {
         final int own = Math.max(value.scale(), 0);
         final int target = Math.max(own, Math.max(other.scale(), 0));
-        if (target == own || value.precision() + (target - own) <= 38) {
+        if (target == own || value.signum() == 0 || (long) value.precision() - value.scale() + target <= 38) {
             return;
         }
-        final BigInteger raw = value.setScale(target).unscaledValue();
-        if (NumericRangeRefusal.outsideSb16Window(raw)) {
-            throw new RawRangeOverflow(left ? RawOverflowKind.RESCALE_LEFT : RawOverflowKind.RESCALE_RIGHT,
-                value, target);
-        }
+        throw new RawRangeOverflow(left ? RawOverflowKind.RESCALE_LEFT : RawOverflowKind.RESCALE_RIGHT, value,
+            target);
     }
 
     /**
@@ -975,6 +972,11 @@ public final class ExpressionArithmetic {
             }
             return DecimalText.parse(left.toString()).compareTo(DecimalText.parse(right.toString())) == 0;
         }
+        if (comparesAsItsText(left, right)) {
+            // Two texts, two dates, two times and two timestamps meet none of the rules below but the last, which
+            // compares their texts: those are equal where the values are.
+            return left.equals(right);
+        }
         final Integer intervals = intervalOrder(left, right);
         if (intervals != null) {
             return intervals == 0;
@@ -1035,6 +1037,25 @@ public final class ExpressionArithmetic {
             }
             return DecimalText.parse(left.toString()).compareTo(DecimalText.parse(right.toString()));
         }
+        if (comparesAsItsText(left, right)) {
+            // The pair meets none of the rules below but the last, which orders the two texts.
+            if (left instanceof String) {
+                return TextOrder.compare((String) left, (String) right);
+            }
+            if (left instanceof LocalTime) {
+                return ((LocalTime) left).compareTo((LocalTime) right);
+            }
+            // A date's text orders as the date does while its year is written with four digits and no sign.
+            if (left instanceof LocalDate && fourDigitYear(((LocalDate) left).getYear())
+                    && fourDigitYear(((LocalDate) right).getYear())) {
+                return ((LocalDate) left).compareTo((LocalDate) right);
+            }
+            if (left instanceof LocalDateTime && fourDigitYear(((LocalDateTime) left).getYear())
+                    && fourDigitYear(((LocalDateTime) right).getYear())) {
+                return ((LocalDateTime) left).compareTo((LocalDateTime) right);
+            }
+            return left.toString().compareTo(right.toString());
+        }
         final Integer intervalPair = intervalOrder(left, right);
         if (intervalPair != null) {
             return intervalPair;
@@ -1075,7 +1096,32 @@ public final class ExpressionArithmetic {
             // Two vectors compare byte-wise over their elements' encodings (see VectorValue#compareTo).
             return ((VectorValue) left).compareTo((VectorValue) right);
         }
-        return left.toString().compareTo(right.toString());
+        return TextOrder.compare(left.toString(), right.toString());
+    }
+
+    /**
+     * Whether two values are two texts, two dates, two times or two timestamps without a zone: the pairs no rule of
+     * {@link #equals} and {@link #compare} takes before the last, which compares the texts the two values print as.
+     * A text is its own text; a time prints its hour and minute, then its second and its fraction where they are
+     * not zero, and a date its year in four digits from 0 to 9999, so the texts of two such values are equal where
+     * the values are and order as the values do.
+     */
+    private static boolean comparesAsItsText(final Object left, final Object right) {
+        if (left instanceof String) {
+            return right instanceof String;
+        }
+        if (left instanceof LocalDateTime) {
+            return right instanceof LocalDateTime;
+        }
+        if (left instanceof LocalDate) {
+            return right instanceof LocalDate;
+        }
+        return left instanceof LocalTime && right instanceof LocalTime;
+    }
+
+    /** Whether a year prints as four digits without a sign: beyond 9999 it prints a plus, before 0 a minus. */
+    private static boolean fourDigitYear(final int year) {
+        return year >= 0 && year <= 9999;
     }
 
     /**
@@ -1128,10 +1174,10 @@ public final class ExpressionArithmetic {
      */
     private static Integer variantVsText(final Object left, final Object right) {
         if (left instanceof VariantValue && right instanceof CharSequence) {
-            return variantDisplayText((VariantValue) left).compareTo(right.toString());
+            return TextOrder.compare(variantDisplayText((VariantValue) left), right.toString());
         }
         if (left instanceof CharSequence && right instanceof VariantValue) {
-            return left.toString().compareTo(variantDisplayText((VariantValue) right));
+            return TextOrder.compare(left.toString(), variantDisplayText((VariantValue) right));
         }
         return null;
     }
@@ -1340,34 +1386,26 @@ public final class ExpressionArithmetic {
         if (text == null) {
             return null;
         }
+        final Object number = text == right ? left : right;
+        if (ApproximateValues.isApproximate(number)) {
+            // Against a FLOAT the text converts to FLOAT, as a cast to FLOAT reads it, so digits past the double's
+            // precision tell nothing apart: 0.1::FLOAT = '0.10000000000000001' is TRUE. A hexadecimal number, a type
+            // suffix and the words inf, -inf and NaN read too - 1.5::FLOAT = '1.5d' is TRUE (live-verified).
+            final double converted = ApproximateValues.written(text).doubleValue();
+            final double held = ((Number) number).doubleValue();
+            return text == right ? ApproximateValues.compare(held, converted)
+                : ApproximateValues.compare(converted, held);
+        }
         final BigDecimal leftValue;
         final BigDecimal rightValue;
         try {
             leftValue = DecimalText.parse(left.toString().trim());
             rightValue = DecimalText.parse(right.toString().trim());
         } catch (final NumberFormatException notANumericString) {
-            // Against a FLOAT the text converts to FLOAT, as a cast to FLOAT reads it: a hexadecimal number, a
-            // type suffix and the words inf, -inf and NaN read too - 1.5::FLOAT = '1.5d' is TRUE (live-verified).
-            final Object number = text == right ? left : right;
-            Number asFloat = null;
-            if (ApproximateValues.isApproximate(number)) {
-                try {
-                    asFloat = ApproximateValues.written(text);
-                } catch (final RuntimeException spellsNoNumber) {
-                    asFloat = null;
-                }
-            }
-            if (asFloat != null) {
-                return text == right
-                    ? ApproximateValues.compare(((Number) left).doubleValue(), asFloat.doubleValue())
-                    : ApproximateValues.compare(asFloat.doubleValue(), ((Number) right).doubleValue());
-            }
             throw new RuntimeException("Numeric value '" + text + "' is not recognized");
         }
-        if (!ApproximateValues.isApproximate(text == right ? left : right)) {
-            // Beside an exact number the text converts to one (see NumericRangeRefusal.fixedTextRefusal).
-            requireFixedText(text, text == right ? rightValue : leftValue);
-        }
+        // Beside an exact number the text converts to one (see NumericRangeRefusal.fixedTextRefusal).
+        requireFixedText(text, text == right ? rightValue : leftValue);
         return leftValue.compareTo(rightValue);
     }
 
@@ -1386,7 +1424,9 @@ public final class ExpressionArithmetic {
 
     static Object negate(final Number value) {
         if (value instanceof Long) {
-            return -(Long) value;
+            final long whole = ((Long) value).longValue();
+            // The least long has no counterpart in the carrier: its negation is 9223372036854775808.
+            return whole == Long.MIN_VALUE ? BigDecimal.valueOf(whole).negate() : Long.valueOf(-whole);
         }
         // A double negates AS a double: that keeps the carrier a FLOAT arrived in, and it keeps the sign
         // of zero — -(0.0::FLOAT) is -0 on the account, which a BigDecimal has no way to hold.

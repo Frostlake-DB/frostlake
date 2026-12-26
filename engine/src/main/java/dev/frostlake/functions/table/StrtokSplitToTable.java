@@ -16,6 +16,8 @@
 
 package dev.frostlake.functions.table;
 
+import dev.frostlake.executor.QueryMemory;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
@@ -82,6 +84,7 @@ public class StrtokSplitToTable extends TableFunction {
                 tokens.add(input);
             }
         } else {
+            QueryMemory.requireRoomForTokens(input, delimiters);
             // Any run of delimiter characters separates, so no empty token is ever produced.
             for (final String token : input.split("[" + Pattern.quote(delimiters) + "]+", -1)) {
                 if (!token.isEmpty()) {
@@ -91,11 +94,12 @@ public class StrtokSplitToTable extends TableFunction {
         }
         final long inputSequence = InputRecordSequence.current();
         for (int i = 0; i < tokens.size(); i++) {
+            StatementCancellation.tick();
             final List<Object> values = new ArrayList<>();
             values.add(Long.valueOf(inputSequence));
             values.add(Long.valueOf(i + 1));
             values.add(tokens.get(i));
-            rows.add(new Row(values));
+            rows.add(QueryMemory.charge(new Row(values), null));
         }
         return new ResultSet(columns, rows);
     }

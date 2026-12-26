@@ -27,6 +27,9 @@ import dev.frostlake.executor.StageDirectoryRefresh;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.StorageIntegrationReference;
 import dev.frostlake.executor.WarehouseReference;
+import dev.frostlake.executor.WrittenInteger;
+import dev.frostlake.executor.copy.StreamingDataSource;
+import dev.frostlake.executor.expressions.TaskConditionWalk;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
@@ -64,6 +67,7 @@ import org.slf4j.LoggerFactory;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
@@ -114,7 +118,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 ddl.resolveSchemaFromQualifiedName(taskQualifiedName));
             final Schema schema = ddl.resolveSchemaFromQualifiedName(taskQualifiedName);
             if (orReplace || orAlter && hasTaskNamed(schema, taskName)) {
-                queryExecutor.requireOwnership("TASK", taskParts, null);
+                queryExecutor.requireOwnershipToReplace("TASK", taskParts);
             }
             if (orAlter && ctx.tagList() != null) {
                 InlineTags.refuseOnOrAlter(ctx.tagList(), queryExecutor);
@@ -134,6 +138,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
             }
             final TaskProperties properties = new TaskProperties(catalog, schema);
             properties.compile(settings);
+            if (ctx.WHEN() != null && ctx.booleanExpr() != null) {
+                TaskConditionWalk.require(ddl.getOriginalText(ctx.booleanExpr()));
+            }
             final Task task = new Task(taskName, null, null, sqlText, null);
             // The owner is worked out here, for the checks that read it; the future grants apply only once the
             // task is added, so CREATE OR ALTER and a refused CREATE OR REPLACE leave the grants on the task that
@@ -146,6 +153,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 properties.requireRunAsUser(task, runAs);
             }
             if (ifNotExists && hasTaskNamed(schema, taskName)) {
+                ConditionalDdlOutcome.createSkipped();
                 logger.debug("Task already exists (IF NOT EXISTS): {}", taskName);
                 return null;
             }
@@ -184,7 +192,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 final List<String> resolved = properties.requirePredecessors(task, after);
                 task.getPredecessors().clear();
                 for (final String predecessor : resolved) {
-                    task.addPredecessor(predecessor);
+                    task.addPredecessor(QualifiedName.join(predecessor));
                 }
             }
             properties.requireRootSettings(task);
@@ -203,8 +211,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
             if (ctx.tagList() != null) {
                 InlineTags.apply(task, ctx.tagList(), queryExecutor);
             }
-            if (ctx.taskContacts() != null) {
-                TaskContacts.apply(task, ctx.taskContacts(), catalog);
+            if (ctx.attachedContacts() != null) {
+                AttachedContacts.apply(task, "TASK", ctx.attachedContacts(), catalog);
             }
             if (orAlter && hasTaskNamed(schema, taskName)) {
                 // The task there becomes what the statement writes: a property it leaves out is unset, while its
@@ -272,10 +280,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final Schema pipeSchema = catalog.resolveOwningSchema(pipeQualifiedName);
         final String pipeName = QualifiedName.parse(pipeQualifiedName).last();
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("PIPE", qualifiedNameParts(ctx.qualifiedName()), null);
-            // Asked before the pipe a replacement drops is gone.
+            queryExecutor.requireOwnershipToReplace("PIPE", qualifiedNameParts(ctx.qualifiedName()));
             ddl.checkCreatePrivilege(Privilege.CREATE_PIPE, pipeSchema);
-            try { pipeSchema.dropPipe(pipeName); } catch (final RuntimeException ignored) {}
         }
         try {
             DDLCommandHandler.refuseTakenName(ctx.or_replace() == null && !ifNotExists,
@@ -287,8 +293,12 @@ public class CreateInfrastructureHandler implements CommandHandler {
             final String[] priorScope = catalog.currentSessionScope();
             catalog.beginSessionScope(pipeSchema.getDatabaseName(), pipeSchema.getName());
             final Stage pipeStage;
+            final FrostlakeParser.StreamingDataSourceContext streamingSource;
             try {
-                requirePipeCopyParses(ctx.copyStatement());
+                streamingSource = StreamingDataSource.of(requirePipeCopyParses(ctx.copyStatement()));
+                if (streamingSource != null) {
+                    StreamingDataSource.require(streamingSource);
+                }
                 pipeStage = validatePipeCopyBody(ctx.copyStatement());
                 requirePipeCopyPrivileges(ctx.copyStatement(), pipeStage);
             } finally {
@@ -361,8 +371,13 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 pipe.setComment(comment);
             }
 
+            pipe.setStreaming(streamingSource != null);
             final CreationGrants grantsOfNew = FutureGrants.ofNew(catalog, "PIPE", pipeSchema, pipe.getName());
             pipe.setOwner(grantsOfNew.owner());
+            if (ctx.or_replace() != null && hasPipeNamed(pipeSchema, pipeName)) {
+                // The new pipe is judged whole before the old one goes.
+                pipeSchema.dropPipeExact(pipeName);
+            }
             pipeSchema.addPipe(pipe);
             grantsOfNew.apply();
             logger.trace("Created pipe: {}", pipeName);
@@ -387,16 +402,19 @@ public class CreateInfrastructureHandler implements CommandHandler {
      * PIPE pp AS COPY INTO ct FROM @cs FILE_FORMAT = (, TYPE = CSV)} at the comma and then at the list's closing
      * parenthesis (live-verified). The text before the COPY is read as blanks, its line breaks kept, so each place
      * the parse names is the statement's own.
+     *
+     * @return the COPY as parsed, or null when the body holds none
      */
-    private void requirePipeCopyParses(final FrostlakeParser.CopyStatementContext copyCtx) {
+    private FrostlakeParser.CopyIntoStatementContext requirePipeCopyParses(
+            final FrostlakeParser.CopyStatementContext copyCtx) {
         if (copyCtx == null || copyCtx.getStart() == null || copyCtx.getStop() == null) {
-            return;
+            return null;
         }
         final CharStream source = copyCtx.getStart().getInputStream();
         final int start = copyCtx.getStart().getStartIndex();
         final int stop = copyCtx.getStop().getStopIndex();
         if (source == null || start < 0 || stop < start) {
-            return;
+            return null;
         }
         final StringBuilder placed = new StringBuilder(stop + 1);
         final String before = start == 0 ? "" : source.getText(Interval.of(0, start - 1));
@@ -405,7 +423,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             placed.append(written == '\n' || written == '\r' ? written : ' ');
         }
         placed.append(source.getText(Interval.of(start, stop)));
-        QueryExecutor.requireParses(placed.toString());
+        return StreamingDataSource.loadIn(QueryExecutor.parsed(placed.toString()));
     }
 
     private Stage validatePipeCopyBody(final FrostlakeParser.CopyStatementContext copyCtx) {
@@ -431,6 +449,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             throw new RuntimeException(SqlCompilationError.of(
                 "Table '" + written + "' does not exist"));
         }
+        ColumnChecks.refuseLoadInto(container.tableExact(parts.get(parts.size() - 1)), "CREATE PIPE");
     }
 
     /** The canonical parts of the table a pipe's COPY loads, as the COPY names it; empty when it names none. */
@@ -563,16 +582,12 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 .getSequence(ddl.extractObjectName(queryExecutor.copySourceName(ctx)));
         final Schema sequenceSchema = ddl.resolveSchemaFromQualifiedName(sequenceQualifiedName);
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("SEQUENCE", sequenceParts, null);
+            queryExecutor.requireOwnershipToReplace("SEQUENCE", sequenceParts);
         }
-        // Asked before the sequence a replacement drops is gone; a plain CREATE of a name a sequence already
-        // holds is refused for the name ahead of the privilege (live-verified).
+        // A plain CREATE of a name a sequence already holds is refused for the name ahead of the privilege
+        // (live-verified).
         if (ctx.or_replace() != null || ifNotExists || !sequenceSchema.hasSequenceExact(sequenceName)) {
             ddl.checkCreatePrivilege(Privilege.CREATE_SEQUENCE, sequenceSchema);
-        }
-        if (ctx.or_replace() != null && sequenceSchema.hasSequenceExact(sequenceName)) {
-            // A sequence whose name differs only in case is another sequence, which OR REPLACE leaves alone.
-            sequenceSchema.dropSequenceExact(sequenceName);
         }
         try {
             long startValue = 1;
@@ -580,24 +595,14 @@ public class CreateInfrastructureHandler implements CommandHandler {
             boolean order = false; // Default is NOORDER
 
             if (ctx.sequenceOptions() != null) {
-                // Each bound may be given ONCE, and live reports the INTERNAL property name
-                // (START is SEQUENCE_START, INCREMENT is SEQUENCE_INCREMENT) — live-verified.
-                final List<String> sequenceKeys = new ArrayList<>();
+                // A bound given twice was refused with the statement's other repeats (see WrittenPropertyRepeats).
                 for (final FrostlakeParser.SequenceOptionContext optionCtx : ctx.sequenceOptions().sequenceOption()) {
                     if (optionCtx.START() != null) {
-                        sequenceKeys.add("SEQUENCE_START");
+                        startValue = WrittenInteger.longOfProperty((optionCtx.MINUS() != null ? "-" : "")
+                            + optionCtx.INTEGER_LITERAL().getText(), "SEQUENCE_START");
                     } else if (optionCtx.INCREMENT() != null) {
-                        sequenceKeys.add("SEQUENCE_INCREMENT");
-                    }
-                }
-                PropertyDuplicates.reject(sequenceKeys);
-                for (final FrostlakeParser.SequenceOptionContext optionCtx : ctx.sequenceOptions().sequenceOption()) {
-                    if (optionCtx.START() != null) {
-                        final long value = Long.parseLong(optionCtx.INTEGER_LITERAL().getText());
-                        startValue = optionCtx.MINUS() != null ? -value : value;
-                    } else if (optionCtx.INCREMENT() != null) {
-                        final long value = Long.parseLong(optionCtx.INTEGER_LITERAL().getText());
-                        increment = optionCtx.MINUS() != null ? -value : value;
+                        increment = WrittenInteger.longOfProperty((optionCtx.MINUS() != null ? "-" : "")
+                            + optionCtx.INTEGER_LITERAL().getText(), "SEQUENCE_INCREMENT");
                         // A zero step refuses with the single-quoted property shape; negatives run.
                         if (increment == 0L) {
                             throw new RuntimeException(SqlCompilationError.invalidValueForProperty(
@@ -633,6 +638,11 @@ public class CreateInfrastructureHandler implements CommandHandler {
             final CreationGrants grantsOfNew = FutureGrants.ofNew(catalog, "SEQUENCE", schema,
                 sequence.getName());
             sequence.setOwner(grantsOfNew.owner());
+            if (ctx.or_replace() != null && schema.hasSequenceExact(sequenceName)) {
+                // The new sequence is judged whole before the old one goes. A sequence whose name differs only in case
+                // is another sequence, which OR REPLACE leaves alone.
+                schema.dropSequenceExact(sequenceName);
+            }
             schema.addSequence(sequence);
             grantsOfNew.apply();
             logger.trace("Created sequence: {} with START={}, INCREMENT={}", sequenceQualifiedName, startValue, increment);
@@ -657,18 +667,20 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 "Invalid compute pool name: '" + poolName + "'. Name must be uppercase.");
         }
         if (ifNotExists && catalog.hasComputePoolExact(poolName)) {
+            ConditionalDdlOutcome.createSkipped();
             logger.debug("Compute pool already exists (IF NOT EXISTS): {}", poolName);
             return null;
         }
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_COMPUTE_POOL);
         final ComputePool pool = new ComputePool(poolName);
         Integer minNodes = null;
         Integer maxNodes = null;
         String instanceFamily = null;
         for (final FrostlakeParser.ComputePoolOptionContext option : ctx.computePoolOption()) {
             if (option.MIN_NODES() != null) {
-                minNodes = Integer.valueOf(option.INTEGER_LITERAL().getText());
+                minNodes = WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "MIN_NODES");
             } else if (option.MAX_NODES() != null) {
-                maxNodes = Integer.valueOf(option.INTEGER_LITERAL().getText());
+                maxNodes = WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "MAX_NODES");
             } else if (option.INSTANCE_FAMILY() != null) {
                 instanceFamily = getText(option.identifier()).toUpperCase(Locale.ROOT);
             } else if (option.AUTO_RESUME() != null) {
@@ -678,7 +690,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                     pool.setState(ComputePoolState.SUSPENDED);
                 }
             } else if (option.AUTO_SUSPEND_SECS() != null) {
-                pool.setAutoSuspendSecs(Integer.parseInt(option.INTEGER_LITERAL().getText()));
+                pool.setAutoSuspendSecs(WrittenInteger.ofParameter(option.INTEGER_LITERAL().getText(), "AUTO_SUSPEND_SECS"));
             } else if (option.COMMENT() != null) {
                 pool.setComment(ddl.extractStringLiteral(option.STRING_LITERAL()));
             } else if (option.PLACEMENT_GROUP() != null) {
@@ -746,6 +758,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
             InlineTags.apply(pool, ctx.tagList(), queryExecutor);
         }
         catalog.createComputePool(pool);
+        // What was granted on a dropped pool of the name is not granted on this one.
+        GrantNames.created(catalog, "COMPUTE_POOL", pool.getName());
         logger.trace("Created compute pool: {}", poolName);
         return null;
     }
@@ -773,35 +787,67 @@ public class CreateInfrastructureHandler implements CommandHandler {
         }
     }
 
+    /**
+     * What CREATE INTERACTIVE WAREHOUSE writes after the name: the properties before and after the tags, each given
+     * once, the tags, and the tables to attach, which must all be there.
+     */
+    private void applyInteractiveWarehouseClauses(final FrostlakeParser.CreateStatementContext ctx,
+                                                  final Warehouse warehouse) {
+        final List<FrostlakeParser.WarehousePropertyContext> properties = new ArrayList<>();
+        if (ctx.warehouseProperties() != null) {
+            properties.addAll(ctx.warehouseProperties().warehouseProperty());
+        }
+        properties.addAll(ctx.warehouseProperty());
+        final List<String> names = new ArrayList<>();
+        for (final FrostlakeParser.WarehousePropertyContext property : properties) {
+            names.add(InteractiveWarehouses.nameOf(property));
+        }
+        PropertyDuplicates.reject(names);
+        ddl.applyCreatedWarehouseProperties(warehouse, properties);
+        if (ctx.tagList() != null) {
+            InlineTags.apply(warehouse, ctx.tagList(), queryExecutor);
+        }
+        if (ctx.warehouseTableList() != null) {
+            InteractiveWarehouses.changeTables(warehouse, ctx.warehouseTableList(), true, queryExecutor);
+        }
+    }
+
     public Object handleCreateWarehouse(final FrostlakeParser.CreateStatementContext ctx, final boolean ifNotExists) {
         final String warehouseName = getText(ctx.identifier(0));
-        if (ctx.or_replace() != null) {
-            try { catalog.dropWarehouseExact(warehouseName); } catch (final RuntimeException ignored) {}
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_WAREHOUSE);
+        if (ctx.or_replace() != null && catalog.hasWarehouseExact(warehouseName)) {
+            // Replacing a warehouse needs OWNERSHIP of it, as dropping it does.
+            queryExecutor.requireWarehousePrivilege(null, catalog.getWarehouseExact(warehouseName));
         }
         try {
             WarehouseSize size = WarehouseSize.X_SMALL;
-            if (ctx.warehouseProperties() != null) {
+            if (ctx.warehouseProperties() != null && ctx.INTERACTIVE() == null) {
                 size = ddl.parseWarehouseSize(ctx.warehouseProperties());
             }
 
-            catalog.createWarehouse(warehouseName, size);
-
-            final Warehouse warehouse = catalog.getWarehouseExact(warehouseName);
-            if (ctx.warehouseProperties() != null) {
-                try {
-                    ddl.applyWarehouseProperties(warehouse, ctx.warehouseProperties());
-                    applyWarehouseTypeDefaults(warehouse, ctx.warehouseProperties());
-                } catch (final RuntimeException refused) {
-                    // A refused property leaves no warehouse behind.
-                    catalog.dropWarehouseExact(warehouseName);
-                    throw refused;
-                }
+            if (ctx.or_replace() == null) {
+                catalog.requireWarehouseNameFree(warehouseName);
+            }
+            // A refused property leaves no warehouse behind, and the one to replace as it was.
+            final Warehouse warehouse = new Warehouse(warehouseName, size);
+            if (ctx.INTERACTIVE() != null) {
+                warehouse.makeInteractive();
+                applyInteractiveWarehouseClauses(ctx, warehouse);
+            } else if (ctx.warehouseProperties() != null) {
+                ddl.applyWarehouseProperties(warehouse, ctx.warehouseProperties());
+                applyWarehouseTypeDefaults(warehouse, ctx.warehouseProperties());
             }
 
             final String comment = ddl.extractCommentFromList(ctx.commentClause());
             if (comment != null) {
                 warehouse.setComment(comment);
             }
+            if (ctx.or_replace() != null) {
+                try { catalog.dropWarehouseExact(warehouseName); } catch (final RuntimeException ignored) {}
+            }
+            catalog.addWarehouse(warehouse);
+            // What was granted on a dropped warehouse of the name is not granted on this one.
+            GrantNames.created(catalog, "WAREHOUSE", warehouse.getName());
             // A new warehouse becomes the session's current warehouse.
             catalog.useWarehouse(warehouseName);
 
@@ -823,6 +869,29 @@ public class CreateInfrastructureHandler implements CommandHandler {
     private static final Set<String> STAGE_OPTION_NAMES = Set.of(
         "CREDENTIALS", "STORAGE_INTEGRATION", "DIRECTORY", "COPY_OPTIONS",
         "AWS_ROLE", "AWS_EXTERNAL_ID", "SNOWFLAKE_IAM_USER", "ENCRYPTION", StageEndpoint.PROPERTY);
+
+    /** The switch for private connectivity to an external stage's storage, TRUE or FALSE. */
+    static final String PRIVATE_LINK = "USE_PRIVATELINK_ENDPOINT";
+
+    /**
+     * USE_PRIVATELINK_ENDPOINT's value: TRUE or FALSE written bare; any other value is refused as written, a list as
+     * no value at all (live-verified).
+     *
+     * @param list  the list written for it, or null
+     * @param value the value written for it, or null
+     * @return the switch
+     */
+    static boolean privateLinkValue(final FrostlakeParser.ParenOptionListContext list,
+                                    final FrostlakeParser.CopyOptionValueContext value) {
+        if (value != null && value.booleanValue() != null) {
+            return value.booleanValue().TRUE() != null;
+        }
+        if (value == null) {
+            throw new RuntimeException("Invalid value specified for property '" + PRIVATE_LINK + "'");
+        }
+        throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
+            ParseTreeText.getOriginalText(value), PRIVATE_LINK));
+    }
 
     /** Whether a word names a stage property a CREATE STAGE or an ALTER STAGE … SET takes by a plain name. */
     static boolean isStageOption(final String name) {
@@ -894,6 +963,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         if (properties == null) {
             return;
         }
+        StageValueShapes.require(properties.stageOption());
         String url = properties.URL() != null && properties.STRING_LITERAL() != null
             ? ddl.extractStringLiteral(properties.STRING_LITERAL()) : null;
         final List<ParserRuleContext> credentials = new ArrayList<>();
@@ -909,7 +979,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 url = ddl.extractStringLiteral(option.copyOptionValue().STRING_LITERAL());
             }
         }
-        final RuntimeException refusal = StageCredentials.refusal(credentials, url);
+        final RuntimeException refusal = StageCredentials.refusal(credentials, CloudStageUrls.withoutLeadingBlanks(url));
         if (refusal == null) {
             return;
         }
@@ -933,13 +1003,19 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final String[] stageParts = queryExecutor.createdNameParts(ctx);
         final String stageName = QualifiedName.join(stageParts);
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("STAGE", stageParts, null);
+            queryExecutor.requireOwnershipToReplace("STAGE", stageParts);
             // Asked before the stage a replacement drops is gone.
             requireCreateUnlessTemporary(ctx, Privilege.CREATE_STAGE, stageName);
         }
         requireWellFormedCredentials(ctx.stageProperties());
+        final boolean orAlter = ctx.or_alter() != null;
+        if (orAlter && ctx.tagList() != null) {
+            // A CREATE OR ALTER sets no tags: each one it names must exist, and then the clause is refused.
+            InlineTags.requireApplicable(ctx.tagList(), queryExecutor);
+            InlineTags.refuseOnOrAlter(ctx.tagList(), queryExecutor);
+        }
         try {
-            DDLCommandHandler.refuseTakenName(ctx.or_replace() == null && !ifNotExists
+            DDLCommandHandler.refuseTakenName(ctx.or_replace() == null && ctx.or_alter() == null && !ifNotExists
                     && !TemporaryObjectStatements.isTemporary(ctx),
                 ddl.resolveSchemaFromQualifiedName(stageName).hasStageExact(ddl.extractObjectName(stageName)),
                 stageParts);
@@ -952,7 +1028,8 @@ public class CreateInfrastructureHandler implements CommandHandler {
             // A URL-less CREATE STAGE makes an internal named stage (Snowflake's default when URL is omitted);
             // a URL (except file://) denotes an external stage.
             final boolean hasProps = ctx.stageProperties() != null;
-            String url = hasProps && ctx.stageProperties().URL() != null
+            // The stage stands on its location without the blanks written ahead of it, and tells it as written.
+            String writtenUrl = hasProps && ctx.stageProperties().URL() != null
                 ? ddl.extractStringLiteral(ctx.stageProperties().STRING_LITERAL()) : null;
             String fileFormat = "CSV";
             boolean encryptionGiven = false;
@@ -964,7 +1041,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
             Integration storageIntegration = null;
             String endpoint = null;
             boolean credentials = false;
+            String awsKeyId = null;
             StageDirectoryOptions directory = null;
+            Boolean privateLink = null;
             final Map<String, String> formatOptions = new LinkedHashMap<>();
             final Map<String, String> copyOptions = new LinkedHashMap<>();
 
@@ -1032,6 +1111,9 @@ public class CreateInfrastructureHandler implements CommandHandler {
                     } else if (option.COMMENT() != null && option.constantList() != null) {
                         throw CreatedObjectProperties.listedTextValue("COMMENT",
                             option.constantList().propertyListConstant());
+                    } else if (option.COMMENT() != null && option.NULL() != null) {
+                        // A COMMENT of NULL sets none (live-verified).
+                        comment = null;
                     } else if (option.COMMENT() != null) {
                         comment = ddl.extractStringLiteral(option.STRING_LITERAL());
                     } else if (option.COPY_OPTIONS() != null) {
@@ -1048,7 +1130,12 @@ public class CreateInfrastructureHandler implements CommandHandler {
                                 && option.copyOptionValue().STRING_LITERAL() != null) {
                             // Stage options come in ANY order live, URL included. The grammar anchors
                             // URL first, so one written after another option arrives here instead.
-                            url = ddl.extractStringLiteral(option.copyOptionValue().STRING_LITERAL());
+                            writtenUrl = ddl.extractStringLiteral(option.copyOptionValue().STRING_LITERAL());
+                            continue;
+                        }
+                        if (PRIVATE_LINK.equals(key)) {
+                            // TRUE or FALSE, judged against the location once it is known.
+                            privateLink = privateLinkValue(option.parenOptionList(), option.copyOptionValue());
                             continue;
                         }
                         if (!STAGE_OPTION_NAMES.contains(key)) {
@@ -1075,7 +1162,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
                         }
                         if ("CREDENTIALS".equals(key) || "STORAGE_INTEGRATION".equals(key)) {
                             sawCloudAccessOption = true;
-                            credentials = credentials || "CREDENTIALS".equals(key);
+                            if ("CREDENTIALS".equals(key)) {
+                                credentials = true;
+                                awsKeyId = StageCredentials.awsKeyId(option.parenOptionList());
+                            }
                         } else if ("DIRECTORY".equals(key)) {
                             directory = StageDirectoryOptions.read(option.parenOptionList(), true);
                         } else if ("COPY_OPTIONS".equals(key) && option.parenOptionList() != null) {
@@ -1085,16 +1175,30 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 }
             }
 
+            final String url = CloudStageUrls.withoutLeadingBlanks(writtenUrl);
+            if (orAlter && directory != null && directory.namesRefreshOnCreate()) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Invalid operation Cannot use REFRESH_ON_CREATE option in CREATE OR ALTER STAGE."));
+            }
             // The group is judged where its stage's location is known, before the location's own checks.
             final StageEncryption judgedEncryption = encryptionGiven
                 ? StageEncryption.judge(encryptionWritten, encryptionGroup, url, url == null, true) : null;
 
-            // Cloud access options make no sense without a location, live-verified wording.
-            if (sawCloudAccessOption && url == null) {
+            final boolean temporary = ctx.TEMPORARY() != null || ctx.TEMP() != null;
+            // A CREATE OR ALTER changes the stage of its own lifetime there is, and makes one where there is none.
+            final Stage existing = orAlter ? StageCreateOrAlter.existing(
+                ddl.resolveSchemaFromQualifiedName(stageName), ddl.extractObjectName(stageName), temporary) : null;
+            // Cloud access options make no sense without a location, live-verified wording; an internal stage a
+            // CREATE OR ALTER changes refuses credentials as its own (see StageCreateOrAlter).
+            if (sawCloudAccessOption && url == null && (existing == null || existing.getUrl() != null)) {
                 throw new RuntimeException(SqlCompilationError.of("invalid stage ("
                     + ddl.extractObjectName(stageName).toUpperCase(Locale.ROOT) + "): location not specified"));
             }
 
+            if (existing != null && (storageIntegration != null || url == null
+                    || !url.regionMatches(true, 0, "gcs://", 0, 6))) {
+                StageCreateOrAlter.requireSameProvider(existing, url);
+            }
             CloudStageUrls.require(url);
             StorageIntegrationReference.requireLocation(storageIntegration, url);
             // A GCS stage reaches its bucket through a storage integration alone (live-verified); its CREDENTIALS
@@ -1105,11 +1209,45 @@ public class CreateInfrastructureHandler implements CommandHandler {
                     + " administrator for details."));
             }
             StageEndpoint.require(endpoint, url);
+            CloudStageUrls.refuseBlankLedLocalLocation(writtenUrl);
             CloudStageUrls.requireLocation(url, queryExecutor.getEngineConfig() == null
                 || queryExecutor.getEngineConfig().isStageFileUrlEnabled(), true);
+            CloudStageUrls.requireDeployment(url);
+            if (existing != null) {
+                StageCreateOrAlter.requireKept(existing, url, credentials, Boolean.TRUE.equals(privateLink),
+                    judgedEncryption == null ? null : judgedEncryption.type());
+            }
+            if (privateLink != null && (existing == null || existing.getUrl() != null)) {
+                StageCreateOrAlter.requirePrivateLinkLocation(url);
+            }
+            if (existing != null) {
+                existing.setUrl(url);
+                existing.setWrittenUrl(url != null && !url.equals(writtenUrl) ? writtenUrl : null);
+                existing.setFileFormat(fileFormat);
+                existing.getFileFormatOptions().clear();
+                existing.getFileFormatOptions().putAll(formatOptions);
+                existing.getCopyOptions().clear();
+                existing.getCopyOptions().putAll(copyOptions);
+                existing.setEncryptionType(judgedEncryption == null ? null : judgedEncryption.type());
+                existing.setCredentials(credentials);
+                existing.setAwsKeyId(awsKeyId);
+                existing.setEndpoint(endpoint);
+                existing.setStorageIntegration(storageIntegration == null ? null : storageIntegration.getName());
+                existing.setEncryptionKey(judgedEncryption != null && judgedEncryption.key());
+                existing.setPrivateLink(Boolean.TRUE.equals(privateLink));
+                existing.setComment(comment);
+                // A directory table it turns on registers nothing before its first refresh.
+                if (directory != null) {
+                    existing.setDirectoryDeclared(true);
+                }
+                existing.switchDirectory(directory != null && directory.enables());
+                existing.setDirectoryAutoRefresh(directory != null && directory.autoRefreshes());
+                ConditionalDdlOutcome.alteredInPlace();
+                logger.trace("Altered stage in place: {}", stageName);
+                return null;
+            }
             // A replacement drops the stage it replaces once the new one is judged whole, so a refused statement
             // leaves that stage as it was (live-verified).
-            final boolean temporary = ctx.TEMPORARY() != null || ctx.TEMP() != null;
             if (ctx.or_replace() != null) {
                 try {
                     // A temporary stage replaces its session's own, never the permanent stage it hides.
@@ -1127,6 +1265,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
             }
 
             final Stage created = catalog.getStage(stageName);
+            if (url != null && !url.equals(writtenUrl)) {
+                created.setWrittenUrl(writtenUrl);
+            }
+            created.setPrivateLink(Boolean.TRUE.equals(privateLink));
             if (ctx.tagList() != null) {
                 InlineTags.apply(created, ctx.tagList(), queryExecutor);
             }
@@ -1134,6 +1276,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             created.getCopyOptions().putAll(copyOptions);
             created.setEncryptionType(judgedEncryption == null ? null : judgedEncryption.type());
             created.setCredentials(credentials);
+            created.setAwsKeyId(awsKeyId);
             created.setEndpoint(endpoint);
             created.setStorageIntegration(storageIntegration == null ? null : storageIntegration.getName());
             created.setEncryptionKey(judgedEncryption != null && judgedEncryption.key());
@@ -1144,9 +1287,10 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 // internal stage holds none, so its replayed CREATE registers none either: the files on disk then are
                 // the ones the statements after it staged.
                 final boolean replayedInternal = url == null && StatementClock.isReplay();
-                if (directory.enables() && directory.refreshesOnCreate() && !replayedInternal) {
+                // A CREATE OR ALTER registers none either.
+                if (directory.enables() && directory.refreshesOnCreate() && !replayedInternal && !orAlter) {
                     final Schema owner = catalog.resolveOwningSchema(stageName);
-                    StageDirectoryRefresh.refresh(queryExecutor, created, owner.getDatabaseName(),
+                    StageDirectoryRefresh.refresh(queryExecutor, created,
                         owner.getDatabaseName() + "." + owner.getName() + "." + created.getName(), "");
                 }
             }
@@ -1185,12 +1329,44 @@ public class CreateInfrastructureHandler implements CommandHandler {
             }
         }
 
+        final List<String> primaryKey = new ArrayList<>();
+        if (ctx.cortexSearchPrimaryKey() != null) {
+            for (final FrostlakeParser.IdentifierContext column
+                    : ctx.cortexSearchPrimaryKey().identifierList().identifier()) {
+                primaryKey.add(SqlIdentifiers.canonical(column));
+            }
+        }
+
         String warehouse = null;
         String targetLag = null;
         String embeddingModel = null;
         String comment = null;
-        for (final FrostlakeParser.CortexSearchOptionContext option : ctx.cortexSearchOption()) {
-            if (option.WAREHOUSE() != null) {
+        String refreshMode = null;
+        boolean inheritPolicies = false;
+        // Each property once, and only the properties a service has (live-verified: "duplicate property
+        // 'WAREHOUSE';", "invalid property 'X' for 'CORTEX_SEARCH_SERVICE'").
+        final Set<String> named = new HashSet<>();
+        for (final FrostlakeParser.CortexSearchCreateOptionContext written : ctx.cortexSearchCreateOption()) {
+            final FrostlakeParser.CortexSearchOptionContext option = written.cortexSearchOption();
+            final String property = option != null ? option.getStart().getText().toUpperCase(Locale.ROOT)
+                : SqlIdentifiers.canonical(written.identifier());
+            if (!named.add(property)) {
+                throw new RuntimeException(SqlCompilationError.of("duplicate property '" + property + "';"));
+            }
+            if (option == null) {
+                if ("INHERIT_DATA_GOVERNANCE_POLICIES".equals(property)) {
+                    if (written.TRUE() == null && written.FALSE() == null && written.NULL() == null) {
+                        throw new RuntimeException(SqlCompilationError.of("invalid value ["
+                            + written.getChild(2).getText() + "] for parameter '" + property + "'"));
+                    }
+                    inheritPolicies = written.TRUE() != null;
+                } else if ("REFRESH_MODE".equals(property) && written.STRING_LITERAL() != null) {
+                    refreshMode = ddl.extractStringLiteral(written.STRING_LITERAL()).toUpperCase(Locale.ROOT);
+                } else if (!"INITIALIZE".equals(property) || written.STRING_LITERAL() == null) {
+                    throw new RuntimeException(SqlCompilationError.of("invalid property '" + property
+                        + "' for 'CORTEX_SEARCH_SERVICE'"));
+                }
+            } else if (option.WAREHOUSE() != null) {
                 warehouse = SqlIdentifiers.canonical(option.identifier());
             } else if (option.TARGET_LAG() != null) {
                 targetLag = ddl.extractStringLiteral(option.STRING_LITERAL());
@@ -1213,9 +1389,6 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final String[] serviceParts = qualifiedNameParts(ctx.qualifiedName());
         final Schema serviceSchema = catalog.requireOwningSchema(QualifiedName.of(serviceParts));
         final String ownName = serviceParts[serviceParts.length - 1];
-        if (ctx.or_replace() != null && serviceSchema.hasCortexSearchServiceExact(ownName)) {
-            serviceSchema.dropCortexSearchServiceExact(ownName);
-        }
         if (ctx.or_replace() == null && serviceSchema.hasCortexSearchServiceExact(ownName)) {
             if (ifNotExists) {
                 ConditionalDdlOutcome.createSkipped();
@@ -1236,6 +1409,15 @@ public class CreateInfrastructureHandler implements CommandHandler {
             ownName, searchColumn, attributeColumns, columns,
             warehouse, targetLag, embeddingModel, definition, comment);
         service.setOwner(catalog.currentRoleForOwner());
+        service.setPrimaryKeyColumns(primaryKey);
+        service.setInheritDataGovernancePolicies(inheritPolicies);
+        service.setRefreshMode(refreshMode);
+        if (serviceSchema.hasCortexSearchServiceExact(ownName)) {
+            serviceSchema.dropCortexSearchServiceExact(ownName);
+        } else {
+            // A service under a name no service holds starts with none of the privileges a dropped one left.
+            GrantNames.created(catalog, "CORTEX_SEARCH_SERVICE", serviceSchema.qualifiedName(ownName));
+        }
         serviceSchema.addCortexSearchService(service);
         logger.trace("Created Cortex search service: {}", serviceName);
         return null;
@@ -1321,7 +1503,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
                 }
             }
             if (ctx.or_replace() != null && taken && !temporary) {
-                queryExecutor.requireOwnership(kind, parts, null);
+                queryExecutor.requireOwnershipToReplace(kind, parts);
             }
             if (temporary) {
                 schema.requireCreatable(create);
@@ -1384,7 +1566,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         final String name = QualifiedName.join(nameParts);
         final String simpleName = nameParts[nameParts.length - 1];
         if (ctx.or_replace() != null) {
-            queryExecutor.requireOwnership("FILE_FORMAT", nameParts, null);
+            queryExecutor.requireOwnershipToReplace("FILE_FORMAT", nameParts);
             // Asked before the file format a replacement drops is gone.
             requireCreateUnlessTemporary(ctx, Privilege.CREATE_FILE_FORMAT, name);
         }
@@ -1473,7 +1655,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
         }
         final FrostlakeParser.FileFormatActionContext action = ctx.fileFormatAction();
         if (action.RENAME() == null) {
-            queryExecutor.requirePrivilege(Privilege.MODIFY, "FILE_FORMAT", name);
+            queryExecutor.requireToAlter("FILE_FORMAT", QualifiedName.parse(name).parts());
         }
         if (action.RENAME() != null) {
             final String newName = getText(action.qualifiedName());
@@ -1484,6 +1666,7 @@ public class CreateInfrastructureHandler implements CommandHandler {
             // by its session's own temporary format or a shared one, a permanent format's by a shared one alone
             // (live-verified).
             final Schema target = catalog.resolveOwningSchema(newName);
+            queryExecutor.refuseHiddenName("FILE_FORMAT", target, newParts, false, null);
             final boolean ownTemporary = fileFormat.isTemporary() && fileFormat.getCreatedInSession() != null;
             if (target.holdsFileFormatFor(newSimple, false)
                     || ownTemporary && target.holdsFileFormatFor(newSimple, true)) {

@@ -28,7 +28,8 @@ import java.util.Locale;
 
 /**
  * The value a task property is given, read off its parse tree: a quoted string (single-quoted or between
- * {@code $$}), a number, a boolean, a name, or a parenthesised list of constants.
+ * {@code $$}), a number, a boolean, a name, the reserved word a parameter documents as a value, or a parenthesised
+ * list of constants.
  *
  * <p>A parenthesised list is one value to the account, spelled {@code TOK_CONSTANT_LIST} (see ListValues): a string
  * parameter holds that word, and a parameter of another type refuses it by that word. A list of properties is the
@@ -99,7 +100,19 @@ final class TaskPropertyValue {
         if (ctx.qualifiedName() != null) {
             return name(ctx.qualifiedName());
         }
+        if (ctx.valueWord != null) {
+            return word(ctx.valueWord.getText());
+        }
         return number(ctx.getText());
+    }
+
+    /** A reserved word a parameter documents as a value, METRIC_LEVEL's ALL: read as a name of one part is. */
+    private static TaskPropertyValue word(final String written) {
+        final List<String> parts = new ArrayList<>();
+        parts.add(written);
+        final List<String> canonical = new ArrayList<>();
+        canonical.add(written.toUpperCase(Locale.ROOT));
+        return new TaskPropertyValue(canonical.get(0), written, false, false, false, false, parts, canonical, null);
     }
 
     /** A single-quoted string, from its token text. */

@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -25,13 +27,14 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What a membership over a query answers where nothing matches. A query that reads the row around it is matched
- * row against row, as a join is: its {@code IN} and its {@code = ANY} are TRUE for a match and FALSE for
- * everything else, a NULL probe and a NULL in the set included, while its {@code NOT IN} and its {@code ALL}
- * keep the three values. A query that reads no outer row keeps them throughout. An empty set holds nothing —
- * FALSE for IN, TRUE for NOT IN — whatever the probe read from a row; a NULL probe that reads no column is
- * folded with its membership and is UNKNOWN whatever the set. Every row is live-verified.
+ * What a membership over a query answers where nothing matches. A query that reads the row around it is matched row
+ * against row, as a join is: its {@code IN} and its {@code = ANY} are TRUE for a match and FALSE for everything else, a
+ * NULL probe and a NULL in the set included, while its {@code NOT IN} and its {@code ALL} keep the three values. A
+ * query that reads no outer row keeps them throughout. An empty set holds nothing - FALSE for IN, TRUE for NOT IN -
+ * whatever the probe read from a row; a NULL probe that reads no column is folded with its membership and is UNKNOWN
+ * whatever the set. The cells asserted as the engine's answer are its own; every other row is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
 
     /** A statement, and its answer or the words it is refused in. */
@@ -72,8 +75,6 @@ public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
             "5|a|true ;; null|a|false ;; 7|b|false ;; null|b|false ;; 9|d|false"},
         {"SELECT id, k, id IN (SELECT NULL FROM gn WHERE gn.k = fo.k) FROM fo ORDER BY k, id",
             "5|a|false ;; null|a|false ;; 7|b|false ;; null|b|false ;; 9|d|false"},
-        {"SELECT id, k, id IN (SELECT fo.id FROM gn WHERE gn.k = fo.k) FROM fo ORDER BY k, id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 21"},
         {"SELECT id, k, EXISTS (SELECT 1 FROM gn WHERE gn.k = fo.k AND gn.id = fo.id) FROM fo ORDER BY k, id",
             "5|a|true ;; null|a|false ;; 7|b|false ;; null|b|false ;; 9|d|false"},
         {"SELECT id, k, CASE WHEN id IN (SELECT gn.id FROM gn WHERE gn.k = fo.k) THEN 'in' WHEN NOT (id IN "
@@ -121,10 +122,6 @@ public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
         {"SELECT id FROM fn WHERE NOT (id IN (SELECT MAX(g.id) FROM g WHERE g.id = fn.id)) ORDER BY id", "0 ;; 2"},
         {"SELECT id FROM fn WHERE id NOT IN (SELECT MAX(g.id) FROM g WHERE g.id = fn.id) ORDER BY id", ""},
         {"SELECT id FROM fn WHERE (id IN (SELECT MAX(g.id) FROM g WHERE g.id = fn.id)) IS NULL ORDER BY id", ""},
-        {"SELECT id, EXISTS (SELECT MAX(g.id) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 11"},
-        {"SELECT id, EXISTS (SELECT COUNT(*) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 11"},
         {"SELECT id, (SELECT MAX(g.id) FROM g WHERE g.id = fn.id) IS NULL FROM fn ORDER BY id",
             "0|true ;; 2|true ;; 5|false"},
         {"SELECT NULL IN (SELECT gn.id FROM gn WHERE gn.k = 'zz')", "null"},
@@ -159,10 +156,6 @@ public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
             "5|a|true ;; null|a|false ;; 7|b|false ;; null|b|false ;; 9|d|false"},
         {"SELECT id, k, IFF(id IN (SELECT gn.id FROM gn WHERE gn.k = fo.k), 'y', 'n') FROM fo ORDER BY k, id",
             "5|a|y ;; null|a|n ;; 7|b|n ;; null|b|n ;; 9|d|n"},
-        {"SELECT id, k, id IN (SELECT gn.id FROM gn WHERE gn.k = fo.k UNION ALL SELECT 7) FROM fo ORDER BY k, id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 21"},
-        {"SELECT id, k, id IN (SELECT gn.id FROM gn WHERE gn.k = fo.k LIMIT 5) FROM fo ORDER BY k, id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 21"},
         {"SELECT id, k, id IN (SELECT DISTINCT gn.id FROM gn WHERE gn.k = fo.k) FROM fo ORDER BY k, id",
             "5|a|true ;; null|a|false ;; 7|b|false ;; null|b|false ;; 9|d|false"},
         {"SELECT id, k, id IN (SELECT MAX(gn.id) FROM gn WHERE gn.k = fo.k GROUP BY gn.k) FROM fo ORDER BY k, id",
@@ -180,9 +173,6 @@ public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
             "5|a|false ;; null|a|null ;; 7|b|true ;; null|b|true ;; 9|d|true"},
         {"SELECT id, k, NOT (id NOT IN (SELECT gn.id FROM gn WHERE gn.k = fo.k)) FROM fo ORDER BY k, id",
             "5|a|true ;; null|a|null ;; 7|b|false ;; null|b|false ;; 9|d|null"},
-        {"SELECT id, k, (SELECT COUNT(*) FROM gn WHERE gn.k = fo.k AND fo.id IN (SELECT g2.id FROM gn g2 "
-            + "WHERE g2.k = gn.k)) FROM fo ORDER BY k, id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 15"},
         {"SELECT id, NULL IN (SELECT gn.id FROM gn WHERE gn.k = 'a') FROM fo ORDER BY k, id",
             "5|null ;; null|null ;; 7|null ;; null|null ;; 9|null"},
         {"SELECT id, 5 IN (SELECT gn.id FROM gn WHERE gn.k = 'a') FROM fo ORDER BY k, id",
@@ -337,6 +327,19 @@ public class CorrelatedMembershipTruthTest extends BaseDatabaseTest {
     @Test
     public void aMembershipOverTheRowAroundItIsTwoValued() {
         assertAnswers(MEMBERSHIPS);
+        EngineOnlyAnswers.assertAnswer(engine, "5|a|true ;; null|a|false ;; 7|b|false ;; null|b|false ;; 9|d|true",
+            "SELECT id, k, id IN (SELECT fo.id FROM gn WHERE gn.k = fo.k) FROM fo ORDER BY k, id");
+        EngineOnlyAnswers.assertAnswer(engine, "0|true ;; 2|true ;; 5|true",
+            "SELECT id, EXISTS (SELECT MAX(g.id) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "0|true ;; 2|true ;; 5|true",
+            "SELECT id, EXISTS (SELECT COUNT(*) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|a|true ;; null|a|false ;; 7|b|true ;; null|b|false ;; 9|d|false",
+            "SELECT id, k, id IN (SELECT gn.id FROM gn WHERE gn.k = fo.k UNION ALL SELECT 7) FROM fo ORDER BY k, id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|a|true ;; null|a|false ;; 7|b|false ;; null|b|false ;; 9|d|false",
+            "SELECT id, k, id IN (SELECT gn.id FROM gn WHERE gn.k = fo.k LIMIT 5) FROM fo ORDER BY k, id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|a|2 ;; null|a|0 ;; 7|b|0 ;; null|b|0 ;; 9|d|0",
+            "SELECT id, k, (SELECT COUNT(*) FROM gn WHERE gn.k = fo.k AND fo.id IN (SELECT g2.id FROM gn g2 "
+            + "WHERE g2.k = gn.k)) FROM fo ORDER BY k, id");
     }
 
     @Test

@@ -85,8 +85,10 @@ public class PolicyKindsApplyTest {
         }, sql).getMessage();
     }
 
+    /** A policy the role holds no privilege on is refused as one that is not there. */
     private static void assertAsksApply(final String policy, final String refusal) {
-        assertTrue(refusal.contains("must have APPLY granted on POLICY P.PUBLIC." + policy + "."), refusal);
+        assertTrue(refusal.contains("'P.PUBLIC." + policy + "' does not exist or not authorized."), refusal);
+        assertTrue(refusal.endsWith("at least one privilege granted on POLICY P.PUBLIC." + policy + "."), refusal);
     }
 
     @Test

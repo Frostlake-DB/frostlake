@@ -245,30 +245,32 @@ public class UnmodeledSystemViews {
                     col("COMMENT"), col("CORTEX_SEARCH_SERVICE_DATABASE_NAME"),
                     col("CORTEX_SEARCH_SERVICE_SCHEMA_NAME"), col("CORTEX_SEARCH_SERVICE_NAME"),
                     col("CORTEX_SEARCH_SERVICE_COLUMN_NAME"), colArray("LABELS"), colArray("LOD_DIMENSIONS"),
-                    col("LOD_DIMENSION_TYPE"), colText("ACCESS_MODIFIER", 7));
+                    col("LOD_DIMENSION_TYPE"), colText("ACCESS_MODIFIER", 7), col("SOURCE_IMPORT"));
             case "SEMANTIC_FACTS":
                 return empty(
                     col("SEMANTIC_VIEW_CATALOG"), col("SEMANTIC_VIEW_SCHEMA"), col("SEMANTIC_VIEW_NAME"),
                     col("TABLE_NAME"), col("NAME"), col("DATA_TYPE"), col("EXPRESSION"), colArray("SYNONYMS"),
                     col("COMMENT"), colArray("LABELS"), colText("ACCESS_MODIFIER", 7), colArray("LOD_DIMENSIONS"),
-                    col("LOD_DIMENSION_TYPE"));
+                    col("LOD_DIMENSION_TYPE"), col("SOURCE_IMPORT"));
             case "SEMANTIC_METRICS":
                 return empty(
                     col("SEMANTIC_VIEW_CATALOG"), col("SEMANTIC_VIEW_SCHEMA"), col("SEMANTIC_VIEW_NAME"),
                     col("TABLE_NAME"), col("NAME"), col("DATA_TYPE"), col("EXPRESSION"), colArray("SYNONYMS"),
                     col("COMMENT"), colArray("ADDITIVE_DIMENSIONS"), colArray("NON_ADDITIVE_DIMENSIONS"),
-                    colArray("USING_RELATIONSHIPS"), colText("ACCESS_MODIFIER", 7));
+                    colArray("USING_RELATIONSHIPS"), colText("ACCESS_MODIFIER", 7), col("SOURCE_IMPORT"));
             case "SEMANTIC_RELATIONSHIPS":
                 return empty(
                     col("SEMANTIC_VIEW_CATALOG"), col("SEMANTIC_VIEW_SCHEMA"), col("SEMANTIC_VIEW_NAME"),
                     col("NAME"), col("TABLE_NAME"), colArray("FOREIGN_KEYS"), col("REF_TABLE_NAME"),
-                    colArray("REF_KEYS"));
+                    colArray("REF_KEYS"), col("SOURCE_IMPORT"));
             case "SEMANTIC_TABLES":
                 return empty(
                     col("SEMANTIC_VIEW_CATALOG"), col("SEMANTIC_VIEW_SCHEMA"), col("SEMANTIC_VIEW_NAME"),
                     col("NAME"), col("BASE_TABLE_CATALOG"), col("BASE_TABLE_SCHEMA"), col("BASE_TABLE_NAME"),
                     colArray("PRIMARY_KEYS"), colArray("SYNONYMS"), colArray("UNIQUE_KEYS"),
-                    colArray("DISTINCT_RANGES"), col("COMMENT"), col("DEFINITION"));
+                    colVariant("DISTINCT_RANGES"), col("COMMENT"), col("DEFINITION"), col("SOURCE_IMPORT"),
+                    col("SOURCE_SEMANTIC_VIEW_CATALOG"), col("SOURCE_SEMANTIC_VIEW_SCHEMA"),
+                    col("SOURCE_SEMANTIC_VIEW_NAME"));
             case "SEMANTIC_VARIABLES":
                 return empty(
                     col("SEMANTIC_VIEW_CATALOG"), col("SEMANTIC_VIEW_SCHEMA"), col("SEMANTIC_VIEW_NAME"),
@@ -278,6 +280,12 @@ public class UnmodeledSystemViews {
                     col("CATALOG"), col("SCHEMA"), col("NAME"), col("OWNER"), colTs("CREATED"), col("COMMENT"),
                     colNumber("MAX_STALENESS_SEC", 38, 6), col("AI_SQL_GENERATION"),
                     col("AI_QUESTION_CATEGORIZATION"));
+            case "SEMANTIC_VIEW_IMPORTS":
+                return empty(
+                    col("SEMANTIC_VIEW_CATALOG"), col("SEMANTIC_VIEW_SCHEMA"), col("SEMANTIC_VIEW_NAME"), col("NAME"),
+                    col("IMPORTED_SEMANTIC_VIEW_CATALOG"), col("IMPORTED_SEMANTIC_VIEW_SCHEMA"),
+                    col("IMPORTED_SEMANTIC_VIEW_NAME"), colArray("FACTS_SELECTION"), colArray("DIMENSIONS_SELECTION"),
+                    colArray("METRICS_SELECTION"), colArray("AI_METADATA_SELECTION"));
             case "SERVICES":
                 return empty(
                     col("SERVICE_CATALOG"), col("SERVICE_SCHEMA"), col("SERVICE_NAME"), col("STATUS"),

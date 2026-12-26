@@ -140,7 +140,7 @@
       {"sql": "SELECT \"rely\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"column_name\" = 'EMAIL'", "expect": {"value": "true"}}
     ]},
     {"name": "not-null-rejects-norely", "steps": [
-      {"sql": "CREATE TABLE test_notnull (id INTEGER, name VARCHAR NOT NULL NORELY)", "expect": {"error": {}}},
+      {"sql": "CREATE TABLE test_notnull (id INTEGER, name VARCHAR NOT NULL NORELY)", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE TABLE test_notnull_ok (id INTEGER, name VARCHAR NOT NULL)"},
       {"sql": "DESCRIBE TABLE test_notnull_ok"},
       {"sql": "SELECT \"null?\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'NAME'", "expect": {"value": "N"}}

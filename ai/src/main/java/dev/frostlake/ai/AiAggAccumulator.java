@@ -54,21 +54,4 @@ class AiAggAccumulator implements AggregateFunction.Accumulator, MultiArgumentAc
         }
         return CortexAggregation.answer(instruction, collected);
     }
-
-    @Override
-    public void reset() {
-        collected.clear();
-        instruction = null;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        if (other instanceof AiAggAccumulator) {
-            final AiAggAccumulator merged = (AiAggAccumulator) other;
-            collected.addAll(merged.collected);
-            if (instruction == null) {
-                instruction = merged.instruction;
-            }
-        }
-    }
 }

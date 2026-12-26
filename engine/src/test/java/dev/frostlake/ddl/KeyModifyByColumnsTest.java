@@ -123,4 +123,23 @@ public class KeyModifyByColumnsTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Object 'NOSUCH_C' does not exist or not authorized."},
         });
     }
+
+    @Test
+    public void aForeignKeyIsFoundByExactlyItsColumns() {
+        engine.execute("CREATE OR REPLACE TABLE kp13 (x INT, y INT, PRIMARY KEY (x, y), UNIQUE (x))");
+        engine.execute("CREATE OR REPLACE TABLE kt13 (a INT, b INT, CONSTRAINT wide FOREIGN KEY (a, b) REFERENCES kp13 "
+            + "(x, y), CONSTRAINT narrow FOREIGN KEY (a) REFERENCES kp13 (x))");
+        final String keys = "SHOW IMPORTED KEYS IN TABLE kt13 ->> SELECT \"fk_name\", \"fk_column_name\", \"rely\" "
+            + "FROM $1 ORDER BY 1, 2";
+        assertEngineAnswer("Statement executed successfully.", "ALTER TABLE kt13 MODIFY FOREIGN KEY (a) RELY");
+        assertEngineAnswer("NARROW|A|true ;; WIDE|A|false ;; WIDE|B|false", keys);
+        assertEngineAnswer("REFUSED SQL compilation error: | Object 'FOREIGN KEYon' does not exist or not authorized.",
+            "ALTER TABLE kt13 MODIFY FOREIGN KEY (b) RELY");
+        assertEngineAnswer("Statement executed successfully.", "ALTER TABLE kt13 MODIFY FOREIGN KEY (a, b) RELY");
+        assertEngineAnswer("NARROW|A|true ;; WIDE|A|true ;; WIDE|B|true", keys);
+        assertEngineAnswer("Statement executed successfully.", "ALTER TABLE kt13 ALTER FOREIGN KEY (a) NORELY");
+        assertEngineAnswer("NARROW|A|false ;; WIDE|A|true ;; WIDE|B|true", keys);
+        assertEngineAnswer("Statement executed successfully.", "ALTER TABLE kt13 DROP FOREIGN KEY (a)");
+        assertEngineAnswer("WIDE|A|true ;; WIDE|B|true", keys);
+    }
 }

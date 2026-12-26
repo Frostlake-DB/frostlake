@@ -29,11 +29,11 @@ public class WrapperPlacePastOpeningCommentsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void aStatementThatFailed() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 6 : SQL compilation "
@@ -75,11 +75,11 @@ public class WrapperPlacePastOpeningCommentsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void inAScriptOfSeveralStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED JavaScript execution error: Uncaught Execution of multiple statements failed on statement "
@@ -127,9 +127,9 @@ public class WrapperPlacePastOpeningCommentsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void anExceptionThatWasRaised() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED Uncaught exception of type 'E' on line 1 at position 44 : boom",
@@ -156,9 +156,9 @@ public class WrapperPlacePastOpeningCommentsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void otherFailures() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 6 : Division by zero",
@@ -190,9 +190,9 @@ public class WrapperPlacePastOpeningCommentsTest extends MeasuredCellsTestSuppor
 
     @Test
     public void aProceduresBodyKeepsItsComments() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "Function PW1 successfully created.",

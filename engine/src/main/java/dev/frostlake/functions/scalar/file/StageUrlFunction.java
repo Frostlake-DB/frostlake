@@ -44,6 +44,9 @@ import java.util.Locale;
  *   '@nosuch', '@"st"'   … Stage '@nosuch' provided to the function 'F' does not exist or is not authorized.
  * </pre>
  *
+ * <p>A stage the session may not read is refused as one that is not there: an internal stage asks READ, an external one
+ * USAGE (documented).
+ *
  * <p>Blanks after the name are allowed ({@code '@st  '} is the stage ST). The name's parts are resolved exactly: an
  * unquoted part folds to upper case, a quoted one keeps its case, so {@code '@"st"'} does not reach the stage
  * {@code ST}.
@@ -112,7 +115,7 @@ public abstract class StageUrlFunction extends BuiltInFunction {
             }
         }
         final NamedStage stage = stages == null ? null : stages.namedStage(parts.toArray(new String[0]));
-        if (stage == null) {
+        if (stage == null || !stages.mayRead(stage)) {
             throw new RuntimeException(SqlCompilationError.inline("Stage '" + written + "' provided to the function '"
                 + getName() + "' does not exist or is not authorized."));
         }

@@ -34,7 +34,7 @@ public class EventTableCloneAndGrantsTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE TABLE al_base (a INT)");
         engine.execute("CREATE OR REPLACE MATERIALIZED VIEW al_mv AS SELECT a FROM al_base");
         assertAnswer("Table ET_E2 successfully created.", "CREATE OR REPLACE EVENT TABLE et_e2 CLONE et_e");
-        answer("SHOW EVENT TABLES LIKE 'ET_E2'");
+        engine.execute("SHOW EVENT TABLES LIKE 'ET_E2'");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 15 | invalid identifier '\"kind\"'",
             "SELECT \"name\", \"kind\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer("Table ET_E3 successfully created.", "CREATE EVENT TABLE et_e3 CLONE et_e");
@@ -46,7 +46,9 @@ public class EventTableCloneAndGrantsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | Object 'NO_SUCH_ET' does not exist or not authorized. Your "
                 + "primary role <ROLE> must have at least one privilege granted on TABLE NO_SUCH_ET.",
             "CREATE EVENT TABLE et_e5 CLONE no_such_et");
-        answer("CREATE OR REPLACE EVENT TABLE et_e6 CLONE et_e AT (OFFSET => -1)");
+        assertEngineAnswer("REFUSED Time travel data is not available for table ET_E. The requested time is either "
+                + "beyond the allowed time travel period or before the object creation time.",
+            "CREATE OR REPLACE EVENT TABLE et_e6 CLONE et_e AT (OFFSET => -1)");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 47 unexpected 'COMMENT'.",
             "CREATE OR REPLACE EVENT TABLE et_e7 CLONE et_e COMMENT = 'c'");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 47 unexpected "
@@ -67,14 +69,19 @@ public class EventTableCloneAndGrantsTest extends MeasuredCellsTestSupport {
                 + "VALUE|VARIANT|COLUMN|Y|null|N|N|null|null|primary event value|null|null|null ;; EXEMPLARS|ARRAY|"
                 + "COLUMN|Y|null|N|N|null|null|exemplars for metrics|null|null|null",
             "DESCRIBE TABLE et_e2");
-        answer("SHOW GRANTS ON MATERIALIZED VIEW al_mv");
+        engine.execute("SHOW GRANTS ON MATERIALIZED VIEW al_mv");
         assertAnswer("OWNERSHIP|MATERIALIZED_VIEW|TEST_DB.TEST_SCHEMA.AL_MV",
             "SELECT \"privilege\", \"granted_on\", \"name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
         assertAnswer("REFUSED SQL compilation error: | Materialized view 'NO_SUCH_MV' does not exist or not "
                 + "authorized. Your primary role <ROLE> must have at least one privilege granted on TABLE NO_SUCH_MV.",
             "SHOW GRANTS ON MATERIALIZED VIEW no_such_mv");
-        answer("SHOW GRANTS ON VIEW al_mv");
-        answer("SHOW GRANTS ON TABLE al_mv");
-        answer("SHOW GRANTS ON MATERIALIZED VIEW al_base");
+        assertEngineListing("<TIME>|OWNERSHIP|MATERIALIZED_VIEW|TEST_DB.TEST_SCHEMA.AL_MV|ROLE|SYSADMIN|true|SYSADMIN|"
+                + "ROLE",
+            "SHOW GRANTS ON VIEW al_mv");
+        assertEngineListing("<TIME>|OWNERSHIP|MATERIALIZED_VIEW|TEST_DB.TEST_SCHEMA.AL_MV|ROLE|SYSADMIN|true|SYSADMIN|"
+                + "ROLE",
+            "SHOW GRANTS ON TABLE al_mv");
+        assertEngineListing("<TIME>|OWNERSHIP|TABLE|TEST_DB.TEST_SCHEMA.AL_BASE|ROLE|SYSADMIN|true|SYSADMIN|ROLE",
+            "SHOW GRANTS ON MATERIALIZED VIEW al_base");
     }
 }

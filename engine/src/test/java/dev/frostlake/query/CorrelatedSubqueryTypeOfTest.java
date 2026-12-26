@@ -16,14 +16,17 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * SYSTEM$TYPEOF types a correlated scalar subquery that is no aggregate, which the statement could not run:
- * its one item's declared type and storage, under arithmetic, in a WHERE and over a UNION ALL, and a subquery two
- * or three levels down whose aggregate select list reads the outermost query; the subquery run as a value, and one
- * of several columns, are refused (all live-verified).
+ * SYSTEM$TYPEOF types a correlated scalar subquery: its one item's declared type and storage, under arithmetic, in a
+ * WHERE and over a UNION ALL, and a subquery two or three levels down whose aggregate select list reads the outermost
+ * query; the subquery run as a value is computed for each outer row, and one of several columns is refused. The cells
+ * asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSubqueryTypeOfTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -46,11 +49,9 @@ public class CorrelatedSubqueryTypeOfTest extends MeasuredCellsTestSupport {
             "SELECT SYSTEM$TYPEOF(1 + (SELECT x + t737.n FROM o737 WHERE x = 1.25)) FROM t737 LIMIT 1");
         assertAnswer("NUMBER(38,2)[SB8] ;; NUMBER(38,2)[SB8]",
             "SELECT SYSTEM$TYPEOF((SELECT x + t737.big FROM o737 WHERE x = 1.25)) FROM t737 ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("2.75 ;; 3.75",
             "SELECT (SELECT x + t737.n FROM o737 WHERE x = 1.25) FROM t737 ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 15",
+        assertEngineAnswer("DECIMAL",
             "SELECT TYPEOF((SELECT x + t737.n FROM o737 WHERE x = 1.25)::VARIANT) FROM t737 LIMIT 1");
         assertAnswer("1.50 ;; 2.50",
             "SELECT n FROM t737 WHERE SYSTEM$TYPEOF((SELECT x + t737.n FROM o737 WHERE x = 1.25)) LIKE 'NUMBER%' "
@@ -89,8 +90,7 @@ public class CorrelatedSubqueryTypeOfTest extends MeasuredCellsTestSupport {
         assertAnswer("NUMBER(11,2)[SB2]",
             "SELECT SYSTEM$TYPEOF((SELECT (SELECT MAX(x) + t739.n FROM o739) FROM o739 oo WHERE oo.x = 1.25)) FROM "
                 + "t739 LIMIT 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("4.00 ;; 5.00",
             "SELECT (SELECT (SELECT MAX(x) + t739.n FROM o739) FROM o739 WHERE x = 1.25) FROM t739 ORDER BY 1");
     }
 }

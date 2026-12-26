@@ -285,6 +285,10 @@ public final class ResultNullability {
             return true;
         }
         if ("IFF".equals(name) || "NVL2".equals(name)) {
+            final Boolean settled = arguments.size() == 3 && "IFF".equals(name) ? settled(arguments.get(0)) : null;
+            if (settled != null) {
+                return of(arguments.get(settled.booleanValue() ? 1 : 2));
+            }
             return arguments.size() < 3 || of(arguments.get(1)) || of(arguments.get(2));
         }
         if ("DECODE".equals(name)) {
@@ -305,6 +309,17 @@ public final class ResultNullability {
             }
         }
         return false;
+    }
+
+    /**
+     * What the rows a select's one relation holds make of an IFF's condition on every row, where columns are read by
+     * the rows held (see {@link HeldNullReading}): over an {@code nn.k} of 1 and 2 {@code IFF(k > 0, k, NULL)} is
+     * {@code k}, which answers no NULL (live-verified). Null where they leave it open, and over a join.
+     */
+    private Boolean settled(final Expression condition) {
+        final StoredColumnValues held = HeldNullReading.current();
+        return held == null || references != null || table == null || table.getJoinedRelations() != null ? null
+            : held.settles(condition, table, aliasToTable);
     }
 
     /**
@@ -339,7 +354,7 @@ public final class ResultNullability {
         final ColumnReferenceExpression reference = (ColumnReferenceExpression) operand;
         TableColumn column = qualifiedColumn(reference, aliasToTable);
         if (column == null && !reference.isQualified() && table != null && table.hasColumn(reference.getColumnName())) {
-            column = table.getColumns().get(table.getColumnIndex(reference.getColumnName()));
+            column = table.columnsView().get(table.getColumnIndex(reference.getColumnName()));
         }
         return column != null && column.getDataType() instanceof StringType;
     }
@@ -354,7 +369,7 @@ public final class ResultNullability {
             final Table relation = relationNamed(aliasToTable, reference.getTableName());
             if (relation != null && relation.hasColumn(name)) {
                 final JoinedRelations joined = table == null ? null : table.getJoinedRelations();
-                return nullable(relation, relation.getColumns().get(relation.getColumnIndex(name)))
+                return nullable(relation, relation.columnsView().get(relation.getColumnIndex(name)))
                     || joined != null && joined.includes(relation) && joined.isNullExtended(relation);
             }
         }
@@ -362,7 +377,7 @@ public final class ResultNullability {
         if (table == null || !table.hasColumn(name)) {
             return false;
         }
-        final TableColumn column = table.getColumns().get(table.getColumnIndex(name));
+        final TableColumn column = table.columnsView().get(table.getColumnIndex(name));
         // A column judged unable to hold NULL, a derived relation's or a VALUES clause's, still may on a side an
         // outer join extends.
         return nullable(ownerOf(name), column) || table.getJoinedRelations() != null
@@ -434,7 +449,7 @@ public final class ResultNullability {
         }
         final Table relation = relationNamed(aliasToTable, reference.getTableName());
         final String name = reference.getColumnName();
-        return relation != null && relation.hasColumn(name) ? relation.getColumns().get(relation.getColumnIndex(name))
+        return relation != null && relation.hasColumn(name) ? relation.columnsView().get(relation.getColumnIndex(name))
             : null;
     }
 

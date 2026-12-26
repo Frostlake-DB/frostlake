@@ -18,6 +18,7 @@ package dev.frostlake;
 
 import org.junit.jupiter.api.Test;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -41,5 +42,24 @@ public class BuildInfoTest {
             "expected the stamped build version, got the fallback — filtering/resource wiring is broken");
         // A Maven version begins with a digit (e.g. 0.1.0-SNAPSHOT).
         assertTrue(Character.isDigit(version.charAt(0)), "unexpected version format: " + version);
+    }
+
+    @Test
+    public void aVersionsNumbersAreReadByTheirPlace() {
+        assertEquals(0, BuildInfo.versionPart("0.7.1-SNAPSHOT", 0));
+        assertEquals(7, BuildInfo.versionPart("0.7.1-SNAPSHOT", 1));
+        assertEquals(1, BuildInfo.versionPart("0.7.1-SNAPSHOT", 2));
+        assertEquals(0, BuildInfo.versionPart("0.7.1-SNAPSHOT", 3), "no fourth number");
+        assertEquals(12, BuildInfo.versionPart("12.34", 0));
+        assertEquals(34, BuildInfo.versionPart("12.34", 1));
+        assertEquals(0, BuildInfo.versionPart("12.34", 2));
+        assertEquals(3, BuildInfo.versionPart("3", 0));
+        assertEquals(2, BuildInfo.versionPart("2-rc1.5", 0));
+        assertEquals(0, BuildInfo.versionPart("2-rc1.5", 1), "nothing past the first text that is no number");
+        assertEquals(0, BuildInfo.versionPart(BuildInfo.FALLBACK_VERSION, 0));
+        assertEquals(0, BuildInfo.versionPart(BuildInfo.FALLBACK_VERSION, 1));
+        assertEquals(0, BuildInfo.versionPart("", 0));
+        assertEquals(0, BuildInfo.versionPart(null, 0));
+        assertEquals(0, BuildInfo.versionPart("1..2", 1));
     }
 }

@@ -81,9 +81,8 @@ final class QualifyPartitionKey {
             }
             final FrostlakeParser.SelectStatementContext query =
                 ((FrostlakeParser.ScalarSubqueryExprContext) node).selectStatement();
-            return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be"
-                + " evaluated at line " + query.getStart().getLine() + ", position "
-                + query.getStart().getCharPositionInLine()));
+            return UnsupportedSubqueryException.at(query.getStart().getLine(),
+                query.getStart().getCharPositionInLine());
         }
         if (argument.booleanExpr() == null) {
             return null;

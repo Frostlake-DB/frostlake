@@ -37,7 +37,6 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
@@ -143,13 +142,14 @@ public class FileUrlConnectionTest {
             "a stale lock file must not stop the directory opening");
     }
 
-    /** Releasing the directory tidies the lock file away. */
+    /** The lock file names its holder while the directory is open, and nobody once it is closed. */
     @Test
-    public void closingTheEngineRemovesTheLockFile() throws Exception {
+    public void closingTheEngineEmptiesTheLockFile() throws Exception {
         createAndFill(null);
-        assertTrue(Files.exists(dataDir.resolve("frostlake.lock")), "held while open");
+        assertEquals("pid=" + ProcessHandle.current().pid() + System.lineSeparator(),
+            Files.readString(dataDir.resolve("frostlake.lock")), "held while open");
         DatabaseDriver.closeFileEngine(dataDir.toString());
-        assertFalse(Files.exists(dataDir.resolve("frostlake.lock")), "removed on release");
+        assertEquals("", Files.readString(dataDir.resolve("frostlake.lock")), "nobody's on release");
     }
 
     /** Every connection to one directory shares its engine, so opening many at once takes one lock. */

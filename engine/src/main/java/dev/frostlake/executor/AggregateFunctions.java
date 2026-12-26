@@ -20,6 +20,7 @@ import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.functions.aggregate.AggregateNumerics;
 import dev.frostlake.functions.aggregate.ApproximateAwareAccumulator;
 import dev.frostlake.functions.aggregate.CoercedNumericArgumentAccumulator;
+import dev.frostlake.functions.aggregate.ConstantArgumentTexts;
 import dev.frostlake.functions.aggregate.DecfloatAwareAccumulator;
 import dev.frostlake.functions.aggregate.PercentileContAccumulator;
 import dev.frostlake.functions.aggregate.PercentileDiscAccumulator;
@@ -40,7 +41,7 @@ public final class AggregateFunctions {
      *  per element, so the toString/BigDecimal bridge is reserved for Double/Float and mixed pairs. */
     private static int compareNumbers(final Number a, final Number b) {
         // The extreme's comparator: -0.0 ties with 0.0, so the first seen is kept, as live does.
-        return ValueComparisons.compareForExtreme(a, b);
+        return ValueComparisons.compareForRowExtreme(a, b);
     }
 
     private static boolean isIntegral(final Object value) {
@@ -118,7 +119,7 @@ public final class AggregateFunctions {
                 ParseTreeText.functionBooleanArgs(funcCtx.functionArgList());
             final String pArg = !aggArgs.isEmpty()
                 ? ParseTreeText.getOriginalText(aggArgs.get(0)).trim() : "";
-            percentile = Double.parseDouble(pArg);
+            percentile = ConstantArgumentTexts.fraction(pArg);
         } catch (final NumberFormatException e) {
             throw new RuntimeException("PERCENTILE argument must be a numeric literal in [0, 1]");
         }

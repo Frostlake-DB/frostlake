@@ -68,7 +68,7 @@ public class StreamConsumedRecordsTest {
     @Test
     public void consumedRecordsAreDropped() {
         for (int i = 0; i < 50; i++) {
-            engine.execute("INSERT INTO t VALUES (" + i + ", REPEAT('x', 1000))");
+            engine.execute("INSERT INTO t SELECT " + i + ", REPEAT('x', 1000)");
             engine.execute("DELETE FROM t");
             engine.execute("INSERT INTO sink SELECT COUNT(*) FROM s");
         }

@@ -133,25 +133,26 @@ final class GetnextvalSequence {
     private static Sequence find(final QueryExecutor executor, final String[] parts) {
         final Catalog catalog = executor.getCatalog();
         try {
+            if (parts.length > 3) {
+                return null;
+            }
+            Schema home = null;
             if (parts.length == 1) {
                 // An unqualified sequence is looked for along the session's SEARCH_PATH.
                 final List<Schema> path = executor.searchPathSchemas();
                 for (final Schema schema : path) {
-                    if (schema.hasSequenceExact(parts[0])) {
-                        return schema.getSequenceExact(parts[0]);
+                    if (home == null && schema.hasSequenceExact(parts[0])) {
+                        home = schema;
                     }
                 }
-                return catalog.getDatabase(catalog.getCurrentDatabase()).getSchema(catalog.getCurrentSchema())
-                    .getSequenceExact(parts[0]);
             }
-            if (parts.length == 2) {
-                return catalog.getDatabase(catalog.getCurrentDatabase()).getSchema(parts[0])
-                    .getSequenceExact(parts[1]);
+            if (home == null) {
+                home = catalog.getDatabase(parts.length == 3 ? parts[0] : catalog.getCurrentDatabase())
+                    .getSchema(parts.length == 1 ? catalog.getCurrentSchema() : parts[parts.length - 2]);
             }
-            if (parts.length == 3) {
-                return catalog.getDatabase(parts[0]).getSchema(parts[1]).getSequenceExact(parts[2]);
-            }
-            return null;
+            final Sequence sequence = home.getSequenceExact(parts[parts.length - 1]);
+            // One the session holds no privilege on is not reached by its name (live-verified).
+            return sequence == null || executor.hidesSequence(home, sequence) ? null : sequence;
         } catch (final RuntimeException missing) {
             return null;
         }

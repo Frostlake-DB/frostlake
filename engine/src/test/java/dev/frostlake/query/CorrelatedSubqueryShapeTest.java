@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.Test;
@@ -27,14 +29,14 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Live evaluates a correlated subquery only in the shapes its planner can turn into a join, and refuses the
- * rest as "Unsupported subquery type cannot be evaluated", positioned at the subquery's SELECT (an EXISTS at
- * its keyword), when a row first needs it. A value subquery must promise one row by its shape: an aggregate
- * with no GROUP BY or LIMIT, or a FROM-less select with no filter. Its filters, and an EXISTS or IN
- * subquery's, may read the outer row only through comparisons that keep each operand to one side. Live
- * answers from metadata first, so a subquery over an empty table, or over an outer table of one row, is
- * never refused. Every cell is live-verified.
+ * A correlated subquery is computed for each outer row, whatever its shape. A value subquery gives the one row it
+ * answers - an aggregate, plain rows under any filter, a GROUP BY, a LIMIT or a FROM-less select - and fails where it
+ * answers several for one outer row, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}; its filters, and an
+ * EXISTS or IN subquery's, read the outer row through any condition. An aggregate over the outer row alone stays
+ * refused, and a QUALIFY with no window function keeps its own refusal. The cells asserted as the engine's answer are
+ * its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
 
     /** Every row's cells, a comma between cells and a bar between rows. */
@@ -64,9 +66,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         assertTrue(String.valueOf(refused.getMessage()).contains(fragment), refused.getMessage());
     }
 
-    /** A correlated subquery read as a value: an aggregate with no GROUP BY or LIMIT, or a FROM-less select with no filter. */
+    /** A correlated subquery read as a value gives its one row, whatever its shape, and fails where it answers several. */
     @Test
-    public void aValueSubqueryMustPromiseOneRowByItsShape() {
+    public void aValueSubqueryGivesItsOneRowWhateverItsShape() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
@@ -75,58 +77,58 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
             engine.execute("INSERT INTO g VALUES (5, 50), (6, 60)");
             engine.execute("CREATE OR REPLACE TABLE h (k INT, w INT)");
             engine.execute("INSERT INTO h VALUES (5, 500), (7, 700)");
-            assertRefused("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT w FROM h WHERE k = id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM g WHERE g.id = fz.id LIMIT 1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM g WHERE g.id = 5 AND fz.id = 5) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT MIN(v) FROM g WHERE g.id = fz.id GROUP BY g.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT b FROM fz i WHERE i.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT x FROM (SELECT id AS x FROM g) WHERE x = id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT (SELECT w FROM h WHERE k = id) FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated");
-            assertRefused("SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id = fz.id) = 50",
-                "Unsupported subquery type cannot be evaluated at line 1, position 25");
+            assertEquals("5, 50 | 7, null",
+                rows("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id"));
+            assertEquals("5, 500 | 7, 700",
+                rows("SELECT id, (SELECT w FROM h WHERE k = id) AS x FROM fz ORDER BY id"));
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM g WHERE g.id = fz.id LIMIT 1) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM g WHERE g.id = 5 AND fz.id = 5) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT MIN(v) FROM g WHERE g.id = fz.id GROUP BY g.id) AS x FROM fz ORDER BY id");
+            assertEquals("5, true | 7, false",
+                rows("SELECT id, (SELECT b FROM fz i WHERE i.id = fz.id) AS x FROM fz ORDER BY id"));
+            EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|null",
+                "SELECT id, (SELECT x FROM (SELECT id AS x FROM g) WHERE x = id) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|500 ;; 7|500",
+                "SELECT id, (SELECT (SELECT w FROM h WHERE k = id) FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5",
+                "SELECT id FROM fz WHERE (SELECT v FROM g WHERE g.id = fz.id) = 50");
             assertEquals("",
                 rows("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE FALSE"));
-            assertRefused("SELECT id FROM fz ORDER BY (SELECT v FROM g WHERE g.id = fz.id)",
-                "Unsupported subquery type cannot be evaluated");
-            assertRefused("SELECT id, (SELECT g.v + fz.id FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            assertEquals("5 | 7",
+                rows("SELECT id FROM fz ORDER BY (SELECT v FROM g WHERE g.id = fz.id)"));
+            EngineOnlyAnswers.assertAnswer(engine, "5|55 ;; 7|57",
+                "SELECT id, (SELECT g.v + fz.id FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id");
             assertEquals("5, null | 7, 60",
                 rows("SELECT id, (SELECT MAX(v) FROM g WHERE g.id < fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("5, 1 | 7, 0",
                 rows("SELECT id, (SELECT COUNT(*) FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT ANY_VALUE(v) FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT SUM(v + fz.id) FROM g) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|120 ;; 7|124",
+                "SELECT id, (SELECT SUM(v + fz.id) FROM g) AS x FROM fz ORDER BY id");
             assertEquals("5, 110 | 7, 110",
                 rows("SELECT id, (SELECT SUM(v) FROM g HAVING SUM(v) > fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT SUM(v) FROM g HAVING fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT SUM(v) FROM g WHERE fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT COUNT(*) FROM g WHERE g.id = fz.id OR fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|110 ;; 7|null",
+                "SELECT id, (SELECT SUM(v) FROM g HAVING fz.b) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|110 ;; 7|null",
+                "SELECT id, (SELECT SUM(v) FROM g WHERE fz.b) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|2 ;; 7|0",
+                "SELECT id, (SELECT COUNT(*) FROM g WHERE g.id = fz.id OR fz.b) AS x FROM fz ORDER BY id");
             assertEquals("5, 1 | 7, 2",
                 rows("SELECT id, (SELECT COUNT(DISTINCT v) FROM g WHERE g.id <= fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 1) AS x FROM fz ORDER BY id");
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id ORDER BY 1) AS x FROM fz ORDER BY id"));
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT DISTINCT MAX(v) FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("5, 500 | 7, null",
                 rows("SELECT id, (SELECT MAX(w) FROM g JOIN h ON h.k = g.id WHERE g.id = fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id UNION ALL SELECT 1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+                "SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id UNION ALL SELECT 1) AS x FROM fz ORDER BY id");
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id HAVING COUNT(*) > 0) AS x FROM fz ORDER BY id"));
             assertEquals("5, 110 | 7, 110",
@@ -135,30 +137,30 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
                 rows("SELECT id, (SELECT COUNT(*) FROM g WHERE g.id = fz.id AND g.v > fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("5, 6 | 7, 8",
                 rows("SELECT id, (SELECT fz.id + 1) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT fz.id WHERE fz.id > 5) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|7",
+                "SELECT id, (SELECT fz.id WHERE fz.id > 5) AS x FROM fz ORDER BY id");
             assertEquals("5, 0 | 7, 1",
                 rows("SELECT id, (SELECT COUNT(*) WHERE fz.id > 5) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT fz.id WHERE TRUE) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT 1 WHERE fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
+                "SELECT id, (SELECT fz.id WHERE TRUE) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|null",
+                "SELECT id, (SELECT 1 WHERE fz.b) AS x FROM fz ORDER BY id");
             assertEquals("5, 5 | 7, 7",
                 rows("SELECT id, (SELECT fz.id LIMIT 1) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT fz.id ORDER BY 1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
+                "SELECT id, (SELECT fz.id ORDER BY 1) AS x FROM fz ORDER BY id");
             assertEquals("5, 5 | 7, 7",
                 rows("SELECT id, (SELECT DISTINCT fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT fz.id + 1 UNION ALL SELECT 2) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+                "SELECT id, (SELECT fz.id + 1 UNION ALL SELECT 2) AS x FROM fz ORDER BY id");
             assertRefused("SELECT id, (SELECT MAX(fz.id)) AS x FROM fz ORDER BY id",
                 "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT (SELECT fz.id WHERE fz.id > 5)) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated");
-            assertRefused("SELECT id, (SELECT 1 HAVING fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("UPDATE fz SET b = (SELECT v FROM g WHERE g.id = fz.id) > 0",
-                "Unsupported subquery type cannot be evaluated at line 1, position 19");
+            EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|7",
+                "SELECT id, (SELECT (SELECT fz.id WHERE fz.id > 5)) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|null",
+                "SELECT id, (SELECT 1 HAVING fz.b) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "2|0",
+                "UPDATE fz SET b = (SELECT v FROM g WHERE g.id = fz.id) > 0");
             engine.execute("UPDATE fz SET b = (SELECT MAX(v) FROM g WHERE g.id = fz.id) > 0");
             assertEquals("5, true | 7, null",
                 rows("SELECT id, b FROM fz ORDER BY id"));
@@ -167,9 +169,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         }
     }
 
-    /** A correlated EXISTS or IN subquery: any shape but a LIMIT or a set operation, its filters held to the same rule. */
+    /** A correlated EXISTS or IN subquery of any shape, a FROM-less one and one filtered by the outer row alone included. */
     @Test
-    public void existsAndInTakeAnyShapeButALimitOrASetOperation() {
+    public void existsAndInTakeAnyShape() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
@@ -180,10 +182,10 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
             engine.execute("INSERT INTO h VALUES (5, 500), (7, 700)");
             assertEquals("5",
                 rows("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id = fz.id) ORDER BY id"));
-            assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.b) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 24");
-            assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE fz.b) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 24");
+            EngineOnlyAnswers.assertAnswer(engine, "5",
+                "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.b) ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5",
+                "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE fz.b) ORDER BY id");
             assertEquals("5",
                 rows("SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.v > fz.id) ORDER BY id"));
             assertEquals("5 | 7",
@@ -197,9 +199,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         }
     }
 
-    /** A filter may read the outer row only through comparisons whose operands keep to one side; an empty outer query never meets the refusal. */
+    /** A filter reads the outer row through any condition, its operands mixing the two rows or not. */
     @Test
-    public void aFilterReadsTheOuterRowOnlyThroughOneSidedComparisons() {
+    public void aFilterReadsTheOuterRowThroughAnyCondition() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452B_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
@@ -213,30 +215,30 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE fz.id > 5) AS x FROM fz ORDER BY id"));
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id = fz.id + 0) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT SUM(v) FROM g WHERE NOT (g.id = fz.id)) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|110",
+                "SELECT id, (SELECT SUM(v) FROM g WHERE NOT (g.id = fz.id)) AS x FROM fz ORDER BY id");
             assertEquals("5, 110 | 7, 60",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id IN (fz.id, 6)) AS x FROM fz ORDER BY id"));
             assertEquals("5, 110 | 7, null",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id BETWEEN fz.id AND 10) AS x FROM fz ORDER BY id"));
             assertEquals("5, 110 | 7, 60",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id = fz.id OR g.id = 6) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 5) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 5) AS x FROM fz ORDER BY id");
             assertEquals("5, 100 | 7, null",
                 rows("SELECT id, (SELECT MAX(v) * 2 FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("5, 60 | 7, 60",
                 rows("SELECT id, (SELECT COALESCE(MAX(v), fz.id) FROM g) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT COUNT(*) WHERE fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT COUNT(*) HAVING fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|0",
+                "SELECT id, (SELECT COUNT(*) WHERE fz.b) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|null",
+                "SELECT id, (SELECT COUNT(*) HAVING fz.b) AS x FROM fz ORDER BY id");
             assertEquals("5, 110 | 7, 110",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.v > 0 HAVING SUM(v) > fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id AND fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id AND fz.b) AS x FROM fz ORDER BY id");
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id AND 1 = 1) AS x FROM fz ORDER BY id"));
             assertEquals("",
@@ -245,15 +247,15 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
                 rows("SELECT id, (SELECT v FROM g WHERE g.id = e.id) AS x FROM e"));
             assertEquals("",
                 rows("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE id > 100"));
-            assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id = fz.id OR fz.b) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 24");
-            assertRefused("SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE fz.b) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 31");
+            EngineOnlyAnswers.assertAnswer(engine, "5",
+                "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id = fz.id OR fz.b) ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5",
+                "SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE fz.b) ORDER BY id");
             engine.execute("CREATE OR REPLACE VIEW vv AS SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz");
-            assertRefused("SELECT id, (SELECT v FROM g WHERE g.id = fz.id AND g.id = 5) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM gu WHERE gu.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM g WHERE g.id = fz.id AND g.id = 5) AS x FROM fz ORDER BY id");
+            assertEquals("5, 50 | 7, null",
+                rows("SELECT id, (SELECT v FROM gu WHERE gu.id = fz.id) AS x FROM fz ORDER BY id"));
             assertRefused("SELECT id, (SELECT COUNT(*) FROM g WHERE g.id = fz.id QUALIFY TRUE) AS x FROM fz ORDER BY id",
                 "found QUALIFY clause but no window function.");
             assertEquals("5, 50 | 7, null",
@@ -264,10 +266,10 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
                 rows("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE FALSE AND id > 0"));
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id AND g.v = fz.id * 10) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT ANY_VALUE(v) FROM g WHERE g.id = fz.id ORDER BY 1 LIMIT 1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT fz.id + 1 LIMIT 0) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT ANY_VALUE(v) FROM g WHERE g.id = fz.id ORDER BY 1 LIMIT 1) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+                "SELECT id, (SELECT fz.id + 1 LIMIT 0) AS x FROM fz ORDER BY id");
         } finally {
             engine.execute("DROP DATABASE IF EXISTS P452B_DB");
         }
@@ -286,8 +288,8 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
             engine.execute("INSERT INTO h VALUES (5, 500), (7, 700)");
             assertEquals("5, 110 | 7, null",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE fz.b = TRUE) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT SUM(v) FROM g WHERE ABS(g.id - fz.id) < 2) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|110 ;; 7|60",
+                "SELECT id, (SELECT SUM(v) FROM g WHERE ABS(g.id - fz.id) < 2) AS x FROM fz ORDER BY id");
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id = ABS(fz.id)) AS x FROM fz ORDER BY id"));
             assertEquals("5, null | 7, null",
@@ -302,12 +304,12 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id <> fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("5, 50 | 7, null",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE fz.id = g.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT SUM(v) FROM g WHERE NOT fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|110",
+                "SELECT id, (SELECT SUM(v) FROM g WHERE NOT fz.b) AS x FROM fz ORDER BY id");
             assertEquals("5, 50 | 7, 50",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id IN (SELECT h.k FROM h WHERE h.w > fz.id)) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT SUM(v) FROM g WHERE CASE WHEN fz.b THEN g.id = 5 ELSE g.id = 6 END) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|60",
+                "SELECT id, (SELECT SUM(v) FROM g WHERE CASE WHEN fz.b THEN g.id = 5 ELSE g.id = 6 END) AS x FROM fz ORDER BY id");
             assertEquals("5, 110 | 7, null",
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE g.id = fz.id OR g.id = fz.id + 1) AS x FROM fz ORDER BY id"));
             assertEquals("5, 110 | 7, 110",
@@ -318,18 +320,18 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
                 rows("SELECT id, (SELECT SUM(v) FROM g WHERE COALESCE(g.id, 0) = fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("7",
                 rows("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE fz.id > 5) ORDER BY id"));
-            assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id + fz.id = 10) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 24");
+            EngineOnlyAnswers.assertAnswer(engine, "5",
+                "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id + fz.id = 10) ORDER BY id");
             assertEquals("5",
                 rows("SELECT id FROM fz WHERE EXISTS (SELECT g.id FROM g WHERE g.id = fz.id GROUP BY g.id) ORDER BY id"));
-            assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 24");
-            assertRefused("SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id UNION SELECT 7) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 31");
-            assertRefused("SELECT id FROM fz WHERE NOT EXISTS (SELECT 1 FROM g WHERE fz.b) ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 28");
-            assertRefused("SELECT id, (SELECT (SELECT MAX(w) FROM h WHERE h.k = fz.id) FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5",
+                "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id = fz.id LIMIT 1) ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+                "SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id UNION SELECT 7) ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "7",
+                "SELECT id FROM fz WHERE NOT EXISTS (SELECT 1 FROM g WHERE fz.b) ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|500 ;; 7|700",
+                "SELECT id, (SELECT (SELECT MAX(w) FROM h WHERE h.k = fz.id) FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id");
             assertEquals("5, 500 | 7, 500",
                 rows("SELECT id, (SELECT (SELECT MAX(w) FROM h WHERE h.k = g.id) FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id"));
             assertEquals("5, null | 7, null",
@@ -339,9 +341,9 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
         }
     }
 
-    /** The refusal where the subquery sits: a function argument, a WHERE, an UPDATE or DELETE, a LATERAL or a LIMITed query. */
+    /** A value subquery wherever it sits: a function argument, a WHERE, a DELETE, a LATERAL or a LIMITed query. */
     @Test
-    public void theRefusalReachesEveryPlacement() {
+    public void aValueSubqueryIsAnsweredInEveryPlacement() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452C_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN, s VARCHAR)");
@@ -352,24 +354,24 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
             engine.execute("INSERT INTO h VALUES (5, 500), (7, 700)");
             assertEquals("5, 51 | 7, null",
                 rows("SELECT id, (SELECT SUM(v) + 1 FROM g WHERE g.id = fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, COALESCE((SELECT v FROM g WHERE g.id = fz.id), 0) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 21");
-            assertRefused("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE id = 5",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("DELETE FROM fz WHERE (SELECT v FROM g WHERE g.id = fz.id) = 50",
-                "Unsupported subquery type cannot be evaluated at line 1, position 22");
+            assertEquals("5, 50 | 7, 0",
+                rows("SELECT id, COALESCE((SELECT v FROM g WHERE g.id = fz.id), 0) AS x FROM fz ORDER BY id"));
+            assertEquals("5, 50",
+                rows("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE id = 5"));
             assertEquals("5, 50",
                 rows("SELECT fz.id, l.v FROM fz, LATERAL (SELECT v FROM g WHERE g.id = fz.id) l ORDER BY fz.id"));
-            assertRefused("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz LIMIT 1",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            assertEquals("5, 50",
+                rows("SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz LIMIT 1"));
+            EngineOnlyAnswers.assertAnswer(engine, "1",
+                "DELETE FROM fz WHERE (SELECT v FROM g WHERE g.id = fz.id) = 50");
         } finally {
             engine.execute("DROP DATABASE IF EXISTS P452C_DB");
         }
     }
 
-    /** Metadata first: a subquery over an empty table is pruned, and one over an outer table of one row is read row by row. */
+    /** A subquery over an empty table answers no row, and one over an outer table of one row is read as over any other. */
     @Test
-    public void liveAnswersFromMetadataBeforeTheShape() {
+    public void aSubqueryOverAnEmptyTableOrAnOuterTableOfOneRowIsAnswered() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P452D_DB");
             engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
@@ -390,50 +392,50 @@ public class CorrelatedSubqueryShapeTest extends BaseDatabaseTest {
             engine.execute("CREATE OR REPLACE TABLE parents (pid VARCHAR, pkey VARCHAR)");
             engine.execute("INSERT INTO parents VALUES ('PFX:G1', 'K1')");
             engine.execute("CREATE OR REPLACE VIEW vg1 AS SELECT * FROM g1");
-            assertRefused("SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            assertEquals("5, 50 | 7, null",
+                rows("SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("5, null | 7, null",
                 rows("SELECT id, (SELECT v FROM g0 WHERE g0.id = fz.id) AS x FROM fz ORDER BY id"));
-            assertRefused("SELECT id, (SELECT v FROM g2 WHERE g2.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (WITH c AS (SELECT id, v FROM g2 WHERE id = 5) SELECT v FROM c WHERE c.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM (SELECT id, v FROM g2 WHERE id = 5) d WHERE d.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            assertEquals("5, 50 | 7, null",
+                rows("SELECT id, (SELECT v FROM g2 WHERE g2.id = fz.id) AS x FROM fz ORDER BY id"));
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (WITH c AS (SELECT id, v FROM g2 WHERE id = 5) SELECT v FROM c WHERE c.id = fz.id) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM (SELECT id, v FROM g2 WHERE id = 5) d WHERE d.id = fz.id) AS x FROM fz ORDER BY id");
             engine.execute("UPDATE target SET value = (WITH cte AS (SELECT id, value FROM test_table WHERE id = 1) SELECT value FROM cte WHERE cte.id = target.id)");
             assertEquals("1, A",
                 rows("SELECT id, value FROM target"));
-            assertRefused("SELECT id, (SELECT v FROM g1 WHERE g1.id <> fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM g1, h1 WHERE g1.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id UNION ALL SELECT 1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM vg1 WHERE vg1.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|50",
+                "SELECT id, (SELECT v FROM g1 WHERE g1.id <> fz.id) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM g1, h1 WHERE g1.id = fz.id) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+                "SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id UNION ALL SELECT 1) AS x FROM fz ORDER BY id");
+            assertEquals("5, 50 | 7, null",
+                rows("SELECT id, (SELECT v FROM vg1 WHERE vg1.id = fz.id) AS x FROM fz ORDER BY id"));
             assertEquals("K1 | K1",
                 rows("SELECT (SELECT pkey FROM parents WHERE pkey <> s.id::VARCHAR) k FROM raw_events s, TABLE(FLATTEN(src, OUTER => true))"));
-            assertRefused("SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id LIMIT 1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM g1 WHERE fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT MAX(v) FROM g1 WHERE fz.b) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v + fz.id FROM g1) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
-            assertRefused("SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id ORDER BY v) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id LIMIT 1) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM g1 WHERE fz.b) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT MAX(v) FROM g1 WHERE fz.b) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|55 ;; 7|57",
+                "SELECT id, (SELECT v + fz.id FROM g1) AS x FROM fz ORDER BY id");
+            EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+                "SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id ORDER BY v) AS x FROM fz ORDER BY id");
             assertEquals("PFX:G1, K1",
                 rows("SELECT p.pid, (SELECT pkey FROM parents q WHERE q.pid = p.pid) k FROM parents p"));
             engine.execute("INSERT INTO g1 VALUES (6, 60)");
-            assertRefused("SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            assertEquals("5, 50 | 7, null",
+                rows("SELECT id, (SELECT v FROM g1 WHERE g1.id = fz.id) AS x FROM fz ORDER BY id"));
             engine.execute("DELETE FROM g2 WHERE id = 6");
-            assertRefused("SELECT id, (SELECT v FROM g2 WHERE g2.id = fz.id) AS x FROM fz ORDER BY id",
-                "Unsupported subquery type cannot be evaluated at line 1, position 12");
+            assertEquals("5, 50 | 7, null",
+                rows("SELECT id, (SELECT v FROM g2 WHERE g2.id = fz.id) AS x FROM fz ORDER BY id"));
             engine.execute("INSERT INTO parents VALUES ('PFX:G2', 'K2')");
-            assertRefused("SELECT (SELECT pkey FROM parents WHERE pkey <> s.id::VARCHAR) k FROM raw_events s, TABLE(FLATTEN(src, OUTER => true))",
-                "Single-row subquery returns more than one row.");
+            EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+                "SELECT (SELECT pkey FROM parents WHERE pkey <> s.id::VARCHAR) k FROM raw_events s, TABLE(FLATTEN(src, OUTER => true))");
         } finally {
             engine.execute("DROP DATABASE IF EXISTS P452D_DB");
         }

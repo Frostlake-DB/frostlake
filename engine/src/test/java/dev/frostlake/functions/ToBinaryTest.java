@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 /** TO_BINARY(string [, format]) — decodes to bytes (HEX default / BASE64 / UTF-8), rendered as uppercase hex. */
 public class ToBinaryTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String scalar(final String sql) {
         final Object v = engine.executeQuery(sql).getRows().get(0).getValue(0);
         return v == null ? null : v.toString();
@@ -55,21 +66,12 @@ public class ToBinaryTest extends BaseDatabaseTest {
 
     @Test
     public void invalidHexLengthThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TO_BINARY('abc')");
-            }
-        });
+        assertEquals("The following string is not a legal hex-encoded value: 'abc'",
+            refusal("SELECT TO_BINARY('abc')"));
     }
 
     @Test
     public void unsupportedFormatThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TO_BINARY('abc', 'OCTAL')");
-            }
-        });
+        assertEquals("Invalid binary format string 'OCTAL'", refusal("SELECT TO_BINARY('abc', 'OCTAL')"));
     }
 }

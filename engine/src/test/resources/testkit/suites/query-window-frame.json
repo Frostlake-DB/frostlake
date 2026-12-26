@@ -23,7 +23,7 @@
       {"sql": "CREATE TABLE t (id INTEGER, val INTEGER)"},
       {"sql": "INSERT INTO t VALUES (1, 10), (2, 20), (3, 30), (4, 40)"},
       {"sql": "SELECT id, AVG(val) OVER (ORDER BY id ROWS BETWEEN 1 PRECEDING AND 1 FOLLOWING) AS a FROM t ORDER BY id",
-       "expect": {"rows": [[1,15],[2,20],[3,30],[4,35]], "ordered": true}}
+       "expect": {"rows": [[1,"15.000"],[2,"20.000"],[3,"30.000"],[4,"35.000"]], "ordered": true}}
     ]},
     {"name": "rows-from-current-to-unbounded-following-gives-a-suffix-sum", "steps": [
       {"sql": "CREATE TABLE t (id INTEGER, val INTEGER)"},
@@ -83,7 +83,7 @@
     {"name": "a-range-offset-requires-a-numeric-order-by-column", "steps": [
       {"sql": "CREATE TABLE s (id INTEGER, name VARCHAR)"},
       {"sql": "INSERT INTO s VALUES (1, 'a'), (2, 'b')"},
-      {"sql": "SELECT id, COUNT(*) OVER (ORDER BY name RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS c FROM s", "expect": {"error": {}}}
+      {"sql": "SELECT id, COUNT(*) OVER (ORDER BY name RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) AS c FROM s", "expect": {"error": {"messageContains": "ORDER BY clause is invalid: The ORDER BY clause for window frame 'RANGE BETWEEN 1 PRECEDING AND CURRENT ROW' must have a numeric, date, or timestamp expression"}}}
     ]}
   ]
 }

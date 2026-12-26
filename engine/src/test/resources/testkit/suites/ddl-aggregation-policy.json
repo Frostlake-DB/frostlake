@@ -67,9 +67,9 @@
       {"sql": "INSERT INTO ag_t VALUES ('a',10,1),('a',20,2),('a',30,3),('a',40,4),('b',50,5),('b',60,6),('c',70,7),('c',80,8)"},
       {"sql": "ALTER TABLE ag_t SET AGGREGATION POLICY ap_3"},
       {"sql": "SELECT dept, COUNT(*) FROM ag_t GROUP BY dept ORDER BY dept",
-       "expect": {"rows": [["a", "4"], ["NULL", "4"]], "ordered": true}},
+       "expect": {"rows": [["a", "4"], [null, "4"]], "ordered": true}},
       {"sql": "SELECT dept, SUM(sal) FROM ag_t GROUP BY dept ORDER BY dept",
-       "expect": {"rows": [["a", "100"], ["NULL", "260"]], "ordered": true}}
+       "expect": {"rows": [["a", "100"], [null, "260"]], "ordered": true}}
     ]},
     {"name": "distinct-folds-the-same-way", "steps": [
       {"sql": "CREATE AGGREGATION POLICY ap_3 AS () RETURNS AGGREGATION_CONSTRAINT -> AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 3)"},
@@ -77,7 +77,7 @@
       {"sql": "INSERT INTO ag_t VALUES ('a',10,1),('a',20,2),('a',30,3),('a',40,4),('b',50,5),('b',60,6),('c',70,7),('c',80,8)"},
       {"sql": "ALTER TABLE ag_t SET AGGREGATION POLICY ap_3"},
       {"sql": "SELECT DISTINCT dept FROM ag_t ORDER BY dept",
-       "expect": {"rows": [["a"], ["NULL"]], "ordered": true}}
+       "expect": {"rows": [["a"], [null]], "ordered": true}}
     ]},
     {"name": "a-multi-column-distinct-nulls-every-key", "steps": [
       {"sql": "CREATE AGGREGATION POLICY ap_3 AS () RETURNS AGGREGATION_CONSTRAINT -> AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 3)"},
@@ -85,7 +85,7 @@
       {"sql": "INSERT INTO ag_t VALUES ('a',10,1),('a',20,2),('a',30,3),('a',40,4),('b',50,5),('b',60,6),('c',70,7),('c',80,8)"},
       {"sql": "ALTER TABLE ag_t SET AGGREGATION POLICY ap_3"},
       {"sql": "SELECT DISTINCT dept, sal FROM ag_t ORDER BY dept, sal",
-       "expect": {"rows": [["NULL", "NULL"]]}}
+       "expect": {"rows": [[null, null]]}}
     ]},
     {"name": "distinct-emits-the-remainder-row-regardless", "steps": [
       {"sql": "CREATE AGGREGATION POLICY ap_3 AS () RETURNS AGGREGATION_CONSTRAINT -> AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 3)"},
@@ -93,14 +93,14 @@
       {"sql": "INSERT INTO ag_s VALUES ('a'),('a'),('a'),('a'),('b')"},
       {"sql": "ALTER TABLE ag_s SET AGGREGATION POLICY ap_3"},
       {"sql": "SELECT DISTINCT dept FROM ag_s ORDER BY dept",
-       "expect": {"rows": [["a"], ["NULL"]], "ordered": true}}
+       "expect": {"rows": [["a"], [null]], "ordered": true}}
     ]},
     {"name": "distinct-counts-entities-when-a-key-names-them", "steps": [
       {"sql": "CREATE AGGREGATION POLICY ap_3 AS () RETURNS AGGREGATION_CONSTRAINT -> AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 3)"},
       {"sql": "CREATE TABLE ag_t (dept VARCHAR, sal NUMBER, eid NUMBER)"},
       {"sql": "INSERT INTO ag_t VALUES ('a',10,1),('a',20,2),('a',30,3),('a',40,4),('b',50,5),('b',60,6),('c',70,7),('c',80,8)"},
       {"sql": "ALTER TABLE ag_t SET AGGREGATION POLICY ap_3 ENTITY KEY (dept)"},
-      {"sql": "SELECT DISTINCT dept FROM ag_t ORDER BY dept", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT DISTINCT dept FROM ag_t ORDER BY dept", "expect": {"rows": [[null]]}}
     ]},
     {"name": "a-grouped-query-without-an-aggregate-folds-too", "steps": [
       {"sql": "CREATE AGGREGATION POLICY ap_3 AS () RETURNS AGGREGATION_CONSTRAINT -> AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 3)"},
@@ -108,7 +108,7 @@
       {"sql": "INSERT INTO ag_t VALUES ('a',10,1),('a',20,2),('a',30,3),('a',40,4),('b',50,5),('b',60,6),('c',70,7),('c',80,8)"},
       {"sql": "ALTER TABLE ag_t SET AGGREGATION POLICY ap_3"},
       {"sql": "SELECT dept FROM ag_t GROUP BY dept ORDER BY dept",
-       "expect": {"rows": [["a"], ["NULL"]], "ordered": true}}
+       "expect": {"rows": [["a"], [null]], "ordered": true}}
     ]},
     {"name": "an-entity-key-changes-what-counts", "steps": [
       {"sql": "CREATE AGGREGATION POLICY ap_3 AS () RETURNS AGGREGATION_CONSTRAINT -> AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 3)"},
@@ -116,7 +116,7 @@
       {"sql": "INSERT INTO ag_t VALUES ('a',10,1),('a',20,2),('a',30,3),('a',40,4),('b',50,5),('b',60,6),('c',70,7),('c',80,8)"},
       {"sql": "ALTER TABLE ag_t SET AGGREGATION POLICY ap_3 ENTITY KEY (dept)"},
       {"sql": "SELECT dept, COUNT(*) FROM ag_t GROUP BY dept ORDER BY dept",
-       "expect": {"rows": [["NULL", "8"]]}}
+       "expect": {"rows": [[null, "8"]]}}
     ]},
     {"name": "the-aggregates-that-would-leak-a-row-are-refused", "steps": [
       {"sql": "CREATE AGGREGATION POLICY ap_3 AS () RETURNS AGGREGATION_CONSTRAINT -> AGGREGATION_CONSTRAINT(MIN_GROUP_SIZE => 3)"},

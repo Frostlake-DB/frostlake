@@ -122,7 +122,7 @@
       {"sql": "INSERT INTO scores VALUES ('Alice', 'Math', 90), ('Alice', 'Math', 95)"},
       {"sql": "INSERT INTO scores VALUES ('Bob', 'Math', 80), ('Bob', 'Math', 85)"},
       {"sql": "SELECT * FROM scores PIVOT (AVG(score) FOR subject IN ('Math')) ORDER BY student",
-       "expect": {"rows": [["Alice",92.5],["Bob",82.5]], "ordered": true}},
+       "expect": {"rows": [["Alice","92.500000"],["Bob","82.500000"]], "ordered": true}},
       {"sql": "SELECT \"'Math'\"::VARCHAR FROM (SELECT * FROM scores PIVOT (AVG(score) FOR subject IN ('Math'))) ORDER BY 1",
        "expect": {"rows": [["82.500000"],["92.500000"]], "ordered": true}}
     ]},

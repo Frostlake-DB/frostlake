@@ -56,7 +56,9 @@ import java.util.List;
  * ({@code 9007199254740993} and {@code 9007199254740992} stay apart). That comparison is not transitive, so
  * a SORT orders by {@link #sortOrder} instead: by the double first, then by the exact value. The
  * {@link #comparisonKey} that keys DISTINCT, GROUP BY and the set operations stays exact (live-verified:
- * they keep the integer and the double apart where {@code =} finds them equal).
+ * they keep the integer and the double apart where {@code =} finds them equal), while ARRAY_DISTINCT,
+ * ARRAY_INTERSECTION and ARRAY_EXCEPT match their elements by {@link #compare}, bucketed by
+ * {@link #approximateKey}.
  */
 public final class VariantOrder {
 
@@ -115,7 +117,7 @@ public final class VariantOrder {
                     : Boolean.compare(DecfloatTextNode.holds(left), DecfloatTextNode.holds(right));
             case STRING:
                 // A UUID never equals the string of its text, so the tie between the two is broken.
-                final int byText = left.asText().compareTo(right.asText());
+                final int byText = TextOrder.compare(left.asText(), right.asText());
                 return byText != 0 ? byText
                     : Boolean.compare(UuidTextNode.holds(left), UuidTextNode.holds(right));
             case TIMESTAMP:
@@ -173,11 +175,26 @@ public final class VariantOrder {
      */
     public static String comparisonKey(final JsonNode node) {
         final StringBuilder key = new StringBuilder();
-        appendKey(key, node);
+        appendKey(key, node, false);
         return key.toString();
     }
 
-    private static void appendKey(final StringBuilder key, final JsonNode node) {
+    /**
+     * A text that is the same for two members whenever {@link #compare} answers zero, with every number but a
+     * DECFLOAT keyed by the double it converts to — the bucket an equality that reads a DOUBLE beside an exact
+     * number as a double hashes by. Two members of one key may still be unequal (two exact numbers that differ
+     * below double precision), so a match within a bucket is decided by {@link #compare}.
+     *
+     * @param node the member
+     * @return its key
+     */
+    public static String approximateKey(final JsonNode node) {
+        final StringBuilder key = new StringBuilder();
+        appendKey(key, node, true);
+        return key.toString();
+    }
+
+    private static void appendKey(final StringBuilder key, final JsonNode node, final boolean approximate) {
         switch (kind(node)) {
             case BOOLEAN:
                 key.append(node.booleanValue() ? "true" : "false");
@@ -185,6 +202,10 @@ public final class VariantOrder {
             case NUMBER:
                 if (DecfloatTextNode.holds(node)) {
                     key.append('D').append(DecfloatTextNode.valueOf(node).toPlainString());
+                } else if (approximate) {
+                    // The two zeros compare equal, so they share a key.
+                    final double value = node.doubleValue();
+                    key.append('N').append(value == 0.0 ? 0.0 : value);
                 } else if (isFinite(node)) {
                     key.append('N').append(node.decimalValue().stripTrailingZeros().toPlainString());
                 } else {
@@ -214,7 +235,7 @@ public final class VariantOrder {
                 key.append('{');
                 for (final String name : sortedKeys(node)) {
                     key.append(name.length()).append(':').append(name).append('=');
-                    appendKey(key, node.get(name));
+                    appendKey(key, node.get(name), approximate);
                     key.append(',');
                 }
                 key.append('}');
@@ -222,7 +243,7 @@ public final class VariantOrder {
             case ARRAY:
                 key.append('[');
                 for (int i = 0; i < node.size(); i++) {
-                    appendKey(key, node.get(i));
+                    appendKey(key, node.get(i), approximate);
                     key.append(',');
                 }
                 key.append(']');
@@ -335,7 +356,7 @@ public final class VariantOrder {
         final int shared = Math.min(leftKeys.size(), rightKeys.size());
         for (int i = 0; i < shared; i++) {
             // The larger key sorts FIRST at a position (live-verified: {"c":0} < {"b":0} < {"a":0}).
-            final int byKey = rightKeys.get(i).compareTo(leftKeys.get(i));
+            final int byKey = TextOrder.compare(rightKeys.get(i), leftKeys.get(i));
             if (byKey != 0) {
                 return byKey;
             }
@@ -352,7 +373,7 @@ public final class VariantOrder {
         for (final String name : object.propertyNames()) {
             keys.add(name);
         }
-        Collections.sort(keys);
+        Collections.sort(keys, TextOrder.BY_CODE_POINT);
         return keys;
     }
 }

@@ -58,6 +58,15 @@ final class DeclaredTypeScopes {
     }
 
     /**
+     * How many scopes are open.
+     *
+     * @return the depth the scopes entered and not yet left have reached
+     */
+    int depth() {
+        return declared.size();
+    }
+
+    /**
      * The innermost scope closes: every declared type is what it was when the scope opened, and the names the
      * scope declared get back the rest of what they had then.
      *

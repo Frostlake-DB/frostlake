@@ -32,9 +32,9 @@ public class ChangePointConstantTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aPointThatReadsAName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ct_const (id INTEGER) CHANGE_TRACKING = TRUE");
-        answer(
+        engine.execute(
             "INSERT INTO ct_const VALUES (1)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 73 | invalid identifier 'ID'",

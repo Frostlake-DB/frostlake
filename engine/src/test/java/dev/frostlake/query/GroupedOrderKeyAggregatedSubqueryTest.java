@@ -19,7 +19,9 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 import java.util.ArrayList;
 import java.util.Collections;
@@ -28,13 +30,13 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * A grouped query's ORDER BY key may not hold a subquery of its own, but a subquery an aggregate call takes as
- * its argument is computed with the aggregate: an uncorrelated one is answered, and a correlated one is judged by
- * the correlation rules, refused as an unsupported subquery where they refuse it. A subquery outside every
- * aggregate keeps the not-a-valid-order-by refusal, which also outranks an aggregated one beside it. A subquery
- * that is a call's whole argument list is placed at its opening parenthesis, anywhere else at its SELECT (all
- * live-verified).
+ * A grouped query's ORDER BY key may not hold a subquery of its own, but a subquery an aggregate call takes as its
+ * argument is computed with the aggregate, an uncorrelated one and a correlated one alike, however the argument is
+ * written. A subquery outside every aggregate keeps the not-a-valid-order-by refusal, which also outranks an aggregated
+ * one beside it. Outside ORDER BY a correlated subquery that is a call's argument is computed for each row. The cells
+ * asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
 
     private static final String CORRELATED = "(SELECT MAX(fz.id + g.v) FROM g)";
@@ -86,42 +88,50 @@ public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
         }).getMessage();
     }
 
-    private static String unsupportedAt(final int position) {
-        return "SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position " + position;
-    }
-
     private static String plain(final String sentence) {
         return "SQL compilation error:\n" + sentence;
     }
 
     @Test
-    public void aCorrelatedSubqueryAnAggregateTakesIsJudgedByTheCorrelationRules() {
-        assertEquals(unsupportedAt(41), refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + ")"));
-        assertEquals(unsupportedAt(41), refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + ") + 1"));
-        assertEquals(unsupportedAt(41), refusal("SELECT b FROM fz GROUP BY b ORDER BY SUM(" + CORRELATED + ")"));
-        assertEquals(unsupportedAt(43), refusal("SELECT b FROM fz GROUP BY b ORDER BY COUNT(" + CORRELATED + ")"));
-        assertEquals(unsupportedAt(47), refusal("SELECT b FROM fz GROUP BY b ORDER BY ANY_VALUE(" + CORRELATED + ")"));
-        assertEquals(unsupportedAt(41),
-            refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX((SELECT g.v FROM g WHERE g.id = fz.id))"));
-        assertEquals(unsupportedAt(41),
-            refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + ") DESC NULLS LAST"));
-        assertEquals(unsupportedAt(53),
-            refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(fz.id), MAX(" + CORRELATED + ")"));
-        assertEquals(unsupportedAt(43), refusal("SELECT b FROM fz GROUP BY ALL ORDER BY MAX(" + CORRELATED + ")"));
+    public void aCorrelatedSubqueryAnAggregateTakesIsComputedWithTheAggregate() {
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + ") + 1");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY SUM(" + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY COUNT(" + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY ANY_VALUE(" + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX((SELECT g.v FROM g WHERE g.id > fz.id))");
+        EngineOnlyAnswers.assertAnswer(engine, "false ;; true",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + ") DESC NULLS LAST");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(fz.id), MAX(" + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY ALL ORDER BY MAX(" + CORRELATED + ")");
     }
 
     @Test
-    public void theRefusalIsPlacedWhereTheSubqueryArgumentBegins() {
-        assertEquals(unsupportedAt(50), refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(fz.id + " + CORRELATED + ")"));
-        assertEquals(unsupportedAt(52),
-            refusal("SELECT b FROM fz GROUP BY b ORDER BY COUNT(DISTINCT " + CORRELATED + ")"));
-        assertEquals(unsupportedAt(45), refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(ABS(" + CORRELATED + "))"));
-        assertEquals(unsupportedAt(41), refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX((" + CORRELATED + "))"));
-        assertEquals(unsupportedAt(42), refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + " + 1)"));
-        assertEquals(unsupportedAt(41),
-            refusal("SELECT b FROM fz GROUP BY b ORDER BY MAX(SELECT MAX(fz.id + g.v) FROM g)"));
-        assertEquals(unsupportedAt(14), refusal("SELECT b, MAX(" + CORRELATED + ") FROM fz GROUP BY b"));
-        assertEquals(unsupportedAt(14), refusal("SELECT b, MAX(SELECT MAX(fz.id + g.v) FROM g) FROM fz GROUP BY b"));
+    public void aCorrelatedSubqueryArgumentIsAnsweredHoweverItIsWritten() {
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(fz.id + " + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY COUNT(DISTINCT " + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(ABS(" + CORRELATED + "))");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX((" + CORRELATED + "))");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(" + CORRELATED + " + 1)");
+        EngineOnlyAnswers.assertAnswer(engine, "true ;; false",
+            "SELECT b FROM fz GROUP BY b ORDER BY MAX(SELECT MAX(fz.id + g.v) FROM g)");
+        EngineOnlyAnswers.assertAnswer(engine, "true|65 ;; false|67",
+            "SELECT b, MAX(" + CORRELATED + ") FROM fz GROUP BY b");
+        EngineOnlyAnswers.assertAnswer(engine, "true|65 ;; false|67",
+            "SELECT b, MAX(SELECT MAX(fz.id + g.v) FROM g) FROM fz GROUP BY b");
     }
 
     @Test
@@ -170,37 +180,57 @@ public class GroupedOrderKeyAggregatedSubqueryTest extends BaseDatabaseTest {
             refusal("SELECT DISTINCT b FROM fz ORDER BY MAX((SELECT MAX(g.v) FROM g))"));
     }
 
-    /** Outside ORDER BY too: a subquery that is a call's whole argument list is placed at its parenthesis. */
+    /** Outside ORDER BY too: a correlated subquery that is a call's whole argument list is computed for each row. */
     @Test
-    public void aCallsWholeSubqueryArgumentIsPlacedAtItsParenthesis() {
-        assertEquals(unsupportedAt(11), refusal("SELECT ABS(" + CORRELATED + ") FROM fz"));
-        assertEquals(unsupportedAt(11), refusal("SELECT ABS((" + CORRELATED + ")) FROM fz"));
-        assertEquals(unsupportedAt(12), refusal("SELECT ABS( " + CORRELATED + " ) FROM fz"));
-        assertEquals(unsupportedAt(23), refusal("SELECT ARRAY_CONSTRUCT(" + CORRELATED + ") FROM fz"));
-        assertEquals(unsupportedAt(11), refusal("SELECT MAX(" + CORRELATED + ") OVER () FROM fz"));
-        assertEquals(unsupportedAt(28), refusal("SELECT id FROM fz WHERE ABS(" + CORRELATED + ") > 0"));
-        assertEquals(unsupportedAt(31), refusal("SELECT id FROM fz ORDER BY ABS(" + CORRELATED + ")"));
-        assertEquals(unsupportedAt(11), refusal("SELECT ABS((SELECT g.v FROM g WHERE g.id = fz.id)) FROM fz"));
-        assertEquals(unsupportedAt(11),
-            refusal("SELECT ABS((SELECT MAX(fz.id + g.v) FROM g UNION ALL SELECT 1)) FROM fz"));
-        assertEquals(unsupportedAt(11),
-            refusal("SELECT ABS((WITH w AS (SELECT 1 AS x) SELECT MAX(fz.id + w.x) FROM w)) FROM fz"));
-        assertEquals(unsupportedAt(11), refusal("SELECT ABS(" + CORRELATED + ") FROM fz WHERE 1 = 0"));
+    public void aCallsWholeSubqueryArgumentIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT ABS(" + CORRELATED + ") FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT ABS((" + CORRELATED + ")) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT ABS( " + CORRELATED + " ) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "[65] ;; [67]",
+            "SELECT ARRAY_CONSTRUCT(" + CORRELATED + ") FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "67 ;; 67",
+            "SELECT MAX(" + CORRELATED + ") OVER () FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE ABS(" + CORRELATED + ") > 0");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz ORDER BY ABS(" + CORRELATED + ")");
+        EngineOnlyAnswers.assertAnswer(engine, "60 ;; null",
+            "SELECT ABS((SELECT g.v FROM g WHERE g.id > fz.id)) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row",
+            "SELECT ABS((SELECT MAX(fz.id + g.v) FROM g UNION ALL SELECT 1)) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "6 ;; 8",
+            "SELECT ABS((WITH w AS (SELECT 1 AS x) SELECT MAX(fz.id + w.x) FROM w)) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT ABS(" + CORRELATED + ") FROM fz WHERE 1 = 0");
     }
 
-    /** Beside another argument, as an operand, under CAST or unparenthesised, it is placed at its SELECT. */
+    /** Beside another argument, as an operand, under CAST or unparenthesised, it is computed for each row too. */
     @Test
-    public void anyOtherSubqueryIsPlacedAtItsSelect() {
-        assertEquals(unsupportedAt(11), refusal("SELECT ABS(SELECT MAX(fz.id + g.v) FROM g) FROM fz"));
-        assertEquals(unsupportedAt(11), refusal("SELECT ABS(SELECT MAX(fz.id + g.v) FROM g) FROM fz WHERE 1 = 0"));
-        assertEquals(unsupportedAt(12), refusal("SELECT ABS(" + CORRELATED + " + 1) FROM fz"));
-        assertEquals(unsupportedAt(20), refusal("SELECT GREATEST(1, " + CORRELATED + ") FROM fz"));
-        assertEquals(unsupportedAt(17), refusal("SELECT GREATEST(" + CORRELATED + ", 1) FROM fz"));
-        assertEquals(unsupportedAt(12), refusal("SELECT NVL(" + CORRELATED + ", 0) FROM fz"));
-        assertEquals(unsupportedAt(13), refusal("SELECT CAST(" + CORRELATED + " AS INT) FROM fz"));
-        assertEquals(unsupportedAt(8), refusal("SELECT " + CORRELATED + "::INT FROM fz"));
-        assertEquals(unsupportedAt(8), refusal("SELECT (" + CORRELATED + ") FROM fz"));
-        assertEquals(unsupportedAt(12), refusal("SELECT 1 + (" + CORRELATED + ") FROM fz"));
-        assertEquals(unsupportedAt(18), refusal("SELECT IFF(TRUE, (SELECT g.v FROM g WHERE g.id = fz.id), 0) FROM fz"));
+    public void aSubqueryWrittenAnyOtherWayIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT ABS(SELECT MAX(fz.id + g.v) FROM g) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT ABS(SELECT MAX(fz.id + g.v) FROM g) FROM fz WHERE 1 = 0");
+        EngineOnlyAnswers.assertAnswer(engine, "66 ;; 68",
+            "SELECT ABS(" + CORRELATED + " + 1) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT GREATEST(1, " + CORRELATED + ") FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT GREATEST(" + CORRELATED + ", 1) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT NVL(" + CORRELATED + ", 0) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT CAST(" + CORRELATED + " AS INT) FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT " + CORRELATED + "::INT FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "65 ;; 67",
+            "SELECT (" + CORRELATED + ") FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "66 ;; 68",
+            "SELECT 1 + (" + CORRELATED + ") FROM fz");
+        EngineOnlyAnswers.assertAnswer(engine, "60 ;; null",
+            "SELECT IFF(TRUE, (SELECT g.v FROM g WHERE g.id > fz.id), 0) FROM fz");
     }
 }

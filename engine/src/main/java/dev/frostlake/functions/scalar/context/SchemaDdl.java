@@ -168,13 +168,15 @@ final class SchemaDdl {
         final Map<String, List<String>> temporary = new TreeMap<String, List<String>>();
         final Map<String, List<String>> tables = new TreeMap<String, List<String>>();
         for (final Table table : schema.getTables()) {
-            if (relations.seesMember("TABLE", schema, table.getName(), table.getOwner())) {
+            // An external table has no statement in its schema's DDL (live-verified).
+            if (table.getExternalMetadata() == null
+                    && relations.seesMember("TABLE", schema, table.getName(), table.getOwner())) {
                 add(table.isTemporary() ? temporary : tables, table.getName(),
                     relations.tableDdl(table, schema, names));
             }
         }
         for (final Table table : schema.getShadowedTables()) {
-            if (relations.seesMember("TABLE", schema, table.getName(), table.getOwner())) {
+            if (table.getExternalMetadata() == null && relations.seesMember("TABLE", schema, table.getName(), table.getOwner())) {
                 add(tables, table.getName(), relations.tableDdl(table, schema, names));
             }
         }

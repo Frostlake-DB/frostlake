@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 /**
  * Example demonstrating DELETE operation in MERGE statements.
  *
@@ -54,6 +56,7 @@ public class MergeDeleteExampleTest {
 
             logger.info("Initial customers:");
             ResultSet rs = engine.executeQuery("SELECT * FROM customers ORDER BY id");
+            assertEquals("1|Alice|active ;; 2|Bob|active ;; 3|Charlie|active", ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Customer: id={}, name={}, status={}",
                     rs.getRows().get(i).getValue(0),
@@ -75,6 +78,7 @@ public class MergeDeleteExampleTest {
 
             logger.info("After MERGE with DELETE:");
             rs = engine.executeQuery("SELECT * FROM customers ORDER BY id");
+            assertEquals("2|Bob|active ;; 3|Charlie|active", ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Customer: id={}, name={}, status={}",
                     rs.getRows().get(i).getValue(0),
@@ -99,6 +103,7 @@ public class MergeDeleteExampleTest {
 
             logger.info("Before comprehensive MERGE:");
             rs = engine.executeQuery("SELECT * FROM customers ORDER BY id");
+            assertEquals("1|Alice|active ;; 2|Bob|active ;; 3|Charlie|inactive", ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Customer: id={}, name={}, status={}",
                     rs.getRows().get(i).getValue(0),
@@ -118,6 +123,7 @@ public class MergeDeleteExampleTest {
 
             logger.info("After comprehensive MERGE:");
             rs = engine.executeQuery("SELECT * FROM customers ORDER BY id");
+            assertEquals("2|Bob|premium ;; 3|Charlie|inactive ;; 4|Diana|active", ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Customer: id={}, name={}, status={}",
                     rs.getRows().get(i).getValue(0),
@@ -143,6 +149,7 @@ public class MergeDeleteExampleTest {
 
             logger.info("Before cleanup:");
             rs = engine.executeQuery("SELECT * FROM inventory ORDER BY id");
+            assertEquals("1|Widget A|5 ;; 2|Widget B|100 ;; 3|Widget C|0 ;; 4|Widget D|50", ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Product: id={}, product={}, quantity={}",
                     rs.getRows().get(i).getValue(0),
@@ -161,6 +168,7 @@ public class MergeDeleteExampleTest {
 
             logger.info("After cleanup (removed low/zero quantity items):");
             rs = engine.executeQuery("SELECT * FROM inventory ORDER BY id");
+            assertEquals("2|Widget B|100 ;; 4|Widget D|50", ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  Product: id={}, product={}, quantity={}",
                     rs.getRows().get(i).getValue(0),
@@ -196,6 +204,9 @@ public class MergeDeleteExampleTest {
 
             logger.info("Current user records:");
             ResultSet rs = engine.executeQuery("SELECT * FROM user_accounts ORDER BY user_id");
+            assertEquals("1|alice|active|2026-01-01 ;; 2|bob|active|2026-02-01 ;; 3|charlie|inactive|2025-12-01 ;; "
+                + "4|diana|active|2026-03-01",
+                ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  User: id={}, username={}, status={}, last_login={}",
                     rs.getRows().get(i).getValue(0),
@@ -230,6 +241,9 @@ public class MergeDeleteExampleTest {
             logger.info("");
             logger.info("After synchronization:");
             rs = engine.executeQuery("SELECT * FROM user_accounts ORDER BY user_id");
+            assertEquals("1|alice|active|2026-04-01 ;; 3|charlie|inactive|2025-12-01 ;; 4|diana|inactive|2026-03-15 ;; "
+                + "5|eve|active|2026-04-10",
+                ExampleRows.of(rs));
             for (int i = 0; i < rs.getRows().size(); i++) {
                 logger.info("  User: id={}, username={}, status={}, last_login={}",
                     rs.getRows().get(i).getValue(0),

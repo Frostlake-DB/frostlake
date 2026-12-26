@@ -140,8 +140,10 @@ public class TaskDependentsFunction extends TableFunction {
         final List<String> names = new ArrayList<>();
         for (final String predecessor : task.getPredecessors()) {
             final String[] parts = QualifiedName.parse(predecessor).parts();
-            names.add(parts.length == 3 ? String.join(".", parts)
-                : schema.getDatabaseName() + "." + schema.getName() + "." + parts[parts.length - 1]);
+            // Each part is spelled as an identifier: a task created as "kid" keeps its quotes.
+            names.add(SqlIdentifiers.spellCanonicalEscaped(parts.length == 3 ? parts[0] : schema.getDatabaseName())
+                + "." + SqlIdentifiers.spellCanonicalEscaped(parts.length == 3 ? parts[1] : schema.getName())
+                + "." + SqlIdentifiers.spellCanonicalEscaped(parts[parts.length - 1]));
         }
         Collections.sort(names);
         final StringBuilder predecessors = new StringBuilder("[");

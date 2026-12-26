@@ -34,7 +34,7 @@ public class SnowparkVariantBuildTest extends MeasuredCellsTestSupport {
     @Test
     public void aBuiltVariantIsTheValueItWasMadeAs() {
         try {
-            answer(
+            engine.execute(
                 "ALTER SESSION SET TIMEZONE = 'UTC'");
             assertAnswer(
                 "Function BN successfully created.",
@@ -194,7 +194,7 @@ public class SnowparkVariantBuildTest extends MeasuredCellsTestSupport {
                 "[1,2]",
                 "SELECT fvl()");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

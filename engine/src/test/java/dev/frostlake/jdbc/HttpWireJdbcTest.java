@@ -32,6 +32,7 @@ import java.sql.SQLException;
 import java.sql.Statement;
 import java.sql.Time;
 import java.sql.Timestamp;
+import java.time.Instant;
 
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.AfterEach;
@@ -121,7 +122,9 @@ public class HttpWireJdbcTest {
             + "1, 12345678901234567890123456789012345678, 1.25")) {
             assertTrue(rs.next());
             assertEquals(Date.class, rs.getObject(1).getClass());
-            assertEquals("2024-01-15", rs.getObject(1).toString());
+            // The session's midnight, UTC's here, whatever the JVM's zone.
+            assertEquals(Instant.parse("2024-01-15T00:00:00Z"),
+                Instant.ofEpochMilli(((Date) rs.getObject(1)).getTime()));
             assertEquals(Time.class, rs.getObject(2).getClass());
             assertEquals(Timestamp.class, rs.getObject(3).getClass());
             assertTrue(rs.getObject(4) instanceof Timestamp, String.valueOf(rs.getObject(4)));

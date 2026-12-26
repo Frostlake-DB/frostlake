@@ -107,6 +107,22 @@ public class AlterPipeRefreshFilterTest {
     }
 
     @Test
+    public void aRefusedRefreshLeavesItsPrefixToNoLaterLoad() throws IOException {
+        writeStageFile("data_1.csv", "1,login\n", NEW);
+        writeStageFile("other_1.csv", "2,logout\n", NEW);
+
+        assertEquals("Invalid MODIFIED_AFTER timestamp (expected ISO-8601): yesterday", assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.execute("ALTER PIPE evt_pipe REFRESH PREFIX='data' MODIFIED_AFTER='yesterday'");
+            }
+        }).getMessage());
+        engine.execute("COPY INTO events FROM @data_stage FILE_FORMAT = (TYPE = 'CSV')");
+
+        assertEquals(2, eventCount());
+    }
+
+    @Test
     public void prefixAndModifiedAfterCombine() throws IOException {
         writeStageFile("data_new.csv", "1,keep\n", NEW);    // right prefix + newer  → loaded
         writeStageFile("data_old.csv", "2,skip\n", OLD);    // right prefix but older → skipped
@@ -133,12 +149,12 @@ public class AlterPipeRefreshFilterTest {
     public void invalidModifiedAfterTimestampThrows() throws IOException {
         writeStageFile("a.csv", "1,login\n", NEW);
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Invalid MODIFIED_AFTER timestamp (expected ISO-8601): not-a-timestamp", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER PIPE evt_pipe REFRESH MODIFIED_AFTER='not-a-timestamp'");
             }
-        });
+        }).getMessage());
     }
 
     private void deleteRecursively(final File file) {

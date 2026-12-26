@@ -8,7 +8,7 @@
       {"sql": "DESCRIBE SEARCH OPTIMIZATION ON so_t", "expect": {"rowCount": 0}},
       {"sql": "SHOW TABLES LIKE 'so_t'", "expect": {"rowCount": 1}},
       {"sql": "SELECT \"search_optimization\", \"search_optimization_progress\", \"search_optimization_bytes\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
-       "expect": {"rows": [["OFF", "NULL", "NULL"]]}}
+       "expect": {"rows": [["OFF", null, null]]}}
     ]},
     {"name": "dropping-when-there-is-none-is-silent", "steps": [
       {"sql": "CREATE TABLE so_t (id NUMBER, txt VARCHAR, v VARIANT, d DATE)"},
@@ -88,7 +88,7 @@
       {"sql": "DESCRIBE SEARCH OPTIMIZATION ON so_t", "expect": {"rowCount": 0}},
       {"sql": "SHOW TABLES LIKE 'so_t'", "expect": {"rowCount": 1}},
       {"sql": "SELECT \"search_optimization\", \"search_optimization_progress\", \"search_optimization_bytes\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
-       "expect": {"rows": [["OFF", "NULL", "NULL"]]}}
+       "expect": {"rows": [["OFF", null, null]]}}
     ]},
     {"name": "dropping-an-expression-that-is-not-there-is-refused", "steps": [
       {"sql": "CREATE TABLE so_t (id NUMBER, txt VARCHAR, v VARIANT, d DATE)"},

@@ -37,7 +37,9 @@ import java.util.Set;
  *       is reached by names it cannot know, and checks none.</li>
  *   <li><b>Origin</b> — a request a page sends names the page's origin. It is served only for an origin listed
  *       in {@code http.cors.allowedOrigins}, none by default, and answered {@code 403} otherwise. A request
- *       without the header is no page's: a driver, a command line.</li>
+ *       without the header is no page's: a driver, a command line. Where the server serves its own page
+ *       ({@code http.ui.enabled}), the origin that page was loaded from - the scheme, host and port the request
+ *       itself is sent to - is served too.</li>
  *   <li><b>Content-Type</b> — a body sent to a SQL endpoint has to be declared {@code application/json}, else
  *       {@code 415}: a form and a plain text are the bodies a page of another site may send unasked.</li>
  * </ul>
@@ -57,12 +59,18 @@ final class RequestGuard {
     private final Set<String> hostNames = new HashSet<String>();
     private final Set<String> allowedOrigins = new HashSet<String>();
 
+    /** Whether the server serves its own page, whose requests name the server's own origin. */
+    private final boolean ownPage;
+
     /**
      * @param bound the address the server listens on
      * @param configuredHost the {@code http.host} the server was given
      * @param origins the origins {@code http.cors.allowedOrigins} lists
+     * @param ownPage whether the server serves its own page ({@code http.ui.enabled})
      */
-    RequestGuard(final InetAddress bound, final String configuredHost, final List<String> origins) {
+    RequestGuard(final InetAddress bound, final String configuredHost, final List<String> origins,
+                 final boolean ownPage) {
+        this.ownPage = ownPage;
         this.loopbackBound = bound != null && bound.isLoopbackAddress();
         hostNames.add("localhost");
         hostNames.add("127.0.0.1");
@@ -91,7 +99,7 @@ final class RequestGuard {
         }
         final String origin = headers.getFirst("Origin");
         if (origin != null) {
-            if (!allowedOrigins.contains(normalOrigin(origin))) {
+            if (!allowedOrigins.contains(normalOrigin(origin)) && !(ownPage && isOwnOrigin(origin, host))) {
                 return refuse(exchange, 403, "Requests from the origin '" + origin
                     + "' are not allowed; see http.cors.allowedOrigins.");
             }
@@ -120,6 +128,19 @@ final class RequestGuard {
         HttpResponses.send(exchange, status, "{\"error\":\"" + reason.replace("\\", "\\\\").replace("\"", "\\\"")
             + "\"}");
         return true;
+    }
+
+    /**
+     * Whether an origin is the one the request itself is sent to: the page that sends it was loaded from this
+     * server under the same host and port, over either scheme.
+     */
+    private static boolean isOwnOrigin(final String origin, final String host) {
+        if (host == null || host.trim().isEmpty()) {
+            return false;
+        }
+        final String named = normalOrigin(origin);
+        final String own = host.trim().toLowerCase(Locale.ROOT);
+        return named.equals("http://" + own) || named.equals("https://" + own);
     }
 
     /** Whether the request carries a body: one of a declared length above zero, or a chunked one. */

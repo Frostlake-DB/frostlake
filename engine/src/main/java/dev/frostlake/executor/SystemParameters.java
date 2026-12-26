@@ -26,7 +26,7 @@ import java.util.Map;
 
 /**
  * The parameters the system sets beneath the account, as a real account lists them at level SYSTEM:
- * ENABLE_USE_STABLE_PATH reads true there, its default false (live-verified; the list is in
+ * AI_EXTRACT_PREVIEW_072026_ENABLED reads true there, its default false (live-verified; the list is in
  * {@code dev/frostlake/parameters/system.tsv}). A value the account, a user, a session or an object sets is in force
  * over it.
  */

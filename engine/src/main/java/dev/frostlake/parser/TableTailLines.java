@@ -23,6 +23,7 @@ import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.TokenStream;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 
 /**
@@ -62,11 +63,12 @@ final class TableTailLines {
 
     /**
      * The lines stacked after the first refused token, when that token lies among the options after a CREATE TABLE's
-     * column list; null otherwise, or when live stacks none.
+     * column list; null otherwise, or when live stacks none - but an empty list where an option WITH opens is refused,
+     * which stacks none for certain.
      *
      * @param parser the parser that met the fault
      * @param first the token refused first
-     * @return up to three stacked tokens, or null
+     * @return up to three stacked tokens, none, or null
      */
     static List<Token> stackedAfter(final Parser parser, final Token first) {
         if (first.getType() == Token.EOF || first.getType() == FrostlakeLexer.SEMI || first.getType() == FrostlakeLexer.EQ
@@ -78,18 +80,26 @@ final class TableTailLines {
         if (before == null) {
             return null;
         }
+        if (before.getType() == FrostlakeLexer.WITH) {
+            // A word WITH cannot take before an option's name is refused alone.
+            return Collections.emptyList();
+        }
+        final Token prefix = reading.previous(before);
+        // After WITH a clause's keyword is an option's name like any other word.
+        final boolean prefixed = prefix != null && prefix.getType() == FrostlakeLexer.WITH;
         if (before.getType() == FrostlakeLexer.EQ) {
             reading.valueRefused(first);
-        } else if (reading.awaitsWord(before)) {
+        } else if (!prefixed && reading.awaitsWord(before)) {
             reading.clauseWordRefused(first);
-        } else if (UnseparatedStatementOpener.namesProperty(before) && first.getType() != FrostlakeLexer.LPAREN) {
+        } else if ((prefixed || UnseparatedStatementOpener.namesProperty(before))
+                && first.getType() != FrostlakeLexer.LPAREN) {
             // A '(' where the '=' belongs is no value, and nothing after it is read.
             reading.valueTaken(first);
         } else {
             return null;
         }
         if (reading.lines.isEmpty()) {
-            return null;
+            return prefixed ? Collections.<Token>emptyList() : null;
         }
         return reading.lines.size() > MOST ? reading.lines.subList(0, MOST) : reading.lines;
     }
@@ -162,7 +172,10 @@ final class TableTailLines {
         }
     }
 
-    /** A token refused where an option's '=' belongs is read as the option's value, unless an '=' follows it. */
+    /**
+     * A token refused where an option's '=' belongs is read as the option's value, unless an '=' follows it. A
+     * reserved word there is passed over, and a '(' after it opens a list of options.
+     */
     private void valueTaken(final Token value) {
         final Token after = next(value);
         if (after.getType() == FrostlakeLexer.EQ) {
@@ -170,8 +183,22 @@ final class TableTailLines {
         }
         if (value.getType() == FrostlakeLexer.ON) {
             clauseRead(value);
+        } else if (after.getType() == FrostlakeLexer.LPAREN && UnseparatedStatementOpener.refusedAsPropertyName(value)) {
+            listRead(after);
         } else {
             optionsFrom(after);
+        }
+    }
+
+    /** Reads a bracketed list of options: each name wants its '=', and a ',' that stands there opens the next. */
+    private void listRead(final Token open) {
+        Token name = next(open);
+        while (isName(name)) {
+            final Token after = next(name);
+            if (after.getType() == FrostlakeLexer.EQ || !add(after) || after.getType() != FrostlakeLexer.COMMA) {
+                return;
+            }
+            name = next(after);
         }
     }
 

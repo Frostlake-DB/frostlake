@@ -103,21 +103,8 @@ public final class ExactMoments {
     }
 
     /**
-     * Folds another series' moments in.
-     *
-     * @param other the other series
-     */
-    public void merge(final ExactMoments other) {
-        count += other.count;
-        sum = sum.add(other.sum);
-        sumOfSquares = sumOfSquares.add(other.sumOfSquares);
-        inexact += other.inexact;
-        requireSumsFit();
-    }
-
-    /**
      * Says whether the series is a constant to the planner, whose square it folds while the statement compiles
-     * and refuses as a text the product's type cannot hold (see {@link ConstantProductFold}); kept over a reset.
+     * and refuses as a text the product's type cannot hold (see {@link ConstantProductFold}).
      *
      * @param folded says whether the squares are folded, or null where they never are
      */
@@ -167,13 +154,6 @@ public final class ExactMoments {
                 NumericRangeRefusal.gText(variance.doubleValue())));
         }
         return variance;
-    }
-
-    public void reset() {
-        count = 0;
-        sum = BigDecimal.ZERO;
-        sumOfSquares = BigDecimal.ZERO;
-        inexact = 0;
     }
 
     /** Refuses a running sum that leaves its carrier. */

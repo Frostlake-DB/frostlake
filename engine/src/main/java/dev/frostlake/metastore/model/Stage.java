@@ -121,6 +121,9 @@ public class Stage extends SqlObject implements SessionScoped {
         copy.encryptionKey = encryptionKey;
         copy.endpoint = endpoint;
         copy.storageIntegration = storageIntegration;
+        copy.writtenUrl = writtenUrl;
+        copy.privateLink = privateLink;
+        copy.awsKeyId = awsKeyId;
         copy.directoryRefreshed = directoryRefreshed;
         if (url != null) {
             for (final Map.Entry<String, List<Object>> file : directoryRegistry.entrySet()) {
@@ -211,7 +214,7 @@ public class Stage extends SqlObject implements SessionScoped {
         }
         final int end = url.indexOf("://");
         final String scheme = end < 0 ? "" : url.substring(0, end).toLowerCase(Locale.ROOT);
-        return "s3".equals(scheme) || "s3compat".equals(scheme) ? "AWS" : "azure".equals(scheme) ? "AZURE" : "gcs".equals(scheme) ? "GCP" : null;
+        return "s3".equals(scheme) || "s3compat".equals(scheme) || "s3gov".equals(scheme) ? "AWS" : "azure".equals(scheme) ? "AZURE" : "gcs".equals(scheme) ? "GCP" : null;
     }
 
     public String getUrl() {
@@ -264,6 +267,47 @@ public class Stage extends SqlObject implements SessionScoped {
     // through, each as SHOW STAGES lists it; null for none.
     private String endpoint;
     private String storageIntegration;
+    private String writtenUrl;
+    private boolean privateLink;
+
+    private String awsKeyId;
+
+    /**
+     * The location as the statement wrote it, where blanks stood ahead of it: the stage stands on the location
+     * without them ({@link #getUrl()}), and SHOW STAGES and DESCRIBE STAGE tell it as written.
+     *
+     * @return the written location, or null where it is the URL itself
+     */
+    public String getWrittenUrl() {
+        return writtenUrl;
+    }
+
+    public void setWrittenUrl(final String writtenUrl) {
+        this.writtenUrl = writtenUrl;
+    }
+
+    /** The location SHOW STAGES and DESCRIBE STAGE tell: as written, or null for an internal stage. */
+    public String getShownUrl() {
+        return writtenUrl != null && url != null ? writtenUrl : url;
+    }
+
+    /** USE_PRIVATELINK_ENDPOINT: whether the stage reaches its storage through private connectivity. */
+    public boolean isPrivateLink() {
+        return privateLink;
+    }
+
+    /** The AWS_KEY_ID of the stage's CREDENTIALS, which DESCRIBE STAGE tells; null where they hold none. */
+    public String getAwsKeyId() {
+        return awsKeyId;
+    }
+
+    public void setAwsKeyId(final String awsKeyId) {
+        this.awsKeyId = awsKeyId;
+    }
+
+    public void setPrivateLink(final boolean privateLink) {
+        this.privateLink = privateLink;
+    }
 
     /** The stage's ENDPOINT, or null for none. */
     public String getEndpoint() {

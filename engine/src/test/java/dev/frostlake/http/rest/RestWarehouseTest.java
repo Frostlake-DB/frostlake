@@ -70,6 +70,29 @@ public class RestWarehouseTest extends BaseRestTest {
     }
 
     @Test
+    public void anInteractiveWarehouseIsMadeByItsTypeAndPutBackAsItReads() throws Exception {
+        ok(post("/api/v2/warehouses", "{\"name\":\"wh_inter\",\"warehouse_type\":\"INTERACTIVE\","
+            + "\"warehouse_size\":\"SMALL\",\"auto_suspend\":3600,\"comment\":\"first\"}"));
+        final JsonNode fetched = ok(get("/api/v2/warehouses/wh_inter"));
+        assertEquals("INTERACTIVE", fetched.path("warehouse_type").asString());
+        assertEquals("Small", fetched.path("warehouse_size").asString());
+        assertEquals(3600, fetched.path("auto_suspend").asInt());
+        assertEquals(5, fetched.path("statement_timeout_in_seconds").asInt());
+        // A body read back from a fetch changes nothing, and one that gives it another warehouse's property is refused.
+        ok(put("/api/v2/warehouses/wh_inter", fetched.toString().replace("\"first\"", "\"second\"")));
+        assertEquals("second", ok(get("/api/v2/warehouses/wh_inter")).path("comment").asString());
+        assertEquals("INTERACTIVE", ok(get("/api/v2/warehouses/wh_inter")).path("type").asString());
+        error(400, put("/api/v2/warehouses/wh_inter", "{\"name\":\"wh_inter\",\"warehouse_size\":\"SMALL\","
+            + "\"scaling_policy\":\"ECONOMY\"}"));
+        error(400, post("/api/v2/warehouses", "{\"name\":\"wh_inter2\",\"warehouse_type\":\"INTERACTIVE\","
+            + "\"generation\":\"2\"}"));
+        ok(put("/api/v2/warehouses/wh_inter3", "{\"name\":\"wh_inter3\",\"warehouse_type\":\"interactive\"}"));
+        assertEquals("INTERACTIVE", ok(get("/api/v2/warehouses/wh_inter3")).path("type").asString());
+        ok(delete("/api/v2/warehouses/wh_inter"));
+        ok(delete("/api/v2/warehouses/wh_inter3"));
+    }
+
+    @Test
     public void aCreateWithoutANameIs400() throws Exception {
         assertEquals("390400", json(post("/api/v2/warehouses", "{\"warehouse_size\":\"SMALL\"}")).path("code")
             .asString());

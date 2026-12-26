@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar.string;
 
+import dev.frostlake.functions.SemiStructuredRejection;
 import dev.frostlake.functions.TextArgumentFunction;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
@@ -79,7 +80,21 @@ public class NormalizeFn extends TextArgumentFunction {
             final LocalDateTime ts = (LocalDateTime) value;
             return ts.toEpochSecond(ZoneOffset.UTC) + ts.getNano() / 1_000_000_000.0;
         }
-        return DecimalText.parse(value.toString()).doubleValue();
+        try {
+            return DecimalText.parse(value.toString().trim()).doubleValue();
+        } catch (final NumberFormatException notANumber) {
+            throw new RuntimeException("Numeric value '" + value + "' is not recognized");
+        }
+    }
+
+    /**
+     * A BOOLEAN is no value on a linear scale: the value or either bound typed as one is refused by the call's
+     * types as the statement compiles, {@code NORMALIZE(TRUE, 0, 10)} "Invalid argument types for function
+     * 'NORMALIZE': (BOOLEAN, NUMBER(1,0), NUMBER(2,0))".
+     */
+    @Override
+    public SemiStructuredRejection booleanRejection(final int position) {
+        return SemiStructuredRejection.ARGUMENT_TYPES;
     }
 
     /**

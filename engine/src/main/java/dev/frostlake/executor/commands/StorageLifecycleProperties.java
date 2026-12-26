@@ -50,7 +50,7 @@ import java.util.Locale;
  *
  * <p>An ALTER that sets a tier sets the days too, or it is refused as the tier alone; one that sets the days alone
  * judges them against the policy's tier. UNSET ARCHIVE_FOR_DAYS leaves the tier as it is, and the tier is never
- * unset: {@code invalid value 'NULL' for property 'ARCHIVE_TIER'}.
+ * unset: {@code invalid value 'null' for property 'ARCHIVE_TIER'}.
  */
 final class StorageLifecycleProperties {
 
@@ -158,7 +158,8 @@ final class StorageLifecycleProperties {
     static void requireUnsettable(final FrostlakeParser.PolicyActionContext action) {
         for (final FrostlakeParser.IdentifierContext name : action.identifier()) {
             if (TIER.equals(name.getText().toUpperCase(Locale.ROOT))) {
-                throw new RuntimeException(invalidTier(NONE));
+                // An unset tier is named in lower case, where a combination names a missing one NULL (live-verified).
+                throw new RuntimeException(invalidTier("null"));
             }
         }
     }

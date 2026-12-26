@@ -74,11 +74,11 @@ public class LateralItemShapeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anArgumentThatFailsForANullNoRowHolds() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE w (id INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO w VALUES (1, 'a,b'), (2, 'c')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION jsp(s VARCHAR) RETURNS ARRAY LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H "
                 + "{ public static String[] f(String s) { return s.split(\",\"); } } $$");
         assertAnswer(
@@ -130,9 +130,9 @@ public class LateralItemShapeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aHandlerIsCalledForTheRowsAlone() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE w (id INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO w VALUES (1, 'a,b'), (2, 'c')");
         assertAnswer(
             "Function JCN successfully created.",
@@ -149,11 +149,11 @@ public class LateralItemShapeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSqlTableFunctionAndTheFaultsOfNamesAndRows() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE w (id INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO w VALUES (1, 'a,b'), (2, 'c')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION jsp(s VARCHAR) RETURNS ARRAY LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H "
                 + "{ public static String[] f(String s) { return s.split(\",\"); } } $$");
         assertAnswer(

@@ -114,21 +114,21 @@ public class WalAppendFailureTest {
         engine.execute("CREATE TABLE t (i INT)");
         engine.execute("INSERT INTO t VALUES (1)");
         breakTheLog(engine);
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO t VALUES (2)");
             }
-        });
+        }).getMessage());
         assertEquals("1", answer(engine, "SELECT i FROM t ORDER BY 1"));
         engine.execute("BEGIN");
         engine.execute("INSERT INTO t VALUES (3)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("WAL append failed: Stream Closed", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("COMMIT");
             }
-        });
+        }).getMessage());
         assertEquals("1", answer(engine, "SELECT i FROM t ORDER BY 1"));
         assertFalse(engine.getTransactionManager().hasActiveTransaction(), "the failed commit ends the transaction");
         // The process ends here.

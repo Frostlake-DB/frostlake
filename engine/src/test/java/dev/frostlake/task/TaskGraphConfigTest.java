@@ -75,6 +75,32 @@ public class TaskGraphConfigTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void aRetryOfAGraphRunReadsThatRunAlone() {
+        Assumptions.assumeFalse(isLiveSnowflake(), RUNS_LATER);
+        engine.execute("CREATE TABLE divisor (d INT)");
+        engine.execute("INSERT INTO divisor VALUES (1)");
+        engine.execute("CREATE TASK root SCHEDULE = '60 MINUTE' AS SELECT 1");
+        engine.execute("CREATE TASK child AFTER root AS SELECT 1 / d FROM divisor");
+        engine.execute("ALTER TASK child RESUME");
+        engine.execute("EXECUTE TASK root");
+        engine.execute("UPDATE divisor SET d = 0");
+        engine.execute("EXECUTE TASK root");
+        final ResultSet runs = engine.executeQuery("SELECT graph_run_group_id, state FROM "
+            + "TABLE(INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'CHILD')) ORDER BY scheduled_time");
+        assertEquals("SUCCEEDED", runs.getRows().get(0).getValue(1));
+        assertEquals("FAILED", runs.getRows().get(1).getValue(1));
+        final Object first = runs.getRows().get(0).getValue(0);
+        assertEquals("Cannot perform retry: run (GRAPH_RUN_GROUP_ID = " + first + ", attempt = 1) of graph with root "
+            + "task ROOT had no failures.", refusalOf("EXECUTE TASK root RETRY GRAPH RUN GROUP '" + first + "'"));
+        engine.execute("UPDATE divisor SET d = 1");
+        engine.execute("EXECUTE TASK root RETRY GRAPH RUN GROUP '" + runs.getRows().get(1).getValue(0) + "'");
+        final ResultSet retried = engine.executeQuery("SELECT state, attempt_number, graph_run_group_id FROM "
+            + "TABLE(INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => 'CHILD')) ORDER BY query_start_time DESC LIMIT 1");
+        assertEquals("[SUCCEEDED, 2, " + runs.getRows().get(1).getValue(0) + "]",
+            String.valueOf(retried.getRows().get(0).getValues()));
+    }
+
+    @Test
     public void aRunReadsTheConfigurationMergedWithTheOneItWasGiven() {
         Assumptions.assumeFalse(isLiveSnowflake(), RUNS_LATER);
         engine.execute("CREATE TABLE out (full_cfg VARCHAR, env VARCHAR, res VARCHAR, missing VARCHAR, nested VARCHAR, "

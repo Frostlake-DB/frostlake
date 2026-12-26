@@ -26,8 +26,10 @@ import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnaryOperationExpression;
 import dev.frostlake.executor.expressions.WhenClause;
+import dev.frostlake.parser.FrostlakeParser;
 import org.antlr.v4.runtime.Token;
 
+import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
@@ -76,6 +78,51 @@ final class ValuesRefusedFunctions {
             : new SourcePosition(start.getLine(), start.getCharPositionInLine()));
         try {
             typer.validateStrict(item);
+        } finally {
+            ExpressionSource.end(displaced);
+        }
+    }
+
+    /**
+     * Judge the argument types of the calls of a list's items before the one refused, which come ahead of its refusal
+     * too: {@code VALUES (BOOLAND(TRUE, TRUE), RANDOM())} is refused for BOOLAND's BOOLEANs (live-verified).
+     *
+     * @param typer the evaluator that types the items
+     * @param items the clause's items, in order
+     * @param until the refused item, not judged here
+     */
+    static void judgeEarlierItems(final ExpressionEvaluator typer,
+                                  final List<FrostlakeParser.BooleanExprContext> items, final Token until) {
+        for (final FrostlakeParser.BooleanExprContext item : items) {
+            if (item.getStart() == until) {
+                return;
+            }
+            final Expression parsed;
+            try {
+                parsed = ExpressionEvaluator.parse(ParseTreeText.getOriginalText(item));
+            } catch (final RuntimeException notAnExpression) {
+                continue;
+            }
+            judgeArgumentTypes(typer, parsed, item.getStart());
+        }
+    }
+
+    /**
+     * Judge the argument types of an item's calls of user-defined functions, as a select item's are: a call no
+     * overload takes is refused at the call, before any overload runs.
+     *
+     * @param typer the evaluator that types the item
+     * @param item  the item, parsed, or null when it did not parse
+     * @param start the item's first token in the statement
+     */
+    static void judgeRoutineArguments(final ExpressionEvaluator typer, final Expression item, final Token start) {
+        if (item == null) {
+            return;
+        }
+        final SourcePosition displaced = ExpressionSource.begin(
+            new SourcePosition(start.getLine(), start.getCharPositionInLine()));
+        try {
+            typer.validateUdfArguments(item);
         } finally {
             ExpressionSource.end(displaced);
         }

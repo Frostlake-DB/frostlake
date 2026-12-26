@@ -56,20 +56,6 @@ public final class SquaredSumMoments {
     }
 
     /**
-     * Fold another series' moments in, its two sums added as terms.
-     *
-     * @param other the moments to absorb
-     */
-    public void merge(final SquaredSumMoments other) {
-        if (other.count == 0) {
-            return;
-        }
-        count += other.count;
-        sum.add(other.sum.correctedValue());
-        squares.add(other.squares.correctedValue());
-    }
-
-    /**
      * How many values were folded in.
      *
      * @return the count
@@ -102,12 +88,5 @@ public final class SquaredSumMoments {
     private double numerator() {
         final double total = sum.correctedValue();
         return count * squares.correctedValue() - total * total;
-    }
-
-    /** Forget every value. */
-    public void reset() {
-        count = 0;
-        sum.reset();
-        squares.reset();
     }
 }

@@ -103,8 +103,8 @@ public class ExternalStageVariablesTest extends MeasuredCellsTestSupport {
             engine.executeQuery("SHOW NETWORK POLICIES LIKE 'NP46'");
             assertAnswer("", "SELECT \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         } finally {
-            answer("DROP NETWORK POLICY IF EXISTS np45");
-            answer("DROP NETWORK POLICY IF EXISTS np46");
+            engine.execute("DROP NETWORK POLICY IF EXISTS np45");
+            engine.execute("DROP NETWORK POLICY IF EXISTS np46");
         }
     }
 }

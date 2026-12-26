@@ -284,4 +284,12 @@ public class HashEqualityRelationTest extends BaseDatabaseTest {
             + " = (SELECT HASH_AGG(x) FROM (SELECT 2 AS x UNION ALL SELECT 1) b)"),
             "and the aggregate stays order-independent");
     }
+
+    /** A VARIANT number hashes by its value however it was written or held: with an exponent, or as a FLOAT. */
+    @Test
+    public void aVariantNumberHashesByValueHoweverItIsHeld() {
+        assertEquals("true", answer("HASH(PARSE_JSON('1e2')) = HASH(100)"));
+        assertEquals("true", answer("HASH(100::FLOAT::VARIANT) = HASH(100)"));
+        assertEquals("true", answer("HASH(PARSE_JSON('2.5e0')) = HASH(2.5)"));
+    }
 }

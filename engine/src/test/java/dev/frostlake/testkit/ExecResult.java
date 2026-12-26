@@ -27,6 +27,7 @@ import java.util.Locale;
 public final class ExecResult {
 
     private List<String> columns;
+    private List<CellKind> kinds;
     private List<List<String>> rows;
     private long updateCount = -1;
     private String errorMessage;
@@ -40,6 +41,18 @@ public final class ExecResult {
 
     public void setColumns(final List<String> names) {
         this.columns = names;
+    }
+
+    /**
+     * @param column a column's place, from 0
+     * @return how its cells compare; text where the transport names no type
+     */
+    public CellKind getKind(final int column) {
+        return kinds == null || column >= kinds.size() ? CellKind.TEXT : kinds.get(column);
+    }
+
+    public void setKinds(final List<CellKind> columnKinds) {
+        this.kinds = columnKinds;
     }
 
     /** @return the first result grid, or null when the statement produced none */

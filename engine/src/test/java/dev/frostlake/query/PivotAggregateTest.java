@@ -173,4 +173,19 @@ public class PivotAggregateTest extends BaseDatabaseTest {
         assertEquals("VARCHAR(20)", pivotedType(head + "note FROM flags) PIVOT (MAX(note) FOR subject IN (ANY))"),
             "and over ANY it keeps the column's");
     }
+
+    /**
+     * COUNT_IF over no rows at all is NULL in every cell, where COUNT is zero; a cell no row reaches is 0.
+     */
+    @Test
+    public void aCountIfOverNoRowsAtAllIsNull() {
+        assertEquals("null|null", rows("SELECT * FROM (SELECT subject, ok FROM flags WHERE score > 99) "
+            + "PIVOT (COUNT_IF(ok) FOR subject IN ('Math', 'Art'))"));
+        assertEquals("0|0", rows("SELECT * FROM (SELECT subject, ok FROM flags WHERE score > 99) "
+            + "PIVOT (COUNT(ok) FOR subject IN ('Math', 'Art'))"));
+        assertEquals("", rows("SELECT * FROM (SELECT student, subject, ok FROM flags WHERE score > 99) "
+            + "PIVOT (COUNT_IF(ok) FOR subject IN ('Math', 'Art'))"));
+        assertEquals("1|0", rows("SELECT * FROM (SELECT subject, ok FROM flags WHERE student = 'Bob') "
+            + "PIVOT (COUNT_IF(ok) FOR subject IN ('Art', 'Math'))"));
+    }
 }

@@ -17,7 +17,10 @@
 
 package dev.frostlake.metastore.model;
 
-/** What a version of a table a stream reads changed: rows inserted, updated, deleted, all three, or all removed. */
+/**
+ * What a version of a table a stream reads changed: rows inserted, updated, deleted, all three, all removed, or all
+ * replaced by an INSERT OVERWRITE.
+ */
 public enum StreamVersionKind {
-    INSERT, UPDATE, DELETE, MERGE, TRUNCATE
+    INSERT, UPDATE, DELETE, MERGE, TRUNCATE, INSERT_OVERWRITE
 }

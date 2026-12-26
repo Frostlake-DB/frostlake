@@ -25,7 +25,9 @@ import dev.frostlake.executor.QueryResultCache;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
+import dev.frostlake.executor.StatementCountMismatch;
 import dev.frostlake.executor.commands.FailureCode;
+import dev.frostlake.executor.commands.SessionParameterLiteral;
 import dev.frostlake.jdbc.JdbcMarshaling;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.parser.FrostlakeParser;
@@ -71,16 +73,18 @@ import java.util.zip.GZIPInputStream;
  *       connection names, its token the session's id, and answers the session parameters the driver renders
  *       values by (see {@link SnowflakeSessionParameters});</li>
  *   <li>{@code POST /queries/v1/query-request} runs a statement in the session its token names, its bindings written
- *       in (see {@link SnowflakeBindings}), and answers its result - as Arrow unless the session asks for JSON
- *       (see {@link SnowflakeRowset}) - or the
+ *       in (see {@link SnowflakeBindings}), and answers its result - in the format the login's client reads
+ *       (see {@link SnowflakeClientFormat}, {@link SnowflakeRowset}) - or the
  *       statement's refusal with its code and SQLSTATE. A text of several statements, which the driver asks for with
  *       MULTI_STATEMENT_COUNT, answers the ids of each statement's result, read by
- *       {@code GET /queries/<id>/result}; a describe-only request answers the statement's columns without running it
+ *       {@code GET /queries/<id>/result}, as a statement on its own is read by its own id; a describe-only request answers the statement's columns without running it
  *       (see {@link SnowflakeDescribe}), and a batch bound as arrays runs as one statement (see
  *       {@link SnowflakeArrayBinds});</li>
  *   <li>{@code POST /session?delete=true} ends the session, {@code /session/heartbeat} keeps it,
- *       {@code /session/token-request} renews its token, {@code /queries/v1/abort-request} cancels its running
- *       statement, {@code /monitoring/queries/<id>} answers a query's status from the query history, and
+ *       {@code /session/token-request} renews its token, {@code /queries/v1/abort-request} cancels the
+ *       statement it names by its request's id - its running one where it names none -
+ *       {@code /queries/<id>/abort-request} cancels the statement that runs or waits under that query ID,
+ *       {@code /monitoring/queries/<id>} answers a query's status from the query history, and
  *       {@code /telemetry/send} is accepted and dropped;</li>
  *   <li>a PUT or a GET is answered with the transfer the driver carries out itself (see
  *       {@link SnowflakeFileTransfer}), and an asynchronous statement with its query ID at once (see
@@ -94,8 +98,19 @@ final class SnowflakeProtocolHandler implements HttpHandler {
 
     private static final Logger logger = LoggerFactory.getLogger(SnowflakeProtocolHandler.class);
     private static final ObjectMapper MAPPER = new ObjectMapper();
+    /** The first version of the JDBC driver that moves files through the server's object store. */
+    private static final int OBJECT_STORE_JDBC = 4;
+    /** The first major version of the Python connector that takes no directory for a stage. */
+    private static final int OBJECT_STORE_PYTHON = 5;
     private static final String TOKEN_TAG = "Token=\"";
-    /** How many statements' results a text of several keeps for the driver to read, the oldest dropped first. */
+    /**
+     * What names a request: the driver sends each statement under an id of its own, in the address, and a cancel
+     * names the statement it cancels by that id, in its body.
+     */
+    private static final String REQUEST_ID = "requestId";
+    /** What ends the address of a cancel that names its statement by query ID, after the ID. */
+    private static final String ABORT_SUFFIX = "/abort-request";
+    /** How many asynchronous statements' refusals are kept for a status asked after the statement ended. */
     private static final int KEPT_RESULTS = 256;
     /** The code and SQLSTATE of a statement whose session token is unknown or expired. */
     private static final String EXPIRED_CODE = "390112";
@@ -103,16 +118,32 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     /** The code of a login whose role the session cannot take. */
     private static final String ROLE_REFUSED_CODE = "390189";
 
+    /** The most sessions whose client is remembered; a session past them reads JSON results. */
+    private static final int KEPT_CLIENTS = 100_000;
+
     /** The code of an answer that starts an asynchronous statement. */
     private static final String ASYNC_CODE = "333334";
     /** The JSON_INDENT the account lays semi-structured values out at while a session sets none. */
     private static final int ACCOUNT_JSON_INDENT = 2;
 
     private final ConcurrentDatabaseEngine engine;
+    private final StageTransfers transfers;
+    /** The sessions whose driver moves files through the server's object store (see {@link StageObjectHandler}). */
+    private final Map<String, StageClient> objectClients = new ConcurrentHashMap<String, StageClient>();
     /** The most bytes a request body may hold, as sent and once unzipped; 0 for no bound. */
     private final long maxRequestBytes;
+    /** The client each session logged in as, its CLIENT_APP_ID, by session ID. */
+    private final Map<String, String> clients = Collections.synchronizedMap(
+        new LinkedHashMap<String, String>() {
+            @Override
+            protected boolean removeEldestEntry(final Map.Entry<String, String> eldest) {
+                return size() > KEPT_CLIENTS;
+            }
+        });
     /** The asynchronous statements still running, by query ID. */
     private final Set<String> asyncRunning = ConcurrentHashMap.newKeySet();
+    /** What cancels each asynchronous statement not answered yet, by its query ID. */
+    private final Map<String, StatementCancellation> asyncTokens = new ConcurrentHashMap<>();
     /** The refusals of asynchronous statements, by query ID, for a status asked after the statement ended. */
     private final Map<String, ObjectNode> asyncRefusals = Collections.synchronizedMap(
         new LinkedHashMap<String, ObjectNode>() {
@@ -130,14 +161,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             return thread;
         }
     });
-    /** The results of the statements of a text of several, by query id, until the driver reads them. */
-    private final Map<String, ObjectNode> keptResults = Collections.synchronizedMap(
-        new LinkedHashMap<String, ObjectNode>() {
-            @Override
-            protected boolean removeEldestEntry(final Map.Entry<String, ObjectNode> eldest) {
-                return size() > KEPT_RESULTS;
-            }
-        });
+    /**
+     * The results a driver reads by query id - a text of several's own and each of its statements', an asynchronous
+     * statement's - kept by request, so every statement of a text however long stays readable (see KeptResults).
+     */
+    private final KeptResults keptResults;
 
     /**
      * @param engine          the engine the endpoints answer for
@@ -145,8 +173,22 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      *                        larger one is answered 413
      */
     SnowflakeProtocolHandler(final ConcurrentDatabaseEngine engine, final long maxRequestBytes) {
+        this(engine, maxRequestBytes, null);
+    }
+
+    /**
+     * @param engine          the engine the endpoints answer for
+     * @param maxRequestBytes the most bytes a request body may hold, or 0 for no bound
+     * @param transfers       what carries a driver's files to and from the stages, or null where the driver reaches
+     *                        the stages' directories only
+     */
+    SnowflakeProtocolHandler(final ConcurrentDatabaseEngine engine, final long maxRequestBytes,
+                             final StageTransfers transfers) {
+        this.transfers = transfers;
         this.engine = engine;
         this.maxRequestBytes = maxRequestBytes;
+        // How many requests' results are kept is the server's to set (http.snowflake.keptRequests).
+        this.keptResults = new KeptResults(engine.getEngine().getConfig().getSnowflakeKeptRequests());
     }
 
     @Override
@@ -161,13 +203,14 @@ final class SnowflakeProtocolHandler implements HttpHandler {
 
     /**
      * Answers a request, however it arrived: over a socket (see {@link #handle}) or in process (see
-     * {@link SnowflakeDirectEndpoint}). A fault of the request is answered as the driver reads one.
+     * {@link SnowflakeDirectEndpoint}). A fault of the request, an Error included, is answered as the driver reads
+     * one.
      *
      * @param request the request
      * @return the status and the JSON document to answer with
      */
     SnowflakeReply answer(final SnowflakeRequest request) {
-        final String path = request.path();
+        final String path = singleSlashes(request.path());
         final Map<String, String> query = queryParameters(request.rawQuery());
         try {
             if (changesState(path) && request.method() != null && !"POST".equals(request.method())) {
@@ -176,9 +219,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
                 return httpRefusal(405, "Method " + request.method() + " is not allowed on " + path + "; use POST.");
             }
             if ("/session/v1/login-request".equals(path)) {
-                return ok(login(readJson(request), query));
+                return ok(login(readJson(request), query, request.overTls()));
             } else if ("/queries/v1/query-request".equals(path)) {
-                return ok(query(request, readJson(request)));
+                return ok(query(request, readJson(request), query.get(REQUEST_ID)));
             } else if ("/session".equals(path) && "true".equalsIgnoreCase(query.get("delete"))) {
                 return ok(logout(request));
             } else if ("/session/heartbeat".equals(path)) {
@@ -186,7 +229,10 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             } else if ("/session/token-request".equals(path)) {
                 return ok(renewToken(request));
             } else if ("/queries/v1/abort-request".equals(path)) {
-                return ok(abort(request));
+                return ok(abort(request, readJson(request)));
+            } else if (namesQueryToAbort(path)) {
+                return ok(abortQuery(request, path.substring("/queries/".length(),
+                    path.length() - ABORT_SUFFIX.length())));
             } else if ("/telemetry/send".equals(path)) {
                 return ok(success(null));
             } else if (path.startsWith("/monitoring/queries/")) {
@@ -202,18 +248,79 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         } catch (final IOException | RuntimeException fault) {
             logger.error("Error handling a Snowflake driver request to {}", path, fault);
             return ok(failure("000603", fault.getMessage() == null ? fault.toString() : fault.getMessage(), null));
+        } catch (final Error fault) {
+            // The driver sends again a request that is answered with a 500, and its statement would run once more
+            // each time: an Error outside the statement - the heap running out as the answer is put together - is
+            // answered as the request's failure instead.
+            logger.error("Error handling a Snowflake driver request to {}", path, fault);
+            return ok(failure("000603", "The server could not answer the request: " + fault, null));
         }
+    }
+
+    /** A path with each run of slashes read as one, as a client that doubles one before a query's ID means it. */
+    private static String singleSlashes(final String path) {
+        if (path == null || !path.contains("//")) {
+            return path;
+        }
+        final StringBuilder single = new StringBuilder(path.length());
+        for (int i = 0; i < path.length(); i++) {
+            final char c = path.charAt(i);
+            if (c != '/' || i == 0 || path.charAt(i - 1) != '/') {
+                single.append(c);
+            }
+        }
+        return single.toString();
     }
 
     /** Whether a path names an endpoint that opens or changes a session or runs a statement: POST only. */
     private static boolean changesState(final String path) {
         return "/session/v1/login-request".equals(path) || "/queries/v1/query-request".equals(path)
             || "/session".equals(path) || "/session/heartbeat".equals(path) || "/session/token-request".equals(path)
-            || "/queries/v1/abort-request".equals(path) || "/telemetry/send".equals(path);
+            || "/queries/v1/abort-request".equals(path) || "/telemetry/send".equals(path)
+            || namesQueryToAbort(path);
+    }
+
+    /** Whether a path is a cancel that names its statement by query ID: {@code /queries/<id>/abort-request}. */
+    private static boolean namesQueryToAbort(final String path) {
+        return path != null && path.startsWith("/queries/") && path.endsWith(ABORT_SUFFIX)
+            && path.length() > "/queries/".length() + ABORT_SUFFIX.length()
+            && !"/queries/v1/abort-request".equals(path);
+    }
+
+    /**
+     * How a login's driver reaches the files of a PUT and a GET. The Python connector from its version 5, which takes
+     * no directory, reaches the server's object store as Google's; so does any other driver that logged in over TLS,
+     * and Snowflake's JDBC driver from its version 4 over plain HTTP too, as Amazon's. The other drivers reach an
+     * object store over HTTPS only, but for the Go driver, which is told where each file it downloads is. A request
+     * that came through a proxy is still given the stage's directory (see {@link SnowflakeRequest#clientAddress}).
+     */
+    private StageClient stageClient(final JsonNode data, final boolean overTls) {
+        if (transfers == null) {
+            return StageClient.LOCAL;
+        }
+        final String client = data.path("CLIENT_APP_ID").asString("");
+        final int version = majorVersion(data.path("CLIENT_APP_VERSION").asString(""));
+        if ("PythonConnector".equals(client) && version >= OBJECT_STORE_PYTHON) {
+            return StageClient.GCS;
+        }
+        if (overTls || "JDBC".equals(client) && version >= OBJECT_STORE_JDBC) {
+            return StageClient.S3;
+        }
+        return "Go".equals(client) ? StageClient.GCS_DOWNLOADS : StageClient.LOCAL;
+    }
+
+    /** The first number of a client's version, or 0 where it has none. */
+    private static int majorVersion(final String version) {
+        final int dot = version.indexOf('.');
+        try {
+            return Integer.parseInt(dot < 0 ? version : version.substring(0, dot));
+        } catch (final NumberFormatException unnumbered) {
+            return 0;
+        }
     }
 
     /** Opens a session for a login, in the namespace the connection names. */
-    private ObjectNode login(final JsonNode body, final Map<String, String> query) {
+    private ObjectNode login(final JsonNode body, final Map<String, String> query, final boolean overTls) {
         final JsonNode data = body.path("data");
         final SessionContext session = engine.createSession();
         // A server that asks who a session is for signs the login's user in by name and password, and refuses a
@@ -229,12 +336,21 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         // The driver reads a semi-structured value laid out at the account's default JSON_INDENT while the session
         // sets none.
         session.getSettings().setDefaultJsonIndent(Integer.valueOf(ACCOUNT_JSON_INDENT));
+        clients.put(session.getSessionId(), data.path("CLIENT_APP_ID").asString(""));
+        final StageClient stageClient = stageClient(data, overTls);
+        if (stageClient != StageClient.LOCAL) {
+            objectClients.put(session.getSessionId(), stageClient);
+        }
         final String user = engine.requiresSignIn() ? engine.sessionUser(session)
             : data.path("LOGIN_NAME").isMissingNode() ? engine.currentUser() : data.path("LOGIN_NAME").asString();
         // The namespace the connection names, set as a USE sets it; a database, schema or warehouse that reaches
         // nothing leaves the session where it is, as the account's login does. A role the session cannot take
-        // refuses the login (live-verified).
-        use(session, "DATABASE", query.get("databaseName"));
+        // refuses the login (live-verified). Unlike USE DATABASE, a login's database enters no schema of its own:
+        // the session stands in the schema the login names, when it is there, and in none otherwise.
+        final String database = query.get("databaseName");
+        if (use(session, "DATABASE", database) && database != null && !database.isEmpty()) {
+            session.setCurrentSchema(null);
+        }
         use(session, "SCHEMA", query.get("schemaName"));
         final String role = query.get("roleName");
         if (!use(session, "ROLE", role)) {
@@ -279,7 +395,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             return true;
         }
         try {
-            engine.execute("USE " + kind + " IDENTIFIER('" + name.replace("'", "''") + "')", session);
+            engine.executeForLogin("USE " + kind + " IDENTIFIER('" + name.replace("'", "''") + "')", session);
             return true;
         } catch (final RuntimeException refused) {
             logger.debug("Login left {} {} unset: {}", kind, name, refused.getMessage());
@@ -288,8 +404,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     }
 
     /**
-     * Sets the session parameters a login carries, as ALTER SESSION sets them: a text quoted, a number or a boolean as
-     * it is. One the engine does not take - most of the driver's own client settings - is left out.
+     * Sets the session parameters a login carries, as ALTER SESSION sets them, each read by the parameter's own kind
+     * whatever JSON type the driver wrote it in: a boolean parameter takes {@code false} and {@code "false"} alike, a
+     * numeric one {@code 3} and {@code "3"}, a text one a number's or a boolean's text (see
+     * {@link SessionParameterLiteral}). One the session does not have - most of the driver's own client settings -
+     * and a value its parameter does not take are left out, without a statement that would only be refused.
      */
     private void applySessionParameters(final SessionContext session, final JsonNode parameters) {
         if (!parameters.isObject()) {
@@ -305,10 +424,17 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             if (!isParameterName(name) || clientSetting || value.isNull() || value.isContainer()) {
                 continue;
             }
-            final String literal = value.isNumber() || value.isBoolean() ? value.asString()
-                : "'" + value.asString().replace("'", "''") + "'";
+            final String literal = SessionParameterLiteral.of(name, value.asString());
+            if (literal == null) {
+                logger.debug("Login left session parameter {} unset: no session parameter takes the value", name);
+                continue;
+            }
+            final String statement = "ALTER SESSION SET " + name + " = " + literal;
             try {
-                engine.execute("ALTER SESSION SET " + name + " = " + literal, session);
+                if (engine.executeForLogin(statement, session).isSuccess()) {
+                    // A MULTI_STATEMENT_COUNT the login sets is the count the session's requests are held to.
+                    session.followStatementCount(statement);
+                }
             } catch (final RuntimeException refused) {
                 logger.debug("Login left session parameter {} unset: {}", name, refused.getMessage());
             }
@@ -342,23 +468,29 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             }
         });
 
-    /** Whether what is kept under a query ID may be answered to a session: its user ran it, or nobody is known to. */
+    /**
+     * Whether what is kept under a query ID may be answered to a session: its user ran it. One nobody is known to have
+     * run is answered only where sessions are not signed in to.
+     */
     private boolean mayRead(final SessionContext session, final String queryId, final QueryHistory history) {
-        final String owner = owners.get(queryId);
+        // A kept result names its user for as long as it is kept, a text's every statement among them.
+        final String kept = keptResults.ownerOf(queryId);
+        final String owner = kept != null ? kept : owners.get(queryId);
         final String ran = owner != null ? owner : history != null ? history.getUser() : null;
-        return ran == null || ran.equalsIgnoreCase(engine.sessionUser(session));
+        return ran == null ? !engine.requiresSignIn() : ran.equalsIgnoreCase(engine.sessionUser(session));
     }
 
     /**
      * Runs a statement, or a text of several, in the session the request's token names; an asynchronous one is
      * started on a worker and answered at once (see {@link #runAsync}).
      */
-    private ObjectNode query(final SnowflakeRequest request, final JsonNode body) {
+    private ObjectNode query(final SnowflakeRequest request, final JsonNode body, final String requestId) {
         final SessionContext session = sessionOf(request);
         if (session == null) {
             return expired();
         }
-        return body.path("asyncExec").asBoolean() ? runAsync(session, body) : query(session, body);
+        return body.path("asyncExec").asBoolean() ? runAsync(session, body, request.clientAddress(), requestId)
+            : query(session, body, request.clientAddress(), requestId);
     }
 
     /**
@@ -367,32 +499,47 @@ final class SnowflakeProtocolHandler implements HttpHandler {
      * {@code /monitoring/queries/<id>} and reads its rows with RESULT_SCAN. The session's other requests wait for it,
      * as each request of a session waits for the one before.
      */
-    private ObjectNode runAsync(final SessionContext session, final JsonNode body) {
+    private ObjectNode runAsync(final SessionContext session, final JsonNode body, final String address,
+                                final String requestId) {
         final String queryId = QueryResultCache.newQueryId();
         owners.put(queryId, engine.sessionUser(session));
         asyncRunning.add(queryId);
+        // Made before the worker starts: a cancel that names the query ID reaches the statement while it still
+        // waits for a worker, for its session or for the engine.
+        final StatementCancellation token = new StatementCancellation(0);
+        asyncTokens.put(queryId, token);
         asyncWorkers.execute(new Runnable() {
             @Override
             public void run() {
                 QueryResultCache.assignNextQueryId(queryId);
                 try {
-                    final ObjectNode answer = query(session, body);
+                    final ObjectNode answer = query(session, body, address, requestId, token);
                     if (!answer.path("success").asBoolean()) {
                         asyncRefusals.put(queryId, answer);
                     } else if (answer.path("data").isObject()) {
                         // Kept under the ID the driver was told, which it reads the ids of a text of several's
                         // statements from (getChildQueryIds).
                         ((ObjectNode) answer.path("data")).put("queryId", queryId);
-                        keptResults.put(queryId, answer);
+                        keptResults.keep(Collections.singletonList(queryId), Collections.singletonList(answer),
+                            engine.sessionUser(session));
                     }
                 } catch (final RuntimeException failed) {
                     asyncRefusals.put(queryId, refusal(failed.getMessage(), failed));
                 } finally {
                     QueryResultCache.assignNextQueryId(null);
                     asyncRunning.remove(queryId);
+                    asyncTokens.remove(queryId);
                 }
             }
         });
+        return inProgress(queryId);
+    }
+
+    /**
+     * The answer of an asynchronous statement that still runs: the one its submit is answered with, and what a
+     * driver asking for its result too early is told, so that it asks again (code 333334).
+     */
+    private static ObjectNode inProgress(final String queryId) {
         final ObjectNode data = JsonNodeFactory.instance.objectNode();
         data.put("queryId", queryId);
         data.put("getResultUrl", "/queries/" + queryId + "/result");
@@ -405,8 +552,23 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         return answer;
     }
 
-    /** Runs a statement, or a text of several, in a session. */
-    private ObjectNode query(final SessionContext session, final JsonNode body) {
+    /**
+     * Runs a statement, or a text of several, in a session.
+     *
+     * @param requestId the id the driver gave the request in its address, which its cancel names, or null
+     */
+    private ObjectNode query(final SessionContext session, final JsonNode body, final String address,
+                             final String requestId) {
+        return query(session, body, address, requestId, new StatementCancellation(0));
+    }
+
+    /**
+     * {@link #query(SessionContext, JsonNode, String, String)} under a token a cancel already reaches.
+     *
+     * @param token what cancels the request
+     */
+    private ObjectNode query(final SessionContext session, final JsonNode body, final String address,
+                             final String requestId, final StatementCancellation token) {
         final String written = body.path("sqlText").asString();
         final JsonNode bindings = body.path("bindings");
         final JsonNode count = body.path("parameters").path("MULTI_STATEMENT_COUNT");
@@ -418,8 +580,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             } catch (final RuntimeException syntaxError) {
                 return refusal(syntaxError.getMessage(), syntaxError);
             }
-            return failure("000008", "Actual statement count " + actual + " did not match the desired statement count "
-                + desired + ".", "0A000");
+            final StatementCountMismatch mismatch = new StatementCountMismatch(actual, desired);
+            engine.recordRefusedRequest(written, session, mismatch);
+            return failure("000008", mismatch.getMessage(), "0A000");
         }
         if (body.path("describeOnly").asBoolean()) {
             // A prepared statement's describe: its columns worked out without running it (see SnowflakeDescribe).
@@ -438,7 +601,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (only != null && SnowflakeFileTransfer.isTransfer(only)) {
             // The driver moves a PUT's or a GET's files itself: it is answered with the transfer, not run.
             try {
-                return success(SnowflakeFileTransfer.describe(engine, session, only, QueryResultCache.newQueryId()));
+                final StageClient stageClient = objectClients.get(session.getSessionId());
+                return success(SnowflakeFileTransfer.describe(engine, session, only, QueryResultCache.newQueryId(),
+                    transfers, address, stageClient == null ? StageClient.LOCAL : stageClient));
             } catch (final IOException | RuntimeException refused) {
                 return refusal(refused.getMessage(), refused);
             }
@@ -460,8 +625,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         final List<Long> types = SnowflakeStatementTypes.of(sql, queries);
         final ExecutionResult result;
         final Integer displacedCount = DynamicStatementCount.beginRequest(desired, actual);
-        final StatementCancellation token = new StatementCancellation(0);
-        session.setRunning(token);
+        session.requestCame(token, requestId);
         StatementCancellation.offer(token);
         try {
             result = engine.execute(sql, session);
@@ -469,7 +633,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             return refusal(statementFailure.getMessage(), statementFailure);
         } finally {
             StatementCancellation.offer(null);
-            session.setRunning(null);
+            session.requestEnded(token);
             DynamicStatementCount.endRequest(displacedCount);
         }
         if (!result.isSuccess()) {
@@ -554,11 +718,20 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             }
             describe(data, session, queryId, SnowflakeStatementTypes.answered(types.get(0).longValue(),
                 results.isEmpty() ? null : results.get(0)), written);
-            return success(data);
+            final ObjectNode single = success(data);
+            if (result.getQueryId() != null) {
+                // A statement on its own is kept under its ID as well: a driver reads it back by that ID, its child
+                // query IDs being the statement itself (getChildQueryIds, createResultSet).
+                owners.put(queryId, engine.sessionUser(session));
+                keptResults.keep(Collections.singletonList(queryId), Collections.singletonList(single),
+                    engine.sessionUser(session));
+            }
+            return single;
         }
         // One result for each statement, or each answer of one EXECUTE IMMEDIATE, whose statements are not the text's.
         final boolean eachStatements = results.size() == types.size();
         final List<String> ids = new ArrayList<>();
+        final List<ObjectNode> answers = new ArrayList<>();
         final List<String> kinds = new ArrayList<>();
         for (int i = 0; i < results.size(); i++) {
             // Each statement's result under the query ID it took, which RESULT_SCAN reads it back by.
@@ -573,7 +746,7 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             }
             describe(data, session, id, type, written);
             owners.put(id, engine.sessionUser(session));
-            keptResults.put(id, success(data));
+            answers.add(success(data));
             ids.add(id);
             kinds.add(String.valueOf(type));
         }
@@ -595,7 +768,11 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         // Kept under the request's own ID too, which the driver reads its statements' ids from (getChildQueryIds).
         final ObjectNode request = success(data);
         owners.put(queryId, engine.sessionUser(session));
-        keptResults.put(queryId, request);
+        // The text's statements are kept with it, all read by the same driver.
+        final List<String> keptIds = new ArrayList<>(ids);
+        keptIds.add(queryId);
+        answers.add(request);
+        keptResults.keep(keptIds, answers, engine.sessionUser(session));
         return request;
     }
 
@@ -621,10 +798,9 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         }
     }
 
-    /** Whether a session takes Arrow results: its JDBC_QUERY_RESULT_FORMAT, ARROW unless it set JSON. */
+    /** Whether a session takes Arrow results: by the client that logged in and that client's own format parameter. */
     private boolean arrow(final SessionContext session) {
-        final Object format = engine.sessionParameter(session, "JDBC_QUERY_RESULT_FORMAT");
-        return format == null || !"JSON".equalsIgnoreCase(format.toString().trim());
+        return SnowflakeClientFormat.arrow(engine, session, clients.get(session.getSessionId()));
     }
 
     /** A kept result of one statement of a text of several. */
@@ -633,7 +809,13 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         if (session == null) {
             return expired();
         }
-        final ObjectNode kept = mayRead(session, queryId, null) ? keptResults.get(queryId) : null;
+        final boolean own = mayRead(session, queryId, null);
+        if (own && asyncRunning.contains(queryId)) {
+            // Asked for before its statement has ended: in progress, which a driver waits out, where "does not
+            // exist" ended its read.
+            return inProgress(queryId);
+        }
+        final ObjectNode kept = own ? keptResults.get(queryId) : null;
         return kept != null ? kept : failure("002003", "SQL compilation error:\nQuery '" + queryId
             + "' does not exist or not authorized.", "02000");
     }
@@ -657,14 +839,20 @@ final class SnowflakeProtocolHandler implements HttpHandler {
             // Another user's query is no query to this one: the answer an ID the server does not know gets.
             return success(data);
         }
-        if (history != null && !"RUNNING".equals(history.getStatus())) {
+        if (asyncRunning.contains(queryId)) {
+            // An asynchronous statement runs until its worker has kept its result: its history row says it ended a
+            // moment before that, and a driver told so then would ask for a result that is not kept yet.
+            statusRow(queries, queryId, "RUNNING", 0, null,
+                history == null ? now : millis(history.getStartInstant(), now), 0,
+                history == null ? null : history.getQueryText());
+        } else if (history != null && !"RUNNING".equals(history.getStatus())) {
             final boolean succeeded = "SUCCESS".equals(history.getStatus());
             statusRow(queries, queryId, succeeded ? "SUCCESS" : "FAILED_WITH_ERROR",
                 succeeded || history.getErrorCode() == null ? 0 : history.getErrorCode().intValue(),
                 succeeded ? null : history.getErrorMessage(), millis(history.getStartInstant(), now),
                 millis(history.getEndInstant(), now), history.getQueryText());
-        } else if (keptResults.containsKey(queryId)) {
-            statusRow(queries, queryId, "SUCCESS", 0, null, now, now, null);
+        } else if (keptResults.holds(queryId)) {
+            statusRow(queries, queryId, "SUCCESS", 0, null, now, now, history == null ? null : history.getQueryText());
         } else if (history != null || asyncRunning.contains(queryId)) {
             statusRow(queries, queryId, "RUNNING", 0, null,
                 history == null ? now : millis(history.getStartInstant(), now), 0, null);
@@ -687,7 +875,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         query.put("startTime", start);
         query.put("endTime", end);
         query.put("totalDuration", end > 0 ? Math.max(0, end - start) : 0);
-        putText(query, "sqlText", sqlText);
+        // The statement's text is always a text: a driver that reads the answer strictly takes no null for it.
+        query.put("sqlText", sqlText == null ? "" : sqlText);
     }
 
     private static long millis(final Instant moment, final long fallback) {
@@ -697,6 +886,8 @@ final class SnowflakeProtocolHandler implements HttpHandler {
     private ObjectNode logout(final SnowflakeRequest request) {
         final SessionContext session = sessionOf(request);
         if (session != null) {
+            clients.remove(session.getSessionId());
+            objectClients.remove(session.getSessionId());
             engine.endSession(session);
         }
         return success(null);
@@ -725,16 +916,40 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         return success(data);
     }
 
-    private ObjectNode abort(final SnowflakeRequest request) {
+    /**
+     * Cancels a statement of the session the request's token names: the one whose request the body names by the id
+     * the driver sent it under, where it names one - a statement answered meanwhile is gone, and what the session
+     * runs by then is not canceled in its place - and otherwise the one the session runs now.
+     */
+    private ObjectNode abort(final SnowflakeRequest request, final JsonNode body) {
         // Found without waiting for the engine: a cancel must not wait behind the statement it cancels.
         final SessionContext session = sessionOf(request, true);
         if (session == null) {
             return expired();
         }
-        final StatementCancellation running = session.getRunning();
-        if (running != null) {
-            running.cancel();
+        final JsonNode named = body.path(REQUEST_ID);
+        if (named.isString() && !named.asString().isEmpty()) {
+            session.cancelRequest(named.asString());
+        } else {
+            session.cancelRunning();
         }
+        return success(null);
+    }
+
+    /**
+     * Cancels the statement a query ID names, for the session the request's token names: the one that runs under
+     * that ID, in whichever session, or the asynchronous one submitted under it that has not come to run. The
+     * session cancels what its SYSTEM$CANCEL_QUERY of that ID would cancel; an ID nothing runs under, or one the
+     * session may not cancel, cancels nothing, and the cancel is answered as one that did.
+     */
+    private ObjectNode abortQuery(final SnowflakeRequest request, final String queryId) {
+        // Found without waiting for the engine: a cancel must not wait behind the statement it cancels.
+        final SessionContext session = sessionOf(request, true);
+        if (session == null) {
+            return expired();
+        }
+        StatementCancellation.cancelFor(queryId, asyncTokens.get(queryId), owners.get(queryId),
+            engine.getEngine().getSecurityManager(), session.getSettings());
         return success(null);
     }
 
@@ -858,6 +1073,16 @@ final class SnowflakeProtocolHandler implements HttpHandler {
         answer.put("message", reason);
         answer.put("success", false);
         return new SnowflakeReply(status, MAPPER.writeValueAsString(answer));
+    }
+
+    /**
+     * A login refused before any engine is reached, the reason given in the message.
+     *
+     * @param message the reason
+     * @return the refusal the driver reads
+     */
+    static SnowflakeReply loginRefusal(final String message) {
+        return ok(failure(SessionAdmission.REFUSAL_CODE, message, "08001"));
     }
 
     /** An answer the driver reads from a 200, a refusal included. */

@@ -222,7 +222,11 @@ public final class MultiStatementFailure extends RuntimeException {
         if (end < start.getStartIndex()) {
             return failing.getText();
         }
-        final String text = start.getInputStream().getText(Interval.of(start.getStartIndex(), end));
+        return quoted(start.getInputStream().getText(Interval.of(start.getStartIndex(), end)));
+    }
+
+    /** A statement's text as the sentence quotes it: without the blanks after it, and cut to its first characters. */
+    static String quoted(final String text) {
         int last = text.length();
         while (last > 0 && Character.isWhitespace(text.charAt(last - 1))) {
             last--;

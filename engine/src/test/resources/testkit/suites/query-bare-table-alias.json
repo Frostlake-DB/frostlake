@@ -81,20 +81,20 @@
     {"name": "a-clause-leading-keyword-is-not-a-bare-alias", "steps": [
       {"sql": "CREATE TABLE bta (x NUMBER)"},
       {"sql": "INSERT INTO bta VALUES (7)"},
-      {"sql": "SELECT x FROM bta asof", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta cross", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta full", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta inner", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta join", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta lateral", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta left", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta match_condition", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta natural", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta right", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta using", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta rlike", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta into", "expect": {"error": {}}},
-      {"sql": "SELECT x FROM bta unique", "expect": {"error": {}}}
+      {"sql": "SELECT x FROM bta asof", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta cross", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta full", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta inner", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta join", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta lateral", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta left", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta match_condition", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta natural", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta right", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta using", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta rlike", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta into", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT x FROM bta unique", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "the-as-spelling-still-works", "steps": [
       {"sql": "CREATE TABLE bta (x NUMBER)"},
@@ -104,7 +104,7 @@
     {"name": "rlike-is-still-a-function", "steps": [
       {"sql": "CREATE TABLE bta (x NUMBER)"},
       {"sql": "INSERT INTO bta VALUES (7)"},
-      {"sql": "SELECT RLIKE('abc', 'a.*') AS c FROM bta", "expect": {"value": "true", "columns": ["c"]}}
+      {"sql": "SELECT RLIKE('abc', 'a.*') AS c FROM bta", "expect": {"value": "true", "columns": ["C"]}}
     ]}
   ]
 }

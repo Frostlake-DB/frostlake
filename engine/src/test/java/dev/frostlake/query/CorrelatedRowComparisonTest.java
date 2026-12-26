@@ -16,14 +16,17 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery whose filter compares two rows is answered as the comparisons of their pairs would be
- * (live-verified): (u.a, u.b) = (t.a, t.b) under EXISTS, NOT EXISTS, a scalar COUNT and an IN, written either way
- * round, mixing the two sides pair by pair, beside a constant, and for every operator; a pair whose operand mixes
- * the inner and the outer row is refused as an unsupported subquery type, as a plain comparison is.
+ * A correlated subquery whose filter compares two rows is answered as the comparisons of their pairs would be: (u.a,
+ * u.b) = (t.a, t.b) under EXISTS, NOT EXISTS, a scalar COUNT and an IN, written either way round, mixing the two sides
+ * pair by pair, beside a constant, for every operator, and for a pair whose operand mixes the inner and the outer row.
+ * That last cell is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedRowComparisonTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -56,8 +59,7 @@ public class CorrelatedRowComparisonTest extends MeasuredCellsTestSupport {
         assertAnswer("1|x ;; 2|x",
             "SELECT a, b FROM t WHERE (a, b) IN (SELECT u2.a, u2.b FROM u2 WHERE (u2.a, u2.b) = (t.a, t.b)) ORDER BY "
                 + "a, b");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 25",
+        assertEngineAnswer("1|x ;; 2|x",
             "SELECT a, b FROM t WHERE EXISTS (SELECT 1 FROM u2 WHERE (u2.a, u2.b) = (t.a + u2.a - u2.a, t.b)) ORDER "
                 + "BY a, b");
     }

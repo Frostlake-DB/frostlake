@@ -54,12 +54,12 @@
     ]},
     {"name": "alter-column-non-existent-column", "steps": [
       {"sql": "CREATE TABLE test_table (id INTEGER)"},
-      {"sql": "ALTER TABLE test_table ALTER COLUMN non_existent SET DATA TYPE VARCHAR", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE test_table ALTER COLUMN non_existent SET DATA TYPE VARCHAR", "expect": {"error": {"messageContains": "invalid identifier 'NON_EXISTENT'"}}}
     ]},
     {"name": "alter-column-non-existent-table", "steps": [
-      {"sql": "ALTER TABLE non_existent ALTER COLUMN col SET DATA TYPE VARCHAR", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE non_existent ALTER COLUMN col SET DATA TYPE VARCHAR", "expect": {"error": {"messageContains": "NON_EXISTENT' does not exist or not authorized"}}}
     ]},
-    {"name": "alter-column-with-if-exists", "steps": [
+    {"name": "alter-column-with-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS non_existent ALTER COLUMN col SET DATA TYPE VARCHAR"}
     ]},
     {"name": "alter-column-preserves-comment", "steps": [

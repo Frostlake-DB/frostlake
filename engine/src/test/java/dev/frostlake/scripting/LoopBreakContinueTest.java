@@ -120,4 +120,46 @@ public class LoopBreakContinueTest extends BaseDatabaseTest {
             """);
         assertEquals(15, result, "WHILE must sum 1..5 = 15");
     }
+
+    @Test
+    public void continueInABlockWithAHandlerSkipsTheRestOfTheIteration() {
+        // Each iteration adds 1 and goes on to the next: nothing after the CONTINUE runs, in the block or after it.
+        assertEquals(3, runReturningInt("""
+            DECLARE
+                s INTEGER DEFAULT 0;
+            BEGIN
+                FOR i IN 1 TO 3 DO
+                    BEGIN
+                        s := s + 1;
+                        CONTINUE;
+                        s := s + 1000;
+                    EXCEPTION
+                        WHEN OTHER THEN
+                            s := s + 50000;
+                    END;
+                    s := s + 100;
+                END FOR;
+                RETURN s;
+            END;
+            """));
+        assertEquals(203, runReturningInt("""
+            DECLARE
+                s INTEGER DEFAULT 0;
+            BEGIN
+                FOR i IN 1 TO 3 DO
+                    BEGIN
+                        s := s + 1;
+                        IF (i = 2) THEN
+                            CONTINUE;
+                        END IF;
+                        s := s + 100;
+                    EXCEPTION
+                        WHEN OTHER THEN
+                            s := s + 50000;
+                    END;
+                END FOR;
+                RETURN s;
+            END;
+            """));
+    }
 }

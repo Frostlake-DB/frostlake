@@ -26,7 +26,7 @@
       "name": "division-by-zero",
       "steps": [
         {"sql": "SELECT 1/0", "expect": {"error": {"messageContains": "division by zero"}}},
-        {"sql": "SELECT DIV0(1, 0)", "expect": {"value": "0"}}
+        {"sql": "SELECT DIV0(1, 0)", "expect": {"value": "0.000000"}}
       ]
     },
     {
@@ -39,13 +39,13 @@
       "name": "insert-arity-mismatch",
       "steps": [
         {"sql": "CREATE TABLE t (a INTEGER, b INTEGER)"},
-        {"sql": "INSERT INTO t VALUES (1)", "expect": {"error": {}}}
+        {"sql": "INSERT INTO t VALUES (1)", "expect": {"error": {"messageContains": "Insert value list does not match column list expecting 2 but got 1"}}}
       ]
     },
     {
       "name": "cast-failure-and-try-cast",
       "steps": [
-        {"sql": "SELECT CAST('abc' AS INTEGER)", "expect": {"error": {}}},
+        {"sql": "SELECT CAST('abc' AS INTEGER)", "expect": {"error": {"messageContains": "Numeric value 'abc' is not recognized"}}},
         {"sql": "SELECT TRY_CAST('abc' AS INTEGER)", "expect": {"value": null}}
       ]
     },

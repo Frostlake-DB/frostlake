@@ -123,7 +123,7 @@ public class WideIntegerLiteralPathTest extends BaseJdbcTest {
     }
 
     @Test
-    public void aSessionParameterTakesNoWholeNumberPastThirtyTwoBits() {
+    public void aSessionParameterTakesNoWholeNumberPastThirtyTwoBits() throws SQLException {
         final String invalid = "SQL compilation error:|invalid value [%s] for parameter '%s'";
         try {
             assertEquals(String.format(invalid, WIDE, "LOCK_TIMEOUT"), refusal("ALTER SESSION SET LOCK_TIMEOUT = " + WIDE));
@@ -137,7 +137,7 @@ public class WideIntegerLiteralPathTest extends BaseJdbcTest {
             assertEquals(String.format(invalid, WIDE, "WEEK_START"), refusal("ALTER SESSION SET WEEK_START = " + WIDE));
             assertEquals("accepted", refusal("ALTER SESSION SET LOCK_TIMEOUT = 2147483647"));
         } finally {
-            refusal("ALTER SESSION UNSET LOCK_TIMEOUT");
+            statement.execute("ALTER SESSION UNSET LOCK_TIMEOUT");
         }
     }
 }

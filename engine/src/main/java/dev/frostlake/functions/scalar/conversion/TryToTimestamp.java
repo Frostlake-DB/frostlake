@@ -50,6 +50,11 @@ public class TryToTimestamp extends BuiltInFunction {
         if (args.size() >= 2 && formatOrScale == null) {
             return null;
         }
+        if (args.get(0) instanceof String && TimestampFlavourConversion.readsByAuto(formatOrScale)
+                && TimestampFlavourConversion.refusesText(getReturnType().getName(), (String) args.get(0))) {
+            // A text no reading takes: NULL, without the refusal being raised to be caught for each such row.
+            return null;
+        }
         try {
             return TimestampFlavourConversion.convert(getReturnType().getName(), args.get(0), formatOrScale);
         } catch (final Exception e) {

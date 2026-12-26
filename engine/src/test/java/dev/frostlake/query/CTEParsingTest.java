@@ -174,12 +174,12 @@ public class CTEParsingTest extends BaseDatabaseTest {
     public void cteRequiresTheAsKeyword() {
         // Live-Snowflake verified: AS is REQUIRED in a CTE definition — the AS-less form is a
         // sqlglot-corpus artifact, not Snowflake syntax.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 8 unexpected 'SELECT'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("WITH t (SELECT 1 AS c) SELECT c FROM t");
             }
-        });
+        }).getMessage());
         final ResultSet withAs = engine.executeQuery("WITH t AS (SELECT 1 AS c) SELECT * FROM t");
         assertEquals(1L, ((Number) withAs.getRows().get(0).getValue(0)).longValue());
         // The parenthesized form after the name is a COLUMN LIST when AS follows.

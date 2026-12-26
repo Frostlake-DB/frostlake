@@ -30,7 +30,7 @@ public class ShowScopeSignatureTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSignatureIsReadAndIgnored() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "created_on:TIMESTAMP_LTZ, name:VARCHAR(16777216), database_name:VARCHAR(16777216), "
@@ -122,7 +122,7 @@ public class ShowScopeSignatureTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aFaultySignature() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'y'.",
@@ -231,7 +231,7 @@ public class ShowScopeSignatureTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterEveryKindOfName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Object does not exist, or operation cannot be performed.",
@@ -276,9 +276,9 @@ public class ShowScopeSignatureTest extends MeasuredCellsTestSupport {
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 6 : SQL compilation "
                 + "error: | Object does not exist, or operation cannot be performed.",
             "BEGIN SHOW TABLES IN nosuch_zq7 (x); END;");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v1 AS SELECT 1 AS a");
         assertShape(
             "REFUSED SQL compilation error: | Must specify the full search path starting from database for V1",
@@ -323,7 +323,7 @@ public class ShowScopeSignatureTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterEveryListing() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "created_on:TIMESTAMP_LTZ, name:VARCHAR(16777216), reserved:VARCHAR(16777216), "
@@ -549,9 +549,9 @@ public class ShowScopeSignatureTest extends MeasuredCellsTestSupport {
 
     @Test
     public void columnAndKeyListings() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v1 AS SELECT 1 AS a");
         assertShape(
             "table_name:VARCHAR(16777216), schema_name:VARCHAR(16777216), column_name:VARCHAR(16777216), "
@@ -621,9 +621,9 @@ public class ShowScopeSignatureTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theListingsModifiersAndTheClassListings() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v1 AS SELECT 1 AS a");
         assertShape(
             "REFUSED SQL compilation error: | Object does not exist, or operation cannot be performed.",

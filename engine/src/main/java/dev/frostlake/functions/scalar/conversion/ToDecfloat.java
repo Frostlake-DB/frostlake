@@ -56,12 +56,16 @@ import java.util.List;
  * many arguments; neither reaches a row.
  */
 public class ToDecfloat extends BuiltInFunction {
+    /** The refusal of a VARIANT's DOUBLE. */
+    public static final String NO_VARIANT_DOUBLE = "DecFloat not supported";
+
     public ToDecfloat() { super("TO_DECFLOAT", NumericType.DECFLOAT); }
 
     @Override
     public Object evaluate(final List<Object> args) {
         final Object value = args.get(0);
-        if (value == null) return null;
+        // A NULL format answers NULL as a NULL value does, the bare NULL literal being refused at compile time.
+        if (anyNull(args)) return null;
         if (value instanceof Boolean) {
             return ((Boolean) value).booleanValue() ? BigDecimal.ONE : BigDecimal.ZERO;
         }
@@ -71,7 +75,7 @@ public class ToDecfloat extends BuiltInFunction {
         if (value instanceof VariantValue) {
             return fromVariant((VariantValue) value);
         }
-        if (args.size() > 1 && args.get(1) != null) {
+        if (args.size() > 1) {
             final Double formatted = ToDouble.formatted(value.toString(), args.get(1).toString(),
                 NumericFormatModel.DECFLOAT);
             // The model reads the text as a double; its shortest text is the decimal the text wrote.
@@ -93,7 +97,7 @@ public class ToDecfloat extends BuiltInFunction {
                 return node.booleanValue() ? BigDecimal.ONE : BigDecimal.ZERO;
             }
             if (node.isDouble() || node.isFloat()) {
-                throw new RuntimeException("DecFloat not supported");
+                throw new RuntimeException(NO_VARIANT_DOUBLE);
             }
             if (node.isNumber()) {
                 return Decfloats.held(node.decimalValue());
@@ -111,9 +115,13 @@ public class ToDecfloat extends BuiltInFunction {
 
     /** A decimal text, trimmed, as a DECFLOAT holds it; null when it spells no number — NaN and inf included. */
     private static BigDecimal parsed(final String text) {
+        final BigDecimal spelled = DecimalText.spelled(text.trim());
+        if (spelled == null) {
+            return null;
+        }
         try {
-            return Decfloats.held(DecimalText.parse(text.trim()));
-        } catch (final NumberFormatException | DecfloatRangeException unreadable) {
+            return Decfloats.held(spelled);
+        } catch (final DecfloatRangeException unreadable) {
             return null;
         }
     }

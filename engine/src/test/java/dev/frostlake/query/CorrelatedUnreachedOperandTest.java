@@ -15,16 +15,19 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * An outer name standing where the statistics prove no row reads it correlates nothing: an argument of
- * COALESCE, NVL or IFNULL after one that holds no NULL, the third argument of NVL2 beside a first that holds
- * none, and the branch of IFF or of a searched CASE that a settled condition leaves out. Over a g.id holding
- * no NULL, {@code COALESCE(g.id, fz.id) = 5} filters g alone, where GREATEST, the outer name written first
- * and a column holding a NULL keep the correlation and its refusal. Every cell is live-verified.
+ * An outer name standing where no row reads it and one a row may reach are computed alike, for each outer row: an
+ * argument of COALESCE, NVL or IFNULL after one that holds no NULL, the third argument of NVL2 beside a first that
+ * holds none, the branch of IFF or of a searched CASE that a settled condition leaves out, GREATEST, the outer name
+ * written first and a column holding a NULL. Over a g.id holding no NULL, {@code COALESCE(g.id, fz.id) = 5} filters g
+ * alone. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedUnreachedOperandTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -67,14 +70,14 @@ public class CorrelatedUnreachedOperandTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void anOperandARowMayReachKeepsTheRefusal() {
+    public void anOperandARowMayReachIsAnswered() {
         assertCells(new String[][] {
             {"SELECT id, (SELECT SUM(v) FROM g WHERE GREATEST(g.id, fz.id) = 5) FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|50 ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT SUM(v) FROM g WHERE COALESCE(fz.id, g.id) = 5) FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|110 ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT SUM(v) FROM gn WHERE COALESCE(gn.id, fz.id) = 5) FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|110 ;; 7|50", ENGINE_ONLY},
         });
     }
 }

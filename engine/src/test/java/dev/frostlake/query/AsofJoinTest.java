@@ -203,6 +203,8 @@ public class AsofJoinTest extends BaseDatabaseTest {
             """);
         assertEquals(4, offsetAlias.getRowCount());
         assertEquals(6, offsetAlias.getColumnCount());
+        // With no ON, each left row takes the nearest earlier right row of the whole table.
+        assertEquals("1|10|100|1|5|1 ;; 1|20|200|1|15|2 ;; 2|10|300|1|5|1 ;; 3|10|400|1|5|1", rowsInAnyOrder(offsetAlias));
         // LIMIT is not a general identifier in this grammar, so the right side is referenced by its
         // UNIQUE bare column (a bare `t` is "ambiguous column name 'T'" live, and `r.t` is an
         // invalid identifier — an alias REPLACES the table name, in ASOF joins like everywhere
@@ -213,6 +215,8 @@ public class AsofJoinTest extends BaseDatabaseTest {
             """);
         assertEquals(4, limitAlias.getRowCount());
         assertEquals(6, limitAlias.getColumnCount());
+        // Every w is below every q.t, so each left row takes the largest w.
+        assertEquals("1|10|100|2|50|4 ;; 1|20|200|2|50|4 ;; 2|10|300|2|50|4 ;; 3|10|400|2|50|4", rowsInAnyOrder(limitAlias));
     }
 
     @Test
@@ -248,36 +252,48 @@ public class AsofJoinTest extends BaseDatabaseTest {
     @Test
     public void matchConditionIsMandatoryAndOnlyTheBareAsofSpellingExists() {
         logger.info("ASOF JOIN requires MATCH_CONDITION and rejects LEFT/RIGHT/INNER modifiers");
-        // Live Snowflake: `ASOF JOIN r ON …` (no MATCH_CONDITION) is a syntax error there.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT q.k FROM q ASOF JOIN r ON q.k = r.k");
-            }
-        });
+        // Live Snowflake: `ASOF JOIN r ON …` (no MATCH_CONDITION) is a syntax error there, and so is whatever
+        // else stands where the clause belongs.
+        final String[][] missing = {
+            {"SELECT q.k FROM q ASOF JOIN r ON q.k = r.k", "position 30 unexpected 'ON'."},
+            {"SELECT q.k FROM q ASOF JOIN r USING (k)", "position 30 unexpected 'USING'."},
+            {"SELECT q.k FROM q ASOF JOIN r", "position 29 unexpected '<EOF>'."},
+            {"SELECT q.k FROM q ASOF JOIN r rr WHERE q.k = 1", "position 33 unexpected 'WHERE'."},
+            {"SELECT q.k FROM q ASOF JOIN r ORDER BY 1", "position 30 unexpected 'ORDER'."},
+        };
+        for (final String[] cell : missing) {
+            assertEquals("SQL compilation error:\nsyntax error line 1 at " + cell[1],
+                assertThrows(RuntimeException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        engine.executeQuery(cell[0]);
+                    }
+                }).getMessage(), cell[0]);
+        }
         // Live Snowflake: "syntax error … unexpected 'ASOF'" for LEFT / RIGHT / INNER ASOF JOIN.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 23 unexpected 'ASOF'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(
                     "SELECT q.k FROM q LEFT ASOF JOIN r MATCH_CONDITION (q.t >= r.t) ON q.k = r.k");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 24 unexpected 'ASOF'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(
                     "SELECT q.k FROM q INNER ASOF JOIN r MATCH_CONDITION (q.t >= r.t) ON q.k = r.k");
             }
-        });
+        }).getMessage());
         // And MATCH_CONDITION must PRECEDE the ON clause (`ON … MATCH_CONDITION (…)` is a syntax error).
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 30 unexpected 'ON'.\n"
+            + "syntax error line 1 at position 59 unexpected '('.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(
                     "SELECT q.k FROM q ASOF JOIN r ON q.k = r.k MATCH_CONDITION (q.t >= r.t)");
             }
-        });
+        }).getMessage());
     }
 
     @Test

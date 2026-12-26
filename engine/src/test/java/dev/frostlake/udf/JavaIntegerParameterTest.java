@@ -265,8 +265,7 @@ public class JavaIntegerParameterTest extends MeasuredCellsTestSupport {
             "Function FRS successfully created.",
             "CREATE OR REPLACE FUNCTION frs(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'H.f' AS $$ class H "
                 + "{ public static short f(int x) { return (short) x; } } $$");
-        answer(
-            "SELECT frs(5), TYPEOF(frs(5)::VARIANT)");
+        assertEngineAnswer("5|INTEGER", "SELECT frs(5), TYPEOF(frs(5)::VARIANT)");
         assertAnswer(
             "REFUSED Snowflake type FIXED[SB16](38,0){nullable} is not supported for Java return type double in "
                 + "function FRD with handler H.f",

@@ -19,8 +19,10 @@ package dev.frostlake.metastore;
 import java.util.ArrayList;
 import java.util.HashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * What a statement the write-ahead log keeps read of its own identity: the session it ran in (CURRENT_SESSION), its
@@ -32,6 +34,9 @@ import java.util.Map;
  * it answers one value for many rows and for every statement of a block until the identity moves on. The replay
  * meets its own values in the same order and puts the first one recorded in place of the first one it meets, the
  * second in place of the second, and so on, however many times it asks.
+ *
+ * <p>The setting a statement's correlated subqueries are judged by is kept the same way, so a log written under one
+ * setting replays alike on an engine started with the other.
  */
 public final class StatementAnswers {
 
@@ -45,7 +50,124 @@ public final class StatementAnswers {
     /** Stands for a null answer as a key of the replay's map: no answer has this text. */
     private static final String NULL_ANSWER = "\u0000null";
 
+    /** Begins the identities that hold what a statement read of files, each read in its place, equal ones too. */
+    private static final String READ = "READ ";
+
     private StatementAnswers() {
+    }
+
+    /** Whether the calling thread records its statement's answers. */
+    public static boolean isRecording() {
+        return RECORDING.get() != null;
+    }
+
+    /**
+     * Records what a statement read of a kind, after what it read of that kind before.
+     *
+     * @param kind  the kind
+     * @param value what stands for what it read
+     */
+    public static void appendRead(final String kind, final String value) {
+        final Map<String, List<String>> recording = RECORDING.get();
+        if (recording != null) {
+            append(recording, READ + kind, value);
+        }
+    }
+
+    private static void append(final Map<String, List<String>> into, final String identity, final String value) {
+        List<String> values = into.get(identity);
+        if (values == null) {
+            values = new ArrayList<String>();
+            into.put(identity, values);
+        }
+        values.add(value);
+    }
+
+    /**
+     * What a replayed statement first read next of a kind.
+     *
+     * @param kind   the kind
+     * @param repeat whether a read past the last recorded one is that one again
+     * @return what {@link #appendRead} was given, or null where no replay runs or nothing is left
+     */
+    public static String nextRead(final String kind, final boolean repeat) {
+        final Map<String, List<String>> replay = REPLAYING.get();
+        final List<String> recorded = replay == null ? null : replay.get(READ + kind);
+        if (recorded == null) {
+            return null;
+        }
+        final Map<String, String> met = replacedOf(READ + kind);
+        final int at = met.size();
+        if (at >= recorded.size()) {
+            return repeat ? recorded.get(recorded.size() - 1) : null;
+        }
+        met.put(String.valueOf(at), null);
+        return recorded.get(at);
+    }
+
+    /**
+     * How many reads of each kind the statement being recorded has made so far, for {@link #dropReadsAfter}.
+     *
+     * @return the counts; empty when nothing is being recorded
+     */
+    public static Map<String, Integer> readsSoFar() {
+        final Map<String, Integer> counts = new HashMap<String, Integer>();
+        final Map<String, List<String>> recording = RECORDING.get();
+        if (recording != null) {
+            for (final Map.Entry<String, List<String>> identity : recording.entrySet()) {
+                if (identity.getKey().startsWith(READ)) {
+                    counts.put(identity.getKey(), Integer.valueOf(identity.getValue().size()));
+                }
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Forgets the reads made since {@link #readsSoFar} answered {@code counts}.
+     *
+     * @param counts what {@link #readsSoFar} answered
+     * @return the reads forgotten, but for those made before too
+     */
+    public static Map<String, List<String>> dropReadsAfter(final Map<String, Integer> counts) {
+        final Map<String, List<String>> dropped = new LinkedHashMap<String, List<String>>();
+        final Map<String, List<String>> recording = RECORDING.get();
+        if (recording != null) {
+            for (final Map.Entry<String, List<String>> identity : recording.entrySet()) {
+                if (!identity.getKey().startsWith(READ)) {
+                    continue;
+                }
+                final Integer count = counts.get(identity.getKey());
+                final List<String> values = identity.getValue();
+                final List<String> later = values.subList(count == null ? 0 : count.intValue(), values.size());
+                final List<String> gone = new ArrayList<String>(later);
+                later.clear();
+                gone.removeAll(values);
+                dropped.put(identity.getKey(), gone);
+            }
+        }
+        return dropped;
+    }
+
+    /**
+     * The names among a statement's reads of those that begin with a mark.
+     *
+     * @param answers what the statement recorded
+     * @param mark    the mark
+     * @return the names after the mark, each once
+     */
+    public static List<String> readFiles(final Map<String, List<String>> answers, final char mark) {
+        final Set<String> names = new LinkedHashSet<String>();
+        for (final Map.Entry<String, List<String>> identity : answers.entrySet()) {
+            if (identity.getKey().startsWith(READ)) {
+                for (final String value : identity.getValue()) {
+                    if (value.charAt(0) == mark) {
+                        names.add(value.substring(1));
+                    }
+                }
+            }
+        }
+        return new ArrayList<String>(names);
     }
 
     /** Starts recording the calling thread's answers, for a statement the log may keep. */
@@ -106,7 +228,11 @@ public final class StatementAnswers {
         }
         for (final Map.Entry<String, List<String>> identity : apart.entrySet()) {
             for (final String value : identity.getValue()) {
-                recordValue(displaced, identity.getKey(), value);
+                if (identity.getKey().startsWith(READ)) {
+                    append(displaced, identity.getKey(), value);
+                } else {
+                    recordValue(displaced, identity.getKey(), value);
+                }
             }
         }
     }
@@ -131,7 +257,7 @@ public final class StatementAnswers {
      * What an identity answers: the value it answered when the statement first ran, while the statement replays;
      * otherwise the value it has, which a recorded statement notes.
      *
-     * @param identity the identity, CURRENT_SESSION, CURRENT_TRANSACTION or LAST_QUERY_ID(n)
+     * @param identity the identity, CURRENT_SESSION, CURRENT_TRANSACTION or LAST_QUERY_ID(n), or a setting's name
      * @param value    the value it has now, or null
      * @return the value to answer, or null
      */

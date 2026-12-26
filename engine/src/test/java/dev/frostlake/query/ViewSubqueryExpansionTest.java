@@ -16,14 +16,17 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A view over a correlated subquery the account cannot evaluate is judged where the reading statement reaches the
- * subquery's column (live-verified): a statement that reads the column is refused in the view's name, under a
- * constant-false WHERE or HAVING and a LIMIT 0 too, while a row the statement's own filter drops and a column it
- * does not read raise nothing. A view read through another view is named by the outer one.
+ * A view over a correlated subquery is computed for each row the reading statement keeps: a statement that reads the
+ * subquery's column, under a constant-false WHERE or HAVING and a LIMIT 0 too, one whose own filter drops rows, one
+ * that does not read the column, and a view read through another view. The cells asserted as the engine's answer are
+ * its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ViewSubqueryExpansionTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -34,26 +37,20 @@ public class ViewSubqueryExpansionTest extends MeasuredCellsTestSupport {
             + "FROM u51");
         assertCells(new String[][] {
             {"SELECT * FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"SELECT COUNT(y) FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "2", ENGINE_ONLY},
             {"SELECT * FROM v51 WHERE y IS NULL",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT * FROM v51 WHERE FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"EXPLAIN SELECT * FROM v51 WHERE FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|null|null|null|null ;; 1|1|[0]|Generator|null|null|0|null|null|null", ENGINE_ONLY},
             {"SELECT * FROM v51 LIMIT 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE id > 5",
                 ""},
             {"SELECT COUNT(*) FROM v51",
@@ -63,32 +60,25 @@ public class ViewSubqueryExpansionTest extends MeasuredCellsTestSupport {
             {"SELECT * FROM v51 WHERE id > 5",
                 ""},
             {"SELECT * FROM v51 WHERE id = 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "1|10", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE id < 0",
                 ""},
             {"SELECT y FROM v51 WHERE 1 = 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 LIMIT 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM v51 WHERE FALSE",
                 ""},
             {"SELECT id FROM v51 LIMIT 0",
                 ""},
             {"SELECT * FROM (SELECT * FROM v51)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"SELECT y FROM (SELECT * FROM v51)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "10 ;; 20", ENGINE_ONLY},
             {"SELECT id FROM v51 ORDER BY y",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT id FROM v51 WHERE y > 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM v51 WHERE FALSE",
                 "0"},
             {"SELECT COUNT(y) FROM v51 WHERE id > 5",
@@ -98,8 +88,7 @@ public class ViewSubqueryExpansionTest extends MeasuredCellsTestSupport {
             {"SELECT y FROM v51 WHERE id > 5 OR id < 0",
                 ""},
             {"SELECT y FROM v51 WHERE id > 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "20", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE id IS NULL",
                 ""},
             {"SELECT y FROM v51 WHERE id IN (7, 8)",
@@ -109,16 +98,13 @@ public class ViewSubqueryExpansionTest extends MeasuredCellsTestSupport {
             {"SELECT y FROM v51 WHERE id BETWEEN 5 AND 9",
                 ""},
             {"SELECT y FROM v51 WHERE NULL",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM v51 GROUP BY id HAVING MAX(y) > 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE id + 0 > 5",
                 ""},
             {"SELECT id FROM v51 WHERE EXISTS (SELECT 1 FROM v51 z WHERE z.y = 1)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE id > 5 LIMIT 0",
                 ""},
         });
@@ -136,61 +122,51 @@ public class ViewSubqueryExpansionTest extends MeasuredCellsTestSupport {
             + "FROM e51");
         assertCells(new String[][] {
             {"SELECT * FROM w51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: W51"},
+                "1|10 ;; 2|20", ENGINE_ONLY},
             {"SELECT y FROM w51 WHERE id > 5",
                 ""},
             {"SELECT * FROM w51 WHERE FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: W51"},
+                "", ENGINE_ONLY},
             {"SELECT * FROM ve51",
                 ""},
             {"SELECT * FROM ve51 WHERE FALSE",
                 ""},
             {"EXPLAIN SELECT * FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|U51.ID, (SELECT v FROM u51 x WHERE x.id = u51.id)|null|null|null ;; "
+                + "1|1|[0]|TableScan|TEST_DB.TEST_SCHEMA.U51|null|ID|1|1|1024", ENGINE_ONLY},
             {"EXPLAIN SELECT y FROM v51 LIMIT 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "null|null|null|GlobalStats|null|null|null|0|0|0 ;; "
+                + "1|0|null|Result|null|null|null|null|null|null ;; 1|1|[0]|Limit|null|null|rowCount: "
+                + "0|null|null|null ;; 1|2|[1]|Generator|null|null|0|null|null|null", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE id > 5 AND FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE FALSE AND id = 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 WHERE FALSE OR id > 5",
                 ""},
             {"SELECT y FROM v51 WHERE TRUE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "10 ;; 20", ENGINE_ONLY},
             {"SELECT TOP 0 y FROM v51",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 FETCH FIRST 0 ROWS ONLY",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT y FROM v51 LIMIT 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "10", ENGINE_ONLY},
             {"SELECT y FROM v51 LIMIT 0 OFFSET 0",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM (SELECT y FROM v51) WHERE FALSE",
                 "0"},
             {"SELECT 1 WHERE EXISTS (SELECT y FROM v51 WHERE FALSE)",
                 ""},
             {"SELECT y FROM v51 UNION ALL SELECT 1 WHERE FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "10 ;; 20", ENGINE_ONLY},
             {"SELECT a.y FROM v51 a JOIN u51 b ON a.id = b.id WHERE a.id > 5",
                 ""},
             {"SELECT (SELECT COUNT(y) FROM v51)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "2", ENGINE_ONLY},
             {"SELECT y FROM v51 HAVING FALSE",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside VIEW "
-                + "object: V51"},
+                "", ENGINE_ONLY},
             {"SELECT id, y FROM v51 WHERE id = 3",
                 ""},
         });

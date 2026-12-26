@@ -143,13 +143,13 @@ public class CallArgumentNameTest extends MeasuredCellsTestSupport {
     @Test
     public void lambdasContextWordsAndUnitPlaces() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO nb_t VALUES (1)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE SEQUENCE nb_seq");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE nb_p1(a INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN NVL(a, "
                     + "nosuch_var_x9); END $$");
             assertAnswer(
@@ -243,11 +243,11 @@ public class CallArgumentNameTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 23 | invalid identifier 'NOSUCH_VAR_X9'",
                 "BEGIN LET v INT := ABS(nosuch_var_x9); RETURN v; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_p1(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS nb_f1(INT)");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS nb_seq");
         }
     }
@@ -255,13 +255,13 @@ public class CallArgumentNameTest extends MeasuredCellsTestSupport {
     @Test
     public void sequencesContainersBindsAndCalls() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO nb_t VALUES (1)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE SEQUENCE nb_seq");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE nb_p1(a INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN NVL(a, "
                     + "nosuch_var_x9); END $$");
             assertAnswer(
@@ -361,11 +361,11 @@ public class CallArgumentNameTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 25 | invalid identifier 'NOSUCH_VAR_X9'",
                 "BEGIN RETURN NVL(1, 2) + nosuch_var_x9; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nb_p1(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS nb_f1(INT)");
-            answer(
+            engine.execute(
                 "DROP SEQUENCE IF EXISTS nb_seq");
         }
     }

@@ -47,7 +47,7 @@
         {"sql": "INSERT INTO m1 VALUES (1), (2)"},
         {"sql": "ALTER TABLE test_schema.m1 RENAME TO s2.m2"},
         {"sql": "SELECT COUNT(*) FROM s2.m2", "expect": {"value": "2"}},
-        {"sql": "SELECT COUNT(*) FROM test_schema.m1", "expect": {"error": {}}}
+        {"sql": "SELECT COUNT(*) FROM test_schema.m1", "expect": {"error": {"messageContains": "M1' does not exist or not authorized"}}}
       ]
     },
     {
@@ -66,7 +66,8 @@
       "steps": [
         {"sql": "CREATE SCHEMA s2"},
         {"sql": "USE SCHEMA test_schema"},
-        {"sql": "ALTER TABLE IF EXISTS test_schema.nope RENAME TO s2.whatever"}
+        {"sql": "ALTER TABLE IF EXISTS test_schema.nope RENAME TO s2.whatever"},
+        {"sql": "SHOW TABLES IN SCHEMA test_db.s2", "expect": {"rowCount": 0}}
       ]
     },
     {

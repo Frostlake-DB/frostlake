@@ -18,7 +18,7 @@
     {
       "name": "execute-immediate-with-bind-var",
       "steps": [
-        {"sql": "DECLARE dyn_sql STRING DEFAULT 'SELECT 1 as c'; BEGIN   EXECUTE IMMEDIATE :dyn_sql;   RETURN dyn_sql; END"}
+        {"sql": "DECLARE dyn_sql STRING DEFAULT 'SELECT 1 as c'; BEGIN   EXECUTE IMMEDIATE :dyn_sql;   RETURN dyn_sql; END", "expect": {"value": "SELECT 1 as c"}}
       ]
     },
     {

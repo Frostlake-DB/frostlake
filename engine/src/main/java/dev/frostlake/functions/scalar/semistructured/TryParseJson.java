@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar.semistructured;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.scalar.JsonTypeHelper;
 import dev.frostlake.types.VariantType;
@@ -39,6 +40,7 @@ public class TryParseJson extends BuiltInFunction {
         // 'null' parses to the VARIANT JSON null, exactly as PARSE_JSON does — live:
         // TYPEOF(TRY_PARSE_JSON('null')) = 'NULL_VALUE', not SQL NULL.
         if (input.equalsIgnoreCase("null")) return VariantValue.of("null");
+        QueryMemory.requireRoomForParts(input, ",");
         // Parse leniently (Snowflake tolerates \' and invalid backslash escapes such as a regex \d);
         // TRY_ variant returns NULL when it still cannot be parsed.
         final JsonNode node = JsonTypeHelper.parseLenient(input, duplicateKeys);

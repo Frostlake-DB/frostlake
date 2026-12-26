@@ -30,6 +30,7 @@ import java.sql.Statement;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A connection with autocommit off keeps its transaction open when a statement fails in it: the failed statement's own
@@ -69,8 +70,12 @@ public class AutoCommitOffFailureTest {
         return ids.toString();
     }
 
-    private void fails(final String sql) {
-        assertThrows(SQLException.class, new Executable() {
+    /**
+     * Run {@code sql}, which must fail with {@code code} and a message that starts with {@code expected} — a starting
+     * text, because a missing-object refusal goes on to name the session's role.
+     */
+    private void fails(final String sql, final int code, final String expected) {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 try (Statement statement = connection.createStatement()) {
@@ -78,6 +83,8 @@ public class AutoCommitOffFailureTest {
                 }
             }
         }, sql);
+        assertTrue(refused.getMessage().startsWith(expected), refused.getMessage());
+        assertEquals(code, refused.getErrorCode(), refused.getMessage());
     }
 
     @Test
@@ -86,7 +93,8 @@ public class AutoCommitOffFailureTest {
         try (Statement statement = connection.createStatement()) {
             statement.execute("INSERT INTO tx VALUES (1)");
         }
-        fails("SELECT * FROM nosuch");
+        fails("SELECT * FROM nosuch", 2003,
+            "SQL compilation error:\nObject 'NOSUCH' does not exist or not authorized.");
         try (Statement statement = connection.createStatement()) {
             statement.execute("INSERT INTO tx VALUES (2)");
         }
@@ -100,8 +108,10 @@ public class AutoCommitOffFailureTest {
         try (Statement statement = connection.createStatement()) {
             statement.execute("INSERT INTO tx VALUES (3)");
         }
-        fails("INSERT INTO tx VALUES ('x')");
-        fails("DROP TABLE nosuch");
+        fails("INSERT INTO tx VALUES ('x')", 100038,
+            "DML operation to table TX failed on column ID with error: Numeric value 'x' is not recognized");
+        fails("DROP TABLE nosuch", 2003,
+            "SQL compilation error:\nTable 'D.PUBLIC.NOSUCH' does not exist or not authorized.");
         try (Statement statement = connection.createStatement()) {
             statement.execute("INSERT INTO tx VALUES (4)");
         }
@@ -109,7 +119,8 @@ public class AutoCommitOffFailureTest {
         try (Statement statement = connection.createStatement()) {
             statement.execute("INSERT INTO tx VALUES (5)");
         }
-        fails("CREATE VIEW vbad AS SELECT nosuch FROM tx");
+        fails("CREATE VIEW vbad AS SELECT nosuch FROM tx", 904,
+            "SQL compilation error: error line 1 at position 27\ninvalid identifier 'NOSUCH'");
         connection.commit();
         assertEquals("5", ids());
     }

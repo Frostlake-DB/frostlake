@@ -40,7 +40,7 @@ import java.util.List;
  * AST builder folds them from the left.
  *
  * <p>A parenthesized operand is never taken apart, and neither is a LIKE pattern followed by ESCAPE, or BETWEEN's
- * lower bound. One parenthesized value before IN, or on each side of a comparison, is that value and no row:
+ * lower bound. One parenthesized value before IN, or on either side of a comparison, is that value and no row:
  * {@code (1 = 1) IN (TRUE)} is TRUE and {@code (n) IN (SELECT …)} is an ordinary IN.
  *
  * <p>A LIKE ANY, LIKE ALL or ILIKE ANY without ESCAPE takes a VALUE as its pattern list, so the value operators
@@ -163,16 +163,6 @@ public final class ComparisonLevelChain {
         return null;
     }
 
-    /**
-     * The one value a parenthesized list of one holds: before IN, the tuple spellings of IN read it as a scalar.
-     *
-     * @param list the list
-     * @return its value, or null when it holds more than one
-     */
-    static FrostlakeParser.ExpressionContext soleValue(final FrostlakeParser.ExpressionListContext list) {
-        return list != null && list.expression().size() == 1 ? list.expression(0) : null;
-    }
-
     private static void flatten(final FrostlakeParser.ExpressionContext node,
                                 final List<FrostlakeParser.ExpressionContext> out) {
         final FrostlakeParser.ExpressionContext left = leftOperand(node);
@@ -180,11 +170,7 @@ public final class ComparisonLevelChain {
             out.add(node);
             return;
         }
-        if (parenthesizedLeft(node) != null) {
-            out.add(left);
-        } else {
-            flatten(left, out);
-        }
+        flatten(left, out);
         out.add(node);
         final FrostlakeParser.ExpressionContext right = rightOperand(node);
         if (right == null) {
@@ -230,28 +216,7 @@ public final class ComparisonLevelChain {
             return ((FrostlakeParser.ScalarRowComparisonExprContext) node).expression(0);
         }
         final FrostlakeParser.LikeAnyAllExprContext listBase = valueOperandBase(node);
-        return listBase != null ? listBase.expression(0) : parenthesizedLeft(node);
-    }
-
-    /**
-     * The value a step's parenthesized list of one holds on its left: one value before IN, in any of the tuple
-     * spellings, or on each side of a parenthesized comparison. Null for every other node.
-     */
-    private static FrostlakeParser.ExpressionContext parenthesizedLeft(final FrostlakeParser.ExpressionContext node) {
-        if (node instanceof FrostlakeParser.TupleInFlatListExprContext) {
-            return soleValue(((FrostlakeParser.TupleInFlatListExprContext) node).expressionList(0));
-        }
-        if (node instanceof FrostlakeParser.TupleInListExprContext) {
-            return soleValue(((FrostlakeParser.TupleInListExprContext) node).expressionList());
-        }
-        if (node instanceof FrostlakeParser.TupleInSubqueryExprContext) {
-            return soleValue(((FrostlakeParser.TupleInSubqueryExprContext) node).expressionList());
-        }
-        if (node instanceof FrostlakeParser.RowComparisonExprContext) {
-            final FrostlakeParser.RowComparisonExprContext row = (FrostlakeParser.RowComparisonExprContext) node;
-            return soleValue(row.right) != null ? soleValue(row.left) : null;
-        }
-        return null;
+        return listBase != null ? listBase.expression(0) : null;
     }
 
     /** The operand a step takes on its right, or null when it takes none. */
@@ -271,20 +236,25 @@ public final class ComparisonLevelChain {
         if (node instanceof FrostlakeParser.BetweenExprContext) {
             return ((FrostlakeParser.BetweenExprContext) node).expression(2);
         }
-        if (node instanceof FrostlakeParser.RowComparisonExprContext && parenthesizedLeft(node) != null) {
-            return soleValue(((FrostlakeParser.RowComparisonExprContext) node).right);
-        }
         return null;
     }
 
     /**
-     * Whether a step's right operand is taken whole: a parenthesized one, and a LIKE pattern an ESCAPE follows —
-     * the pattern the grammar read up to the ESCAPE stays that LIKE's own.
+     * The operand a step takes on its right when the operators written after that operand follow the step's own, or
+     * null for a step that takes none or takes it whole.
+     *
+     * @param node the parsed expression
+     * @return the operand, or null
+     */
+    static FrostlakeParser.ExpressionContext openRightOperand(final FrostlakeParser.ExpressionContext node) {
+        return rightStaysWhole(node) ? null : rightOperand(node);
+    }
+
+    /**
+     * Whether a step's right operand is taken whole: a LIKE pattern an ESCAPE follows — the pattern the grammar
+     * read up to the ESCAPE stays that LIKE's own.
      */
     private static boolean rightStaysWhole(final FrostlakeParser.ExpressionContext node) {
-        if (node instanceof FrostlakeParser.RowComparisonExprContext) {
-            return true;
-        }
         if (node instanceof FrostlakeParser.LikeAnyAllSingleExprContext) {
             return ((FrostlakeParser.LikeAnyAllSingleExprContext) node).esc != null;
         }

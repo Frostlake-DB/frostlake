@@ -61,12 +61,12 @@
     {"name": "ln-negative-throws-error", "steps": [
       {"sql": "CREATE TABLE test_numbers (id INTEGER, value NUMBER(10,5))"},
       {"sql": "INSERT INTO test_numbers VALUES (2, -5.7)"},
-      {"sql": "SELECT LN(value) as ln_val FROM test_numbers WHERE id = 2", "expect": {"error": {}}}
+      {"sql": "SELECT LN(value) as ln_val FROM test_numbers WHERE id = 2", "expect": {"error": {"messageContains": "Invalid floating point operation: log(e,-5.7)"}}}
     ]},
     {"name": "ln-zero-throws-error", "steps": [
       {"sql": "CREATE TABLE test_numbers (id INTEGER, value NUMBER(10,5))"},
       {"sql": "INSERT INTO test_numbers VALUES (3, 0)"},
-      {"sql": "SELECT LN(value) as ln_val FROM test_numbers WHERE id = 3", "expect": {"error": {}}}
+      {"sql": "SELECT LN(value) as ln_val FROM test_numbers WHERE id = 3", "expect": {"error": {"messageContains": "Invalid floating point operation: log(e,0)"}}}
     ]},
     {"name": "log-base10", "steps": [
       {"sql": "CREATE TABLE test_numbers (id INTEGER, value NUMBER(10,5))"},
@@ -90,7 +90,7 @@
     {"name": "sign-abs-combination", "steps": [
       {"sql": "CREATE TABLE test_numbers (id INTEGER, value NUMBER(10,5))"},
       {"sql": "INSERT INTO test_numbers VALUES (2, -5.7)"},
-      {"sql": "SELECT SIGN(value) * ABS(value) as result FROM test_numbers WHERE id = 2", "expect": {"value": "-5.7"}}
+      {"sql": "SELECT SIGN(value) * ABS(value) as result FROM test_numbers WHERE id = 2", "expect": {"value": "-5.70000"}}
     ]},
     {"name": "trunc-vs-round", "steps": [
       {"sql": "SELECT TRUNC(10.9) as trunc_val, ROUND(10.9) as round_val", "expect": {"rows": [["10", "11"]]}}

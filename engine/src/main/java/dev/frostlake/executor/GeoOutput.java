@@ -36,7 +36,8 @@ import java.util.ServiceLoader;
  * it ({@code 0101000020E6100000…}). A GEOGRAPHY follows GEOGRAPHY_OUTPUT_FORMAT and a GEOMETRY
  * GEOMETRY_OUTPUT_FORMAT alone. Without a writer on the class path a value stays GeoJSON. A GEOMETRY's GeoJSON is
  * text whose numbers are each a DOUBLE in the fifteen-decimal form, {@code 1.000000000000000e+00}, where a
- * GEOGRAPHY's keeps its numbers as written.
+ * GEOGRAPHY's keeps its numbers as written but spells a DOUBLE coordinate (one ST_MAKEPOINT, ST_CENTROID or a WKB
+ * made) in the same fifteen-decimal form.
  */
 public final class GeoOutput {
 
@@ -62,13 +63,12 @@ public final class GeoOutput {
      * A value in the output format the session set for its kind.
      *
      * @param value the value
-     * @return a GEOGRAPHY itself and a GEOMETRY's text for GeoJSON, the text for WKT and EWKT, the bytes for WKB and
-     *     EWKB
+     * @return the GeoJSON text for GeoJSON, the text for WKT and EWKT, the bytes for WKB and EWKB
      */
     public static Object rendered(final GeoValue value) {
         final String format = SessionOutputFormats.geo(value.isGeography());
         if (SessionOutputFormats.GEOJSON.equals(format)) {
-            return value.isGeography() ? value : geoJsonText(value);
+            return geoJsonText(value);
         }
         final GeoWriter written = writer();
         if (written == null) {
@@ -89,13 +89,14 @@ public final class GeoOutput {
     }
 
     /**
-     * A value's GeoJSON as a client reads it: a GEOGRAPHY's as written, a GEOMETRY's with each number a DOUBLE.
+     * A value's GeoJSON as a client reads it: a GEOGRAPHY's numbers as written, each DOUBLE among them in the
+     * fifteen-decimal form; a GEOMETRY's with each number a DOUBLE in that form.
      *
      * @param value the value
      * @return its text
      */
     public static String geoJsonText(final GeoValue value) {
-        return value.isGeography() ? value.geoJson() : VariantJsonText.render(doubles(value.node()));
+        return VariantJsonText.render(value.isGeography() ? value.node() : doubles(value.node()));
     }
 
     /**

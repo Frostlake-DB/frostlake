@@ -16,8 +16,10 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.Row;
 
+import java.util.Arrays;
 import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
@@ -47,11 +49,17 @@ public final class PreparedKeyedValues {
      * @return the values by key
      */
     public static PreparedKeyedValues build(final List<Row> rows, final int width) {
+        QueryMemory.keepEntries(rows.size());
         final PreparedKeyedValues keyed = new PreparedKeyedValues(width);
         for (final Row row : rows) {
             final List<Object> key = PreparedKeySet.keyOf(row, width);
             if (key != null && KeyColumnKinds.note(keyed.kinds, key)) {
-                keyed.values.put(CorrelationKeys.canonical(key), row.getValue(width));
+                final List<String> form = CorrelationKeys.canonical(key);
+                if (keyed.values.containsKey(form)) {
+                    // Two groups whose keys equal one outer key: neither one's value is the aggregate over both.
+                    Arrays.fill(keyed.kinds, "");
+                }
+                keyed.values.put(form, row.getValue(width));
             }
         }
         return keyed;

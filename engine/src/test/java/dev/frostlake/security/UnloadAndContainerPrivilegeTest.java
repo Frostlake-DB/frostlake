@@ -87,8 +87,8 @@ public class UnloadAndContainerPrivilegeTest {
     public void anUnloadOfATableNeedsSelectOnIt() {
         engine.execute("GRANT USAGE ON DATABASE p TO ROLE reader_role");
         engine.execute("GRANT USAGE ON SCHEMA p.PUBLIC TO ROLE reader_role");
-        final String noSelect = "SQL access control error:|Insufficient privileges to operate on table 'SECRET'. Your "
-            + "primary role READER_ROLE must have SELECT granted on TABLE P.PUBLIC.SECRET.";
+        final String noSelect = "SQL compilation error:|Object 'SECRET' does not exist or not authorized. Your primary role "
+            + "READER_ROLE must have at least one privilege granted on TABLE SECRET.";
         assertEquals(noSelect, asReader("SELECT * FROM secret"));
         assertEquals(noSelect, asReader("COPY INTO @~/upt_leak1/ FROM secret"));
         assertEquals(noSelect, asReader("COPY INTO @~/upt_leak2/ FROM (SELECT * FROM secret)"));

@@ -103,7 +103,9 @@
       {"sql": "CREATE TABLE f3 (s VARCHAR)"},
       {"sql": "ALTER TABLE f3 ALTER COLUMN s SET MASKING POLICY mp1"},
       {"sql": "ALTER TABLE f3 ALTER COLUMN s SET MASKING POLICY mp1"},
-      {"sql": "ALTER TABLE f3 ALTER COLUMN s SET MASKING POLICY mp1 FORCE"}
+      {"sql": "ALTER TABLE f3 ALTER COLUMN s SET MASKING POLICY mp1 FORCE"},
+      {"sql": "INSERT INTO f3 VALUES ('plain')"},
+      {"sql": "SELECT s FROM f3", "expect": {"value": "***"}}
     ]}
   ]
 }

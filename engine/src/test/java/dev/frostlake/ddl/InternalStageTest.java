@@ -17,7 +17,10 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * CREATE STAGE with no URL makes an internal named stage (Snowflake's default when URL is omitted) — it must
@@ -28,13 +31,21 @@ public class InternalStageTest extends BaseDatabaseTest {
     @Test
     public void createInternalStageWithoutUrlSucceeds() {
         engine.execute("CREATE STAGE int_stage");
+        final ResultSet stages = engine.executeQuery("SHOW STAGES LIKE 'int_stage'");
+        assertEquals("INTERNAL", cell(stages, soleRowWhere(stages, "name", "int_stage"), "type"));
+        assertEquals("", cell(stages, soleRowWhere(stages, "name", "int_stage"), "url"));
         // The stage really exists — dropping it succeeds (a no-op create would make this DROP fail).
         engine.execute("DROP STAGE int_stage");
+        assertEquals(0, engine.executeQuery("SHOW STAGES LIKE 'int_stage'").getRowCount());
     }
 
     @Test
     public void externalStageWithUrlStillWorks() {
         engine.execute("CREATE STAGE ext_stage URL = 's3://bucket/path/'");
+        final ResultSet stages = engine.executeQuery("SHOW STAGES LIKE 'ext_stage'");
+        assertEquals("EXTERNAL", cell(stages, soleRowWhere(stages, "name", "ext_stage"), "type"));
+        assertEquals("s3://bucket/path/", cell(stages, soleRowWhere(stages, "name", "ext_stage"), "url"));
         engine.execute("DROP STAGE ext_stage");
+        assertEquals(0, engine.executeQuery("SHOW STAGES LIKE 'ext_stage'").getRowCount());
     }
 }

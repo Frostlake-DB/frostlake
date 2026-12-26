@@ -33,9 +33,9 @@ public class GeoCastTypingTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | invalid type [CAST('POINT(1 2)' AS GEOMETRY)] for parameter "
                 + "'TO_GEOMETRY'",
             "SELECT SYSTEM$TYPEOF('POINT(1 2)'::GEOMETRY), SYSTEM$TYPEOF(CAST('POINT(1 2)' AS GEOGRAPHY))");
-        answer("SELECT NULL::GEOMETRY AS g");
-        answer("SELECT NULL::GEOGRAPHY AS h");
-        answer("SELECT CAST(NULL AS GEOGRAPHY) AS h");
+        assertEngineAnswer("null", "SELECT NULL::GEOMETRY AS g");
+        assertEngineAnswer("null", "SELECT NULL::GEOGRAPHY AS h");
+        assertEngineAnswer("null", "SELECT CAST(NULL AS GEOGRAPHY) AS h");
         assertShape("REFUSED SQL compilation error: | invalid type [CAST('POINT(1 2)' AS GEOMETRY)] for parameter "
                 + "'TO_GEOMETRY'",
             "SELECT 'POINT(1 2)'::GEOMETRY AS g");

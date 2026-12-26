@@ -380,4 +380,20 @@ public class ToCharElementRunsTest extends MeasuredCellsTestSupport {
                 "000005"},
         });
     }
+
+    @Test
+    public void aTablesRowsJoinTheElementsOfAFieldAsAConstantDoes() {
+        engine.execute("CREATE OR REPLACE TABLE td (d DATE, t TIMESTAMP_NTZ)");
+        engine.execute("INSERT INTO td VALUES ('2005-04-05', '2005-04-05 17:08:09.123456')");
+        assertCells(new String[][] {
+            {"SELECT TO_CHAR(d, 'DDD'), TO_CHAR(t, 'HH24H'), TO_CHAR(d, 'MONMM'), TO_CHAR(d, 'DYDY'), TO_CHAR(t, 'AMPM'), "
+                + "TO_CHAR(t, 'FF9FF1'), TO_CHAR(d, 'YYYYYY') FROM td",
+                "005|017|April|Tuesday|PM|1|002005"},
+            {"SELECT TO_CHAR(d, 'MMMMMM'), TO_CHAR(t, 'MIMI'), TO_CHAR(d, 'MOMO'), TO_CHAR(t, 'HH12HH12AMPM'), "
+                + "TO_CHAR(d, 'MMMMMMMM'), TO_CHAR(d, 'YYYYYYYY') FROM td",
+                "April|0008|04|0005PM|April|00002005"},
+            {"SELECT TO_CHAR('2005-04-05'::DATE, 'DDD'), TO_CHAR('2005-04-05'::DATE, 'MONMM')",
+                "005|April"},
+        });
+    }
 }

@@ -19,13 +19,11 @@ package dev.frostlake.executor.commands;
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
-import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.UserLookup;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
-import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
 import dev.frostlake.metastore.model.Schema;
@@ -35,7 +33,7 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import java.util.ArrayList;
-import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import org.antlr.v4.runtime.Token;
@@ -226,9 +224,12 @@ final class UnmodelledListings {
         if (kept != null) {
             return new ResultSet(columns.getColumns(), kept);
         }
+        if (listing == ShowListing.CHANNELS) {
+            return new ResultSet(columns.getColumns(), channels(ctx, schemas));
+        }
         if (listing == ShowListing.SEMANTIC_VIEWS && schemas != null) {
             return new ResultSet(columns.getColumns(), SemanticViewCommandHandler.showRows(schemas,
-                ctx.TERSE() != null));
+                ctx.TERSE() != null, queryExecutor.definitionOwnership()));
         }
         if (listing == ShowListing.EXTERNAL_FUNCTIONS && schemas != null) {
             // The external functions of the scope's schemas, as SHOW USER FUNCTIONS lists them.
@@ -241,6 +242,28 @@ final class UnmodelledListings {
                 queryExecutor.getSecurityManager()));
         }
         return columns;
+    }
+
+    /** The rows of SHOW CHANNELS: a scope's schemas', one table's, or one pipe's. */
+    private List<Row> channels(final FrostlakeParser.ShowStatementContext ctx, final List<Schema> schemas) {
+        final ChannelListing channels = new ChannelListing(catalog, queryExecutor.definitionOwnership());
+        if (schemas != null) {
+            return channels.rows(schemas, null, null);
+        }
+        final boolean ofPipe = ShowScopeKindRefusal.scopeKind(ctx) == ShowScopeKind.PIPE;
+        final String[] parts = ofPipe ? ShowScopeKindRefusal.instanceParts(ctx, queryExecutor)
+            : ctx.objectName() == null || ShowScopeKindRefusal.scopeKind(ctx) != null ? null
+            : queryExecutor.resolveObjectNameParts(ctx.objectName());
+        if (parts == null) {
+            // IN TABLE and IN PIPE with no name name none.
+            return new ArrayList<>();
+        }
+        final Schema home = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final String name = parts[parts.length - 1];
+        if (ofPipe && !home.hasPipeExact(name)) {
+            throw new RuntimeException(SqlCompilationError.doesNotExist("Pipe", home.qualifiedName(name)));
+        }
+        return channels.rows(Collections.singletonList(home), ofPipe ? null : name, ofPipe ? name : null);
     }
 
     /**
@@ -267,25 +290,14 @@ final class UnmodelledListings {
     }
 
     /**
-     * The rows of SHOW REPLICATION DATABASES: the secondary databases declared here, each naming its primary;
-     * WITH PRIMARY keeps the secondaries of that one primary.
+     * The rows of SHOW REPLICATION DATABASES: the primaries and the secondaries of this account and those linked
+     * with them in the accounts of this process; WITH PRIMARY keeps one primary and its secondaries.
      */
     private List<Row> secondaryDatabases(final FrostlakeParser.ShowStatementContext ctx) {
-        final AccountIdentity identity = AccountIdentity.of(queryExecutor.getEngineConfig());
         final FrostlakeParser.ReplicationPrimaryContext primary = ctx.replicationPrimary();
-        final String wanted = primary == null || primary.objectName() == null ? null
-            : QualifiedName.join(queryExecutor.resolveObjectNameParts(primary.objectName()));
-        final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
-            if (database.getReplicaOf() == null || wanted != null && !wanted.equals(database.getReplicaOf())) {
-                continue;
-            }
-            rows.add(new Row(Arrays.asList((Object) identity.getRegion(),
-                ShowResultHelpers.createdOn(database.getCreatedTime()), identity.getAccountName(),
-                database.getName(), ShowResultHelpers.text(database.getComment()), "false", database.getReplicaOf(),
-                "", "", identity.getOrganization(), identity.getAccountLocator())));
-        }
-        return rows;
+        final String[] wanted = primary == null || primary.objectName() == null ? null
+            : queryExecutor.resolveObjectNameParts(primary.objectName());
+        return new DatabaseReplicationHandler(catalog, queryExecutor).rows(wanted);
     }
 
     /**
@@ -297,6 +309,9 @@ final class UnmodelledListings {
                                       final ShowListingScope scope) {
         final boolean bare = ctx.IN() != null && ctx.ACCOUNT() == null && ctx.DATABASE() == null
             && ctx.SCHEMA() == null && ctx.TABLE() == null;
+        if (ShowScopeKindRefusal.scopeKind(ctx) == ShowScopeKind.PIPE) {
+            return null;
+        }
         if (ctx.TABLE() != null || bare && listing.readsTableAfterIn()) {
             // IN VIEW with no name lists as IN TABLE with none does.
             if (ctx.objectName() != null && ShowScopeKindRefusal.scopeKind(ctx) != ShowScopeKind.VIEW) {

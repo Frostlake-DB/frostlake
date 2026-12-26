@@ -9,7 +9,7 @@
     ]},
     {"name": "numeric-additions", "steps": [
       {"sql": "SELECT NEGATE(5)", "expect": {"value": "-5"}},
-      {"sql": "SELECT DIV(10, 4)", "expect": {"error": {}}},
+      {"sql": "SELECT DIV(10, 4)", "expect": {"error": {"messageContains": "Unsupported feature 'DIV'"}}},
       {"sql": "SELECT REGR_VALX(1, 7)", "expect": {"value": "7"}},
       {"sql": "SELECT REGR_VALX(NULL, 7)", "expect": {"rows": [[null]]}},
       {"sql": "SELECT REGR_VALY(1, 7)", "expect": {"value": "1"}}
@@ -30,7 +30,7 @@
     {"name": "uuid-and-binary-reinterpretation", "steps": [
       {"sql": "SELECT TO_UUID('123E4567-E89B-12D3-A456-426614174000')",
        "expect": {"value": "123e4567-e89b-12d3-a456-426614174000"}},
-      {"sql": "SELECT TO_UUID('123E4567E89B12D3A456426614174000')", "expect": {"error": {}}},
+      {"sql": "SELECT TO_UUID('123E4567E89B12D3A456426614174000')", "expect": {"error": {"messageContains": "UUID '123E4567E89B12D3A456426614174000' is invalid, expected format is xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (8-4-4-4-12 hexadecimal digits with hyphens)"}}},
       {"sql": "SELECT TRY_TO_UUID('123E4567E89B12D3A456426614174000')", "expect": {"rows": [[null]]}},
       {"sql": "SELECT TRY_TO_UUID('not-a-uuid')", "expect": {"rows": [[null]]}},
       {"sql": "SELECT BINARY_AS_STRING(STRING_AS_BINARY('hi'))", "expect": {"value": "hi"}},

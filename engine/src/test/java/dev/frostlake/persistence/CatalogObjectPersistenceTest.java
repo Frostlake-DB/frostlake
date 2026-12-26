@@ -17,6 +17,7 @@ package dev.frostlake.persistence;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import dev.frostlake.task.TaskScheduler;
@@ -322,6 +323,51 @@ public class CatalogObjectPersistenceTest {
                 "DESCRIBE FUNCTION d1.s1.echo(VARCHAR)"));
     }
 
+    /** Backup policies with their tags and code bundles, changed, renamed and re-owned, come back cell for cell. */
+    @Test
+    public void backupPoliciesAndCodeBundlesSurviveARestart() {
+        assertKeepsEveryCell(Arrays.asList(
+            "CREATE DATABASE d1",
+            "CREATE SCHEMA d1.s1",
+            "USE SCHEMA d1.s1",
+            "CREATE TAG tg",
+            "CREATE TAG tg2",
+            "CREATE STAGE stg",
+            "CREATE BACKUP POLICY bp1 WITH TAG (tg = 'made') SCHEDULE = '60 MINUTE' EXPIRE_AFTER_DAYS = 7"
+                + " COMMENT = 'one'",
+            "CREATE BACKUP POLICY \"low\" SCHEDULE = 'USING CRON 0 0 * * * UTC'",
+            "ALTER BACKUP POLICY \"low\" SET TAG tg = 'set', tg2 = 'gone'",
+            "ALTER BACKUP POLICY \"low\" UNSET TAG tg2",
+            "CREATE BACKUP POLICY bp2 EXPIRE_AFTER_DAYS = 3",
+            "ALTER BACKUP POLICY bp2 SET TAG tg = 'renamed'",
+            "ALTER BACKUP POLICY bp2 RENAME TO bp3",
+            "CREATE BACKUP POLICY bp4 EXPIRE_AFTER_DAYS = 4",
+            "DROP BACKUP POLICY bp4",
+            "CREATE CODE BUNDLE cb1 FROM '@stg/bundle' COMMENT = 'code'",
+            "CREATE CODE BUNDLE cb2 FROM '@stg'",
+            "ALTER CODE BUNDLE cb2 SET COMMENT = 'later'"),
+            Arrays.asList("SHOW BACKUP POLICIES IN SCHEMA d1.s1", "DESCRIBE BACKUP POLICY d1.s1.bp1",
+                "SHOW CODE BUNDLES IN SCHEMA d1.s1", "DESCRIBE CODE BUNDLE d1.s1.cb1",
+                "DESCRIBE CODE BUNDLE d1.s1.cb2",
+                "SELECT SYSTEM$GET_TAG('d1.s1.tg', 'd1.s1.bp1', 'BACKUP POLICY'), "
+                    + "SYSTEM$GET_TAG('d1.s1.tg', 'd1.s1.\"low\"', 'BACKUP POLICY'), "
+                    + "SYSTEM$GET_TAG('d1.s1.tg2', 'd1.s1.\"low\"', 'BACKUP POLICY'), "
+                    + "SYSTEM$GET_TAG('d1.s1.tg', 'd1.s1.bp3', 'BACKUP POLICY')"));
+    }
+
+    /** A schema written before its backup policies and code bundles were kept reads back as one that holds none. */
+    @Test
+    public void aSchemaWrittenBeforeBackupPoliciesWereKeptStillOpens() {
+        final SchemaSnapshot older = new SchemaSnapshot();
+        older.name = "S1";
+        older.backupPolicies = null;
+        older.codeBundles = null;
+        final Schema schema = new Schema("S1");
+        RestCatalogSnapshots.restoreSchema(older, schema);
+        assertEquals(0, schema.getBackupAndBundleObjects().getBackupPolicies().size());
+        assertEquals(0, schema.getBackupAndBundleObjects().getCodeBundles().size());
+    }
+
     /** The versions of a notebook and a Streamlit app — aliases, comments, sources and a live version — survive. */
     @Test
     public void appObjectVersionsSurviveARestart() {
@@ -511,9 +557,11 @@ public class CatalogObjectPersistenceTest {
             "CREATE TASK tk2 SCHEDULE = '60 MINUTE' AS INSERT INTO no_such_table VALUES (3)",
             "EXECUTE TASK tk2");
         final List<String> listings = Arrays.asList(
-            "SELECT name, state, scheduled_time, completed_time, scheduled_from"
+            "SELECT name, state, scheduled_time, completed_time, scheduled_from, condition_query_id, "
+                + "action_query_id, was_auto_suspended"
                 + " FROM TABLE(d1.INFORMATION_SCHEMA.ALERT_HISTORY()) ORDER BY scheduled_time",
-            "SELECT name, state, error_message, scheduled_time, query_start_time, completed_time, scheduled_from"
+            "SELECT name, state, error_message, scheduled_time, query_start_time, completed_time, scheduled_from, "
+                + "return_value"
                 + " FROM TABLE(d1.INFORMATION_SCHEMA.TASK_HISTORY()) ORDER BY name, query_start_time");
 
         final Path snapshotDir = dir.resolve("snapshot-history");

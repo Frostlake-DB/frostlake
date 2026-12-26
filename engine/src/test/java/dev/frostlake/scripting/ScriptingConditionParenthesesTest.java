@@ -34,6 +34,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ScriptingConditionParenthesesTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     private void assertRefused(final String sql, final String message) {
         final RuntimeException e = assertThrows(RuntimeException.class, new Executable() {
             @Override
@@ -58,9 +63,13 @@ public class ScriptingConditionParenthesesTest extends BaseDatabaseTest {
         engine.execute("CREATE OR REPLACE PROCEDURE p2(n INTEGER) RETURNS VARCHAR LANGUAGE SQL AS"
             + " $$ BEGIN IF (n > 10) THEN RETURN 'a'; END IF; RETURN 'b'; END $$");
         engine.execute("CREATE OR REPLACE PROCEDURE p5(n INTEGER) RETURNS VARCHAR LANGUAGE SQL AS"
-            + " $$ DECLARE c INTEGER DEFAULT 0; BEGIN WHILE (c < n) DO c := c + 1; END WHILE; RETURN 'x'; END $$");
+            + " $$ DECLARE c INTEGER DEFAULT 0; BEGIN WHILE (c < n) DO c := c + 1; END WHILE; RETURN c; END $$");
         engine.execute("CREATE OR REPLACE PROCEDURE p7(n INTEGER) RETURNS VARCHAR LANGUAGE SQL AS"
-            + " $$ DECLARE c INTEGER DEFAULT 0; BEGIN REPEAT c := c + 1; UNTIL (c >= n) END REPEAT; RETURN 'x'; END $$");
+            + " $$ DECLARE c INTEGER DEFAULT 0; BEGIN REPEAT c := c + 1; UNTIL (c >= n) END REPEAT; RETURN c; END $$");
+        assertEquals("a", answerOf("CALL p2(11)"));
+        assertEquals("b", answerOf("CALL p2(10)"));
+        assertEquals("3", answerOf("CALL p5(3)"));
+        assertEquals("3", answerOf("CALL p7(3)"));
     }
 
     @Test
@@ -104,5 +113,6 @@ public class ScriptingConditionParenthesesTest extends BaseDatabaseTest {
     public void ifExistsInsideABodyStaysLegal() {
         engine.execute("CREATE OR REPLACE PROCEDURE p8() RETURNS VARCHAR LANGUAGE SQL AS"
             + " $$ BEGIN DROP TABLE IF EXISTS test_db.test_schema.nosuch; RETURN 'x'; END $$");
+        assertEquals("x", answerOf("CALL p8()"));
     }
 }

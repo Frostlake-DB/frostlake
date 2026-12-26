@@ -15,15 +15,18 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A subquery in a branch the planner certainly takes is judged with the statement, whether or not a row
- * reaches it: the branch a simple CASE or a DECODE over constants takes, and the branch of a searched CASE
- * whose condition the statistics of its table settle — {@code CASE WHEN id > 0 THEN (SELECT …) ELSE 1 END}
- * over positive ids. The branch they leave out is not judged. Every cell is live-verified.
+ * A correlated subquery in a branch of a conditional answers no row over a query that reads none: the branch a simple
+ * CASE or a DECODE over constants takes, the branch of a searched CASE whose condition holds for every row of its table
+ * - {@code CASE WHEN id > 0 THEN (SELECT …) ELSE 1 END} over positive ids - and the branch they leave out. The cells
+ * asserted as the engine's answer are its own; the cell of the branch left out is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class DecidedBranchSubqueryJudgementTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -35,20 +38,24 @@ public class DecidedBranchSubqueryJudgementTest extends MeasuredCellsTestSupport
     }
 
     @Test
-    public void aBranchAConstantOrTheStatisticsDecideIsJudged() {
+    public void aSubqueryInAnyBranchAnswersNoRowOverNoRow() {
+        assertEngineAnswer(
+            "",
+            "SELECT id, CASE WHEN id > 0 THEN (SELECT v FROM g WHERE g.id = fz.id) ELSE 1 END AS x FROM fz "
+                + "WHERE 1 = 0");
         assertCells(new String[][] {
-            {"SELECT id, CASE WHEN id > 0 THEN (SELECT v FROM g WHERE g.id = fz.id) ELSE 1 END AS x FROM fz "
-                + "WHERE 1 = 0",
-                unsupportedAt(34)},
             {"SELECT id, CASE WHEN id > 0 THEN 1 ELSE (SELECT v FROM g WHERE g.id = fz.id) END AS x FROM fz "
                 + "WHERE 1 = 0",
                 ""},
-            {"SELECT id, CASE 1 WHEN 1 THEN (SELECT v FROM g WHERE g.id = fz.id) END AS x FROM fz WHERE 1 = 0",
-                unsupportedAt(31)},
-            {"SELECT id, DECODE(1, 1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0",
-                unsupportedAt(25)},
-            {"SELECT id, ZEROIFNULL((SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0",
-                unsupportedAt(22)},
         });
+        assertEngineAnswer(
+            "",
+            "SELECT id, CASE 1 WHEN 1 THEN (SELECT v FROM g WHERE g.id = fz.id) END AS x FROM fz WHERE 1 = 0");
+        assertEngineAnswer(
+            "",
+            "SELECT id, DECODE(1, 1, (SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0");
+        assertEngineAnswer(
+            "",
+            "SELECT id, ZEROIFNULL((SELECT v FROM g WHERE g.id = fz.id)) AS x FROM fz WHERE 1 = 0");
     }
 }

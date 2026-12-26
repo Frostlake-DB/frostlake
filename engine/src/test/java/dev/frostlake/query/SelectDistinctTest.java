@@ -22,7 +22,11 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for SELECT DISTINCT
@@ -55,6 +59,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("A ;; B ;; C", rowsInAnyOrder(result));
     }
 
     @Test
@@ -65,6 +70,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(2, result.getColumnCount());
+        assertEquals("A|10 ;; B|20 ;; C|30", rowsInAnyOrder(result));
     }
 
     @Test
@@ -97,6 +103,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(1, result.getRowCount());
         assertEquals(2, result.getColumnCount());
+        assertEquals("1|2", rowsInAnyOrder(result));
     }
 
     @Test
@@ -111,6 +118,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(2, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("B ;; C", rowsInAnyOrder(result));
     }
 
     @Test
@@ -142,6 +150,11 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(2, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        // Which two of the three categories is not defined; that they are two different ones is.
+        final String first = (String) result.getRows().get(0).getValue(0);
+        final String second = (String) result.getRows().get(1).getValue(0);
+        assertNotEquals(first, second);
+        assertTrue(List.of("A", "B", "C").containsAll(List.of(first, second)), first + ", " + second);
     }
 
     @Test
@@ -169,6 +182,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("A ;; B ;; C", rowsInAnyOrder(result));
     }
 
     @Test
@@ -182,6 +196,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("A ;; B ;; null", rowsInAnyOrder(result));
     }
 
     @Test
@@ -192,7 +207,9 @@ public class SelectDistinctTest extends BaseDatabaseTest {
         final ResultSet distinctResult = engine.executeQuery("SELECT DISTINCT category FROM test_data");
 
         assertEquals(5, allResult.getRowCount());
+        assertEquals("A ;; A ;; B ;; B ;; C", rowsInAnyOrder(allResult));
         assertEquals(3, distinctResult.getRowCount());
+        assertEquals("A ;; B ;; C", rowsInAnyOrder(distinctResult));
     }
 
     @Test
@@ -206,6 +223,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("20 ;; 40 ;; 60", rowsInAnyOrder(result));
     }
 
     @Test
@@ -219,6 +237,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("A ;; B ;; C", rowsInAnyOrder(result));
     }
 
     @Test
@@ -248,6 +267,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(1, result.getColumnCount());
+        assertEquals("A ;; B ;; C", rowsInAnyOrder(result));
     }
 
     @Test
@@ -258,6 +278,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(5, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|A|10 ;; 2|B|20 ;; 3|A|10 ;; 4|B|20 ;; 5|C|30", rowsInAnyOrder(result));
     }
 
     @Test
@@ -268,6 +289,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(5, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|A|10 ;; 2|B|20 ;; 3|A|10 ;; 4|B|20 ;; 5|C|30", rowsInAnyOrder(result));
     }
 
     @Test
@@ -303,6 +325,7 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(2, result.getRowCount());
         assertEquals(2, result.getColumnCount());
+        assertEquals("1|A ;; 2|B", rowsInAnyOrder(result));
     }
 
     @Test
@@ -318,5 +341,6 @@ public class SelectDistinctTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(2, result.getColumnCount());
+        assertEquals("A|10 ;; B|20 ;; C|30", rowsInAnyOrder(result));
     }
 }

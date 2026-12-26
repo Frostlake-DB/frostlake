@@ -250,7 +250,7 @@ public class PropertyVariablePlacesTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE PASSWORD POLICY pp679 COMMENT = $b");
         assertAnswer("Password policy 'PP679' created successfully",
             "CREATE OR REPLACE PASSWORD POLICY pp679 COMMENT = $x");
-        answer("DESC PASSWORD POLICY pp679");
+        engine.execute("DESC PASSWORD POLICY pp679");
         assertAnswer("COMMENT|hello",
             "SELECT \"property\", \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"property\" = 'COMMENT'");
         assertAnswer("REFUSED SQL compilation error: | invalid type of property '$five' for 'COMMENT'",

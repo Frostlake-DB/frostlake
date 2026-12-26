@@ -16,16 +16,20 @@
 
 package dev.frostlake.security;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * A row access policy's body reads its parameters as the row it judges (live-verified): a subquery of the body reads a
- * parameter as its outer row, ahead of a column of the parameter's name, so {@code EXISTS (SELECT 1 FROM m WHERE m.v =
- * val)} keeps the rows whose value m holds, and a table or an alias of the parameter's name stays what it is. A
- * subquery the account cannot evaluate — an aggregate of the parameter, a correlated GROUP BY or LIMIT — is refused as
- * the policy's: {@code Unsupported subquery type cannot be evaluated inside ROW ACCESS POLICY}.
+ * A row access policy's body reads its parameters as the row it judges: a subquery of the body reads a parameter as its
+ * outer row, ahead of a column of the parameter's name, so {@code EXISTS (SELECT 1 FROM m WHERE m.v = val)} keeps the
+ * rows whose value m holds, and a table or an alias of the parameter's name stays what it is. An aggregate over the
+ * parameter beside the subquery's own column, and a GROUP BY or a LIMIT beside a correlation, are computed for each
+ * row; an aggregate of the parameter alone is refused as the policy's: {@code Unsupported subquery type cannot be
+ * evaluated inside ROW ACCESS POLICY}. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -122,7 +126,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aCorrelatedSubqueryTheAccountCannotEvaluateIsThePolicysRefusal() {
+    public void aCorrelatedSubqueryOfAnyOtherShapeIsComputedForTheJudgedRow() {
         engine.execute("CREATE OR REPLACE TABLE rm901 (v VARCHAR)");
         engine.execute("INSERT INTO rm901 VALUES ('a'), ('c')");
         engine.execute("CREATE OR REPLACE TABLE rt901 (v VARCHAR)");
@@ -146,8 +150,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
                 "Row access policy 'RAP901_2' is successfully created."},
             {"ALTER TABLE rt901 ADD ROW ACCESS POLICY rap901_2 ON (v)", "Statement executed successfully."},
             {"SELECT v FROM rt901 ORDER BY v",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside ROW ACCESS "
-                + "POLICY"},
+                "a ;; b ;; c", ENGINE_ONLY},
             {"ALTER TABLE rt901 DROP ALL ROW ACCESS POLICIES", "Statement executed successfully."},
             {"CREATE OR REPLACE ROW ACCESS POLICY rap901_3 AS (val VARCHAR) RETURNS BOOLEAN -> (SELECT MAX(m.v) "
                 + "FROM rm901 m WHERE m.v = val AND m.v > 'a') IS NOT NULL",
@@ -172,8 +175,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
                 "Row access policy 'RAP901_6' is successfully created."},
             {"ALTER TABLE rt901 ADD ROW ACCESS POLICY rap901_6 ON (v)", "Statement executed successfully."},
             {"SELECT v FROM rt901 ORDER BY v",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside ROW ACCESS "
-                + "POLICY"},
+                "a ;; c", ENGINE_ONLY},
             {"ALTER TABLE rt901 DROP ALL ROW ACCESS POLICIES", "Statement executed successfully."},
             {"CREATE OR REPLACE ROW ACCESS POLICY rap901_7 AS (val VARCHAR) RETURNS BOOLEAN -> EXISTS (SELECT 1 "
                 + "FROM rm901 m WHERE m.v = val) OR val = 'b'",
@@ -204,8 +206,7 @@ public class RowAccessPolicySubqueryTest extends MeasuredCellsTestSupport {
                 "Row access policy 'RAP901_11' is successfully created."},
             {"ALTER TABLE rt901 ADD ROW ACCESS POLICY rap901_11 ON (v)", "Statement executed successfully."},
             {"SELECT v FROM rt901 ORDER BY v",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside ROW ACCESS "
-                + "POLICY"},
+                "a ;; c", ENGINE_ONLY},
             {"ALTER TABLE rt901 DROP ALL ROW ACCESS POLICIES", "Statement executed successfully."},
         });
     }

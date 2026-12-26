@@ -38,9 +38,9 @@ public class TagExactNameTest extends MeasuredCellsTestSupport {
 
     @AfterEach
     public void dropTags() {
-        answer("DROP TABLE IF EXISTS tr1452");
-        answer("DROP TAG IF EXISTS \"cc1452\"");
-        answer("DROP TAG IF EXISTS CC1452");
+        engine.execute("DROP TABLE IF EXISTS tr1452");
+        engine.execute("DROP TAG IF EXISTS \"cc1452\"");
+        engine.execute("DROP TAG IF EXISTS CC1452");
     }
 
     @Test
@@ -50,13 +50,18 @@ public class TagExactNameTest extends MeasuredCellsTestSupport {
             {"DROP TAG \"cc1452\"", MISSING},
             {"CREATE OR REPLACE TAG \"cc1452\" COMMENT = 'lower'", "Tag cc1452 successfully created."},
         });
-        answer("SHOW TAGS LIKE '%1452'");
+        assertEngineListing("<TIME>|CC1452|TEST_DB|TEST_SCHEMA|SYSADMIN|upper|null|ROLE|NONE|null|false ;; "
+                + "<TIME>|cc1452|TEST_DB|TEST_SCHEMA|SYSADMIN|lower|null|ROLE|NONE|null|false",
+            "SHOW TAGS LIKE '%1452'");
         assertAnswer("CC1452|upper ;; cc1452|lower", TAGS);
         assertAnswer("Statement executed successfully.", "ALTER TAG \"cc1452\" SET COMMENT = 'lower2'");
-        answer("SHOW TAGS LIKE '%1452'");
+        assertEngineListing("<TIME>|CC1452|TEST_DB|TEST_SCHEMA|SYSADMIN|upper|null|ROLE|NONE|null|false ;; "
+                + "<TIME>|cc1452|TEST_DB|TEST_SCHEMA|SYSADMIN|lower2|null|ROLE|NONE|null|false",
+            "SHOW TAGS LIKE '%1452'");
         assertAnswer("CC1452|upper ;; cc1452|lower2", TAGS);
         assertAnswer("cc1452 successfully dropped.", "DROP TAG \"cc1452\"");
-        answer("SHOW TAGS LIKE '%1452'");
+        assertEngineListing("<TIME>|CC1452|TEST_DB|TEST_SCHEMA|SYSADMIN|upper|null|ROLE|NONE|null|false",
+            "SHOW TAGS LIKE '%1452'");
         assertAnswer("CC1452|upper", TAGS);
         assertCells(new String[][] {
             {"ALTER TAG \"cc1452\" SET COMMENT = 'x'", MISSING},
@@ -69,8 +74,8 @@ public class TagExactNameTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anObjectCarriesEachOfTheTwoTags() {
-        answer("CREATE OR REPLACE TAG CC1452");
-        answer("CREATE OR REPLACE TAG \"cc1452\"");
+        engine.execute("CREATE OR REPLACE TAG CC1452");
+        engine.execute("CREATE OR REPLACE TAG \"cc1452\"");
         assertCells(new String[][] {
             {"CREATE OR REPLACE TABLE tr1452 (a INT)", "Table TR1452 successfully created."},
             {"ALTER TABLE tr1452 SET TAG \"cc1452\" = 'v'", "Statement executed successfully."},
@@ -82,13 +87,13 @@ public class TagExactNameTest extends MeasuredCellsTestSupport {
             {"DROP TAG \"cc1452\"", "cc1452 successfully dropped."},
             {"DROP TAG CC1452", "CC1452 successfully dropped."},
         });
-        answer("SHOW TAGS LIKE '%1452'");
+        assertEngineAnswer("", "SHOW TAGS LIKE '%1452'");
         assertAnswer("", TAGS);
     }
 
     @Test
     public void theReferenceFunctionsAnswerTheWidestText() {
-        answer("CREATE OR REPLACE TABLE tr1452 (a INT)");
+        engine.execute("CREATE OR REPLACE TABLE tr1452 (a INT)");
         final String columns = "TAG_DATABASE:" + WIDEST + ", TAG_SCHEMA:" + WIDEST + ", TAG_NAME:" + WIDEST
             + ", TAG_VALUE:" + WIDEST + ", LEVEL:" + WIDEST + ", OBJECT_DATABASE:" + WIDEST + ", OBJECT_SCHEMA:"
             + WIDEST + ", OBJECT_NAME:" + WIDEST + ", DOMAIN:" + WIDEST + ", COLUMN_NAME:" + WIDEST

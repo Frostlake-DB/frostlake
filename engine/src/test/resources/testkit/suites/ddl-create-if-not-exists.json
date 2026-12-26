@@ -5,82 +5,96 @@
   "tests": [
     {"name": "create-database-if-not-exists", "steps": [
       {"sql": "CREATE DATABASE IF NOT EXISTS test_create_db"},
+      {"sql": "CREATE TABLE test_create_db.public.kept (a INTEGER)"},
       {"sql": "CREATE DATABASE IF NOT EXISTS test_create_db"},
-      {"sql": "DROP DATABASE test_create_db"}
+      {"sql": "SHOW TABLES IN SCHEMA test_create_db.public", "expect": {"rowCount": 1}},
+      {"sql": "DROP DATABASE test_create_db"},
+      {"sql": "SHOW DATABASES LIKE 'TEST_CREATE_DB'", "expect": {"rowCount": 0}}
     ]},
     {"name": "create-schema-if-not-exists", "steps": [
       {"sql": "CREATE SCHEMA IF NOT EXISTS test_create_schema"},
+      {"sql": "CREATE TABLE test_create_schema.kept (a INTEGER)"},
       {"sql": "CREATE SCHEMA IF NOT EXISTS test_create_schema"},
-      {"sql": "DROP SCHEMA test_create_schema"}
+      {"sql": "SHOW TABLES IN SCHEMA test_db.test_create_schema", "expect": {"rowCount": 1}},
+      {"sql": "DROP SCHEMA test_create_schema"},
+      {"sql": "SHOW SCHEMAS LIKE 'TEST_CREATE_SCHEMA' IN DATABASE test_db", "expect": {"rowCount": 0}}
     ]},
     {"name": "create-table-if-not-exists", "steps": [
       {"sql": "CREATE TABLE IF NOT EXISTS test_create_table (id INTEGER, name VARCHAR)"},
       {"sql": "CREATE TABLE IF NOT EXISTS test_create_table (id INTEGER, name VARCHAR)"},
-      {"sql": "CREATE TABLE test_create_table (id INTEGER, name VARCHAR)", "expect": {"error": {}}},
+      {"sql": "CREATE TABLE test_create_table (id INTEGER, name VARCHAR)", "expect": {"error": {"messageContains": "TEST_CREATE_TABLE' already exists"}}},
       {"sql": "DROP TABLE test_create_table"}
     ]},
     {"name": "create-view-if-not-exists", "steps": [
       {"sql": "CREATE TABLE test_table (id INTEGER, name VARCHAR)"},
       {"sql": "CREATE VIEW IF NOT EXISTS test_create_view AS SELECT * FROM test_table"},
       {"sql": "CREATE VIEW IF NOT EXISTS test_create_view AS SELECT * FROM test_table"},
-      {"sql": "CREATE VIEW test_create_view AS SELECT * FROM test_table", "expect": {"error": {}}},
+      {"sql": "CREATE VIEW test_create_view AS SELECT * FROM test_table", "expect": {"error": {"messageContains": "TEST_CREATE_VIEW' already exists"}}},
       {"sql": "DROP VIEW test_create_view"}
     ]},
     {"name": "create-function-if-not-exists", "steps": [
       {"sql": "CREATE FUNCTION IF NOT EXISTS test_create_func(x INTEGER) RETURNS INTEGER AS 'x + 1'"},
       {"sql": "CREATE FUNCTION IF NOT EXISTS test_create_func(x INTEGER) RETURNS INTEGER AS 'x + 1'"},
-      {"sql": "CREATE FUNCTION test_create_func(x INTEGER) RETURNS INTEGER AS 'x + 1'", "expect": {"error": {}}},
+      {"sql": "CREATE FUNCTION test_create_func(x INTEGER) RETURNS INTEGER AS 'x + 1'", "expect": {"error": {"messageContains": "TEST_CREATE_FUNC' already exists"}}},
       {"sql": "DROP FUNCTION test_create_func(INTEGER)"}
     ]},
     {"name": "create-procedure-if-not-exists", "steps": [
       {"sql": "CREATE PROCEDURE IF NOT EXISTS test_create_proc(x INTEGER) RETURNS INTEGER AS $$BEGIN RETURN x + 1; END;$$"},
       {"sql": "CREATE PROCEDURE IF NOT EXISTS test_create_proc(x INTEGER) RETURNS INTEGER AS $$BEGIN RETURN x + 1; END;$$"},
-      {"sql": "CREATE PROCEDURE test_create_proc(x INTEGER) RETURNS INTEGER AS $$BEGIN RETURN x + 1; END;$$", "expect": {"error": {}}},
+      {"sql": "CREATE PROCEDURE test_create_proc(x INTEGER) RETURNS INTEGER AS $$BEGIN RETURN x + 1; END;$$", "expect": {"error": {"messageContains": "TEST_CREATE_PROC' already exists"}}},
       {"sql": "DROP PROCEDURE test_create_proc(INTEGER)"}
     ]},
     {"name": "create-task-if-not-exists", "steps": [
       {"sql": "CREATE TASK IF NOT EXISTS test_create_task\nWAREHOUSE = 'compute_wh'\nSCHEDULE = '60 MINUTES'\nAS SELECT 1"},
       {"sql": "CREATE TASK IF NOT EXISTS test_create_task\nWAREHOUSE = 'compute_wh'\nSCHEDULE = '60 MINUTES'\nAS SELECT 1"},
-      {"sql": "CREATE TASK test_create_task\nWAREHOUSE = 'compute_wh'\nSCHEDULE = '60 MINUTES'\nAS SELECT 1", "expect": {"error": {}}},
+      {"sql": "CREATE TASK test_create_task\nWAREHOUSE = 'compute_wh'\nSCHEDULE = '60 MINUTES'\nAS SELECT 1", "expect": {"error": {"messageContains": "TEST_CREATE_TASK' already exists"}}},
       {"sql": "DROP TASK test_create_task"}
     ]},
     {"name": "create-stream-if-not-exists", "steps": [
       {"sql": "CREATE TABLE test_stream_table (id INTEGER, name VARCHAR)"},
       {"sql": "CREATE STREAM IF NOT EXISTS test_create_stream ON TABLE test_stream_table"},
       {"sql": "CREATE STREAM IF NOT EXISTS test_create_stream ON TABLE test_stream_table"},
-      {"sql": "CREATE STREAM test_create_stream ON TABLE test_stream_table", "expect": {"error": {}}},
+      {"sql": "CREATE STREAM test_create_stream ON TABLE test_stream_table", "expect": {"error": {"messageContains": "TEST_CREATE_STREAM' already exists"}}},
       {"sql": "DROP STREAM test_create_stream"}
     ]},
     {"name": "create-warehouse-if-not-exists", "steps": [
       {"sql": "CREATE WAREHOUSE IF NOT EXISTS test_create_wh"},
       {"sql": "CREATE WAREHOUSE IF NOT EXISTS test_create_wh"},
-      {"sql": "DROP WAREHOUSE test_create_wh"}
+      {"sql": "SHOW WAREHOUSES LIKE 'TEST_CREATE_WH'", "expect": {"rowCount": 1}},
+      {"sql": "DROP WAREHOUSE test_create_wh"},
+      {"sql": "SHOW WAREHOUSES LIKE 'TEST_CREATE_WH'", "expect": {"rowCount": 0}}
     ]},
     {"name": "create-stage-if-not-exists", "steps": [
       {"sql": "CREATE STAGE IF NOT EXISTS test_create_stage URL = 's3://bucket/path'"},
       {"sql": "CREATE STAGE IF NOT EXISTS test_create_stage URL = 's3://bucket/path'"},
-      {"sql": "CREATE STAGE test_create_stage URL = 's3://bucket/path'", "expect": {"error": {}}},
+      {"sql": "CREATE STAGE test_create_stage URL = 's3://bucket/path'", "expect": {"error": {"messageContains": "TEST_CREATE_STAGE' already exists"}}},
       {"sql": "DROP STAGE test_create_stage"}
     ]},
     {"name": "create-user-if-not-exists", "steps": [
       {"sql": "CREATE USER IF NOT EXISTS test_create_user"},
       {"sql": "CREATE USER IF NOT EXISTS test_create_user"},
-      {"sql": "DROP USER test_create_user"}
+      {"sql": "SHOW USERS LIKE 'TEST_CREATE_USER'", "expect": {"rowCount": 1}},
+      {"sql": "DROP USER test_create_user"},
+      {"sql": "SHOW USERS LIKE 'TEST_CREATE_USER'", "expect": {"rowCount": 0}}
     ]},
     {"name": "create-role-if-not-exists", "steps": [
       {"sql": "CREATE ROLE IF NOT EXISTS test_create_role"},
       {"sql": "CREATE ROLE IF NOT EXISTS test_create_role"},
-      {"sql": "DROP ROLE test_create_role"}
+      {"sql": "SHOW ROLES LIKE 'TEST_CREATE_ROLE'", "expect": {"rowCount": 1}},
+      {"sql": "DROP ROLE test_create_role"},
+      {"sql": "SHOW ROLES LIKE 'TEST_CREATE_ROLE'", "expect": {"rowCount": 0}}
     ]},
     {"name": "idempotent-setup", "steps": [
       {"sql": "CREATE DATABASE IF NOT EXISTS app_db"},
       {"sql": "CREATE SCHEMA IF NOT EXISTS app_db.app_schema"},
       {"sql": "CREATE TABLE IF NOT EXISTS users (id INTEGER, name VARCHAR)"},
       {"sql": "CREATE VIEW IF NOT EXISTS active_users AS SELECT * FROM users"},
+      {"sql": "INSERT INTO users VALUES (1, 'Ann')"},
       {"sql": "CREATE DATABASE IF NOT EXISTS app_db"},
       {"sql": "CREATE SCHEMA IF NOT EXISTS app_db.app_schema"},
       {"sql": "CREATE TABLE IF NOT EXISTS users (id INTEGER, name VARCHAR)"},
       {"sql": "CREATE VIEW IF NOT EXISTS active_users AS SELECT * FROM users"},
+      {"sql": "SELECT * FROM active_users", "expect": {"rows": [["1", "Ann"]]}},
       {"sql": "DROP VIEW active_users"},
       {"sql": "DROP TABLE users"},
       {"sql": "DROP SCHEMA app_db.app_schema"},

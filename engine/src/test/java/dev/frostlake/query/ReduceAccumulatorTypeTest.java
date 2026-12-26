@@ -161,17 +161,17 @@ public class ReduceAccumulatorTypeTest extends BaseDatabaseTest {
     public void aNumericAccumulatorIsHeldAtItsTypeThroughEveryStep() {
         try {
             engine.execute("CREATE OR REPLACE DATABASE P455C_DB");
-            engine.execute("SELECT SYSTEM$TYPEOF(0 || PARSE_JSON('1'))");
-            engine.execute("SELECT SYSTEM$TYPEOF(1.5::FLOAT || PARSE_JSON('1'))");
-            engine.execute("SELECT SYSTEM$TYPEOF('' || PARSE_JSON('1'))");
-            engine.execute("SELECT SYSTEM$TYPEOF(0 || 'a')");
-            engine.execute("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2, 3), 0, (acc, x) -> acc + x)::VARCHAR");
-            engine.execute("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2), 0, (acc, x) -> acc || x)::VARCHAR");
-            engine.execute("SELECT TO_VARCHAR(REDUCE(ARRAY_CONSTRUCT(1, 2), 0.5, (acc, x) -> acc + 1))");
-            engine.execute("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2), 0.5, (acc, x) -> acc + 1)");
-            engine.execute("SELECT REDUCE([1, 2, 3]::ARRAY(INT), 0, (acc, x) -> acc + x)");
-            engine.execute("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2), 1.5::FLOAT, (acc, x) -> acc || x)::VARCHAR");
-            engine.execute("SELECT REDUCE(ARRAY_CONSTRUCT('a', 'b'), 'x', (acc, x) -> acc || x)");
+            assertEquals("VARCHAR(134217728)[LOB]", rows("SELECT SYSTEM$TYPEOF(0 || PARSE_JSON('1'))"));
+            assertEquals("VARCHAR(134217728)[LOB]", rows("SELECT SYSTEM$TYPEOF(1.5::FLOAT || PARSE_JSON('1'))"));
+            assertEquals("VARCHAR(134217728)[LOB]", rows("SELECT SYSTEM$TYPEOF('' || PARSE_JSON('1'))"));
+            assertEquals("VARCHAR(134217728)[LOB]", rows("SELECT SYSTEM$TYPEOF(0 || 'a')"));
+            assertEquals("6", rows("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2, 3), 0, (acc, x) -> acc + x)::VARCHAR"));
+            assertEquals("0.00000", rows("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2), 0, (acc, x) -> acc || x)::VARCHAR"));
+            assertEquals("2.5", rows("SELECT TO_VARCHAR(REDUCE(ARRAY_CONSTRUCT(1, 2), 0.5, (acc, x) -> acc + 1))"));
+            assertEquals("2.5", rows("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2), 0.5, (acc, x) -> acc + 1)"));
+            assertEquals("6", rows("SELECT REDUCE([1, 2, 3]::ARRAY(INT), 0, (acc, x) -> acc + x)"));
+            assertEquals("1.512", rows("SELECT REDUCE(ARRAY_CONSTRUCT(1, 2), 1.5::FLOAT, (acc, x) -> acc || x)::VARCHAR"));
+            assertEquals("xab", rows("SELECT REDUCE(ARRAY_CONSTRUCT('a', 'b'), 'x', (acc, x) -> acc || x)"));
         } finally {
             engine.execute("DROP DATABASE IF EXISTS P455C_DB");
         }

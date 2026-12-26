@@ -54,7 +54,7 @@ import java.util.Set;
  *   ARRAY                everything but a VARIANT and an ARRAY
  *   OBJECT               everything but a VARIANT and an OBJECT
  *   BINARY, GEOGRAPHY, VECTOR   everything but their own type, a VARIANT included
- *   DECFLOAT             everything but a DECFLOAT, an untyped NULL included
+ *   DECFLOAT             BOOLEAN, DATE, TIME, TIMESTAMP_*, ARRAY, OBJECT, BINARY, GEOGRAPHY, VECTOR
  * </pre>
  *
  * A TIME into a TIMESTAMP parameter has its own sentence, "incompatible types: [TIME(9)] and
@@ -87,9 +87,9 @@ final class UdfArgumentTypes {
         refuse("TZ", "FIXED", "FLOAT", "DECFLOAT", "BOOLEAN", "ARRAY", "OBJECT", "BINARY", "GEOGRAPHY", "VECTOR");
         refuse("TIME", "FIXED", "FLOAT", "DECFLOAT", "BOOLEAN", "DATE", "ARRAY", "OBJECT", "BINARY", "GEOGRAPHY",
             "VECTOR");
-        // A DECFLOAT parameter takes a DECFLOAT and nothing else, a NUMBER, a FLOAT and a text included
-        // (live-verified).
-        refuseAllBut("DECFLOAT", "DECFLOAT");
+        // A DECFLOAT parameter takes a number, a text and a VARIANT, converted as the value arrives (live-verified).
+        refuse("DECFLOAT", "BOOLEAN", "ARRAY", "OBJECT", "BINARY", "GEOGRAPHY", "VECTOR");
+        refuse("DECFLOAT", TEMPORAL);
         refuse("VARIANT", "TEXT", "BINARY", "GEOGRAPHY");
         refuse("VARIANT", TEMPORAL);
         refuseAllBut("ARRAY", "VARIANT", "ARRAY");

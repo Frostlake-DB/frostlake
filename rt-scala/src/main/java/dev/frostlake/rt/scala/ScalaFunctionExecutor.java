@@ -102,6 +102,9 @@ public final class ScalaFunctionExecutor {
             instance = moduleField.get(null);
         } catch (final NoSuchFieldException e) {
             instance = clazz.getDeclaredConstructor().newInstance();
+        } catch (final LinkageError unusable) {
+            // The object's own body raised as it was initialized: the method never ran.
+            throw unusable(unusable, clazz, methodName, where);
         }
         final Method target = findMethod(clazz, methodName, arguments.size());
         // A Scala handler's parameters are the JVM's: each argument becomes its type as a Java handler's does,
@@ -117,9 +120,19 @@ public final class ScalaFunctionExecutor {
             final Throwable cause = thrown.getCause() != null ? thrown.getCause() : thrown;
             throw new RuntimeException(JavaHandlerFailure.report(cause, clazz, where, ScalaCompiler.SOURCE_NAME,
                 ScalaCompiler.forwarderFrame(clazz, methodName)), cause);
+        } catch (final LinkageError unusable) {
+            // An object the handler reaches cannot be initialized or linked.
+            throw unusable(unusable, clazz, methodName, where);
         } finally {
             UdfConsoleCapture.exit();
         }
+    }
+
+    /** The failure of a handler whose class cannot be initialized or linked, as one the handler raised is reported. */
+    static RuntimeException unusable(final LinkageError error, final Class<?> clazz, final String methodName,
+                                     final String where) {
+        return new RuntimeException(JavaHandlerFailure.report(error, clazz, where, ScalaCompiler.SOURCE_NAME,
+            ScalaCompiler.forwarderFrame(clazz, methodName)), error);
     }
 
     private static Method findMethod(final Class<?> clazz, final String methodName, final int argCount) {

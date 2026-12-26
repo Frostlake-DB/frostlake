@@ -26,8 +26,8 @@ import java.util.Map;
 /**
  * What a calling statement's side of the procedural executor held when a procedure's body started: the depth its
  * own blocks count from, the place and kind of a failure it was unwinding, the exceptions its handlers were
- * handling, and the exceptions and the cursors its blocks have declared. The body runs with a frame of its own,
- * and this one comes back when it ends.
+ * handling, the exceptions and the cursors its blocks have declared, and their CONTINUE handlers. The body runs with
+ * a frame of its own, and this one comes back when it ends.
  */
 public final class ProcedureFrame {
 
@@ -41,12 +41,14 @@ public final class ProcedureFrame {
     private final List<Map<String, Cursor>> cursorScopes;
     private final HandlerLets handlerLets;
     private final List<AsyncJob> asyncJobs;
+    private final List<ContinueHandler> continueHandlers;
 
     ProcedureFrame(final int base, final int failureLine, final int failurePosition, final String failureKind,
                    final List<Exception> handled, final int scopedBase,
                    final List<Map<String, UserDefinedException>> exceptionScopes,
                    final List<Map<String, Cursor>> cursorScopes, final HandlerLets handlerLets,
-                   final List<AsyncJob> asyncJobs) {
+                   final List<AsyncJob> asyncJobs, final List<ContinueHandler> continueHandlers) {
+        this.continueHandlers = continueHandlers;
         this.exceptionScopes = exceptionScopes;
         this.cursorScopes = cursorScopes;
         this.handlerLets = handlerLets;
@@ -62,6 +64,11 @@ public final class ProcedureFrame {
     /** The caller's mark of a body whose transaction scope its CALL opened (see ProceduralExecutor#markBodyScoped). */
     int getScopedBase() {
         return scopedBase;
+    }
+
+    /** The CONTINUE handlers of the caller's running blocks, innermost first: they take no error of the body's. */
+    List<ContinueHandler> getContinueHandlers() {
+        return continueHandlers;
     }
 
     /** The asynchronous jobs the caller started and has not awaited. */

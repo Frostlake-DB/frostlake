@@ -79,18 +79,18 @@ public class CrossJoinAndNullTreatmentTest extends BaseDatabaseTest {
     @Test
     public void onlyTheValueFunctionsTakeItInside() {
         assertEquals("50", answer("SELECT FIRST_VALUE(v IGNORE NULLS) OVER (ORDER BY k) FROM g"));
-        assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 13 unexpected 'IGNORE'.\nsyntax error line 1 at position 25 unexpected ')'.", assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT LAG(v IGNORE NULLS) OVER (ORDER BY k) FROM g");
             }
-        });
-        assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 22 unexpected 'IGNORE'.\nsyntax error line 1 at position 34 unexpected ')'.", assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT NTH_VALUE(v, 1 IGNORE NULLS) OVER (ORDER BY k) FROM g");
             }
-        });
+        }).getMessage());
     }
 
     /** After the closing parenthesis, every one of them takes it. */

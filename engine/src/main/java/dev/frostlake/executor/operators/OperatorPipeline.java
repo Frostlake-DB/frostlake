@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.operators;
 
+import dev.frostlake.executor.MemoryMark;
 import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.storage.Row;
@@ -50,29 +51,35 @@ public class OperatorPipeline {
 
         logger.debug("Starting pipeline execution with {} rows", current.size());
 
-        long settled = 0;
+        final MemoryMark start = QueryMemory.mark();
+        MemoryMark settled = null;
         for (int i = 0; i < stages.size(); i++) {
             // Between two stages the statement's timeout or cancel ends it.
             StatementCancellation.check();
             final PipelineStage stage = stages.get(i);
             final Operator operator = stage.getOperator();
-            logger.debug("Executing operator {}/{}: {}", i + 1, stages.size(), operator.getDescription());
+            final boolean debug = logger.isDebugEnabled();
+            if (debug) {
+                logger.debug("Executing operator {}/{}: {}", i + 1, stages.size(), operator.getDescription());
+            }
 
             final long startTime = System.currentTimeMillis();
-            final long mark = QueryMemory.mark();
+            final MemoryMark mark = QueryMemory.beginStage();
             final List<Row> given = current;
             current = operator.execute(current, stage.getContext() != null ? stage.getContext() : context);
             // What the stage charged as it grew gives way to what it left, and the stage before it is let go.
             settled = QueryMemory.settle(mark, settled, given, current, operator instanceof SourceOperator);
             final long elapsed = System.currentTimeMillis() - startTime;
 
-            logger.debug("Operator {} completed in {}ms, output: {} rows",
-                operator.getDescription(), elapsed, current.size());
+            if (debug) {
+                logger.debug("Operator {} completed in {}ms, output: {} rows",
+                    operator.getDescription(), elapsed, current.size());
+            }
         }
 
         // A last stage that ran past the statement's time, or through a cancel, is not answered.
         StatementCancellation.check();
-        QueryMemory.release(settled);
+        QueryMemory.handOn(start, current);
         logger.debug("Pipeline execution completed, final output: {} rows", current.size());
         return current;
     }

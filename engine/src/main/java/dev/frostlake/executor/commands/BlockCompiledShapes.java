@@ -16,10 +16,17 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.MissingQualifierDatabase;
+import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
+import dev.frostlake.executor.SqlStringLiterals;
+import dev.frostlake.executor.StageLocation;
+import dev.frostlake.executor.expressions.InformationSchemaCalls;
 import dev.frostlake.executor.expressions.StrayArguments;
 import dev.frostlake.parser.FrostlakeParser;
 
+import java.util.Arrays;
+import java.util.List;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.ParseTree;
 
@@ -40,6 +47,13 @@ import org.antlr.v4.runtime.tree.ParseTree;
  *   ARRAY_AGG(y) WITHIN GROUP (ORDER BY y)
  *       OVER (ORDER BY y)                            10059 WITHIN GROUP clause is not supported when …
  *   CREATE TABLE d (x INT) COMMENT = 'a' COMMENT = 'b'   1424 duplicate property 'COMMENT';
+ *   CREATE TABLE d (x INT) DATA_RETENTION_TIME_IN_DAYS = 1
+ *       DATA_RETENTION_TIME_IN_DAYS = 2                  1424 duplicate property 'DATA_RETENTION_TIME_IN_DAYS';
+ *   CREATE VIEW v COMMENT = 'a' COMMENT = 'b' AS …       1424 duplicate property 'COMMENT';
+ *   CREATE SCHEMA s COMMENT = 'a' COMMENT = 'b'          1424 duplicate property 'COMMENT';
+ *   CREATE SEQUENCE q ORDER NOORDER                      1424 duplicate property 'SEQUENCE_ORDER';
+ *   ALTER SESSION SET TIMEZONE = 'UTC' TIMEZONE = 'UTC'  1424 duplicate property 'TIMEZONE';
+ *   ALTER SCHEMA s SET COMMENT = 'a' COMMENT = 'b'       1424 duplicate property 'COMMENT';
  * </pre>
  *
  * <p>They outrank every name the block reads, and of several the first the walk meets is refused: a call after
@@ -60,6 +74,69 @@ public final class BlockCompiledShapes {
      */
     public static void require(final ParseTree root, final QueryExecutor queryExecutor) {
         walk(root, queryExecutor, false);
+    }
+
+    /**
+     * Refuse the first call the block writes under the INFORMATION_SCHEMA of a database that is not there: {@code
+     * SELECT nosuch.INFORMATION_SCHEMA.UPPER('a')} is refused as the block compiles, uncaught by any handler
+     * (live-verified). A block that creates a database leaves its calls to the statements that make them. A quoted
+     * location that is no stage's, {@code LIST 'st/x/'} or {@code FROM 'st/x'}, is refused there too (live-verified).
+     *
+     * @param root          the block about to run
+     * @param queryExecutor the executor whose catalog holds the databases
+     */
+    static void requireNamedPlaces(final ParseTree root, final QueryExecutor queryExecutor) {
+        requireLocations(root);
+        if (!createsADatabase(root)) {
+            requireQualifierDatabases(root, queryExecutor);
+        }
+    }
+
+    /** Refuse the first quoted location that names no stage. */
+    private static void requireLocations(final ParseTree tree) {
+        if (tree instanceof FrostlakeParser.StageLocationContext
+                && ((FrostlakeParser.StageLocationContext) tree).STRING_LITERAL() != null) {
+            StageLocation.of((FrostlakeParser.StageLocationContext) tree);
+        } else if (tree instanceof FrostlakeParser.TableSourceContext
+                && ((FrostlakeParser.TableSourceContext) tree).STRING_LITERAL() != null) {
+            StageLocation.requireStage(SqlStringLiterals.decode(
+                ((FrostlakeParser.TableSourceContext) tree).STRING_LITERAL().getText()));
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            requireLocations(tree.getChild(i));
+        }
+    }
+
+    /** Whether a statement of the block may create the database a later one names. */
+    private static boolean createsADatabase(final ParseTree tree) {
+        if (tree instanceof FrostlakeParser.CreateStatementContext) {
+            return ((FrostlakeParser.CreateStatementContext) tree).DATABASE() != null;
+        }
+        if (tree instanceof FrostlakeParser.ExecuteImmediateStatementContext) {
+            return true;
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            if (createsADatabase(tree.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Refuse the first call named under the INFORMATION_SCHEMA of a database that is not there. */
+    private static void requireQualifierDatabases(final ParseTree tree, final QueryExecutor queryExecutor) {
+        if (tree instanceof FrostlakeParser.FunctionCallExprContext) {
+            final String[] parts =
+                ParseTreeText.functionNameParts(((FrostlakeParser.FunctionCallExprContext) tree).functionName());
+            final List<String> name = parts == null ? null : Arrays.asList(parts);
+            final String database = InformationSchemaCalls.isUnder(name) ? InformationSchemaCalls.database(name) : null;
+            if (database != null && !queryExecutor.getCatalog().hasDatabaseExact(database)) {
+                throw new MissingQualifierDatabase(database);
+            }
+        }
+        for (int i = 0; i < tree.getChildCount(); i++) {
+            requireQualifierDatabases(tree.getChild(i), queryExecutor);
+        }
     }
 
     private static void walk(final ParseTree tree, final QueryExecutor queryExecutor, final boolean ownWindows) {
@@ -85,7 +162,17 @@ public final class BlockCompiledShapes {
             queryExecutor.rejectWindowShapes(node);
         }
         if (node instanceof FrostlakeParser.CreateStatementContext) {
-            CreateTableHandler.requireOneComment((FrostlakeParser.CreateStatementContext) node);
+            final FrostlakeParser.CreateStatementContext create = (FrostlakeParser.CreateStatementContext) node;
+            WrittenPropertyRepeats.require(create);
+            CreatedObjectProperties.rejectRepeatedProperties(create);
+            CreateTableHandler.requireOneComment(create);
+        }
+        if (node instanceof FrostlakeParser.AlterStatementContext) {
+            final FrostlakeParser.AlterStatementContext alter = (FrostlakeParser.AlterStatementContext) node;
+            WrittenPropertyRepeats.requireAltered(alter);
+            if (alter.SESSION() != null && alter.ACCOUNT() == null && alter.sessionAction() != null) {
+                SessionParameterSettings.requireOnce(alter.sessionAction());
+            }
         }
     }
 }

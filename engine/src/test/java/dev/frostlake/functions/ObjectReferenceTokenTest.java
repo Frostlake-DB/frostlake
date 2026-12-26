@@ -90,11 +90,14 @@ public class ObjectReferenceTokenTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE TABLE tsr (a INT)");
         engine.execute("CREATE OR REPLACE VIEW vsr AS SELECT a FROM tsr");
         engine.execute("CREATE OR REPLACE STREAM ssr ON TABLE tsr");
-        answer("SELECT REGEXP_REPLACE(SYSTEM$REFERENCE('TABLE', 'tsr'), '[0-9a-f]', 'x')");
+        assertEngineListing("ENT_REF_TABLE_<TOKEN>",
+            "SELECT REGEXP_REPLACE(SYSTEM$REFERENCE('TABLE', 'tsr'), '[0-9a-f]', 'x')");
         assertAnswer("xNT_Rxx_TxxLx_xxxxxxxxxxxxxxxx_xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx",
             "SELECT REGEXP_REPLACE(SYSTEM$REFERENCE('TABLE', 'tsr'), '[0-9A-F]', 'x')");
-        answer("SELECT REGEXP_REPLACE(SYSTEM$REFERENCE('STREAM', 'ssr'), '[0-9a-f]', 'x')");
-        answer("SELECT REGEXP_REPLACE(SYSTEM$REFERENCE('VIEW', 'vsr'), '[0-9a-f]', 'x')");
+        assertEngineListing("ENT_REF_STREAM_<TOKEN>",
+            "SELECT REGEXP_REPLACE(SYSTEM$REFERENCE('STREAM', 'ssr'), '[0-9a-f]', 'x')");
+        assertEngineListing("ENT_REF_VIEW_<TOKEN>",
+            "SELECT REGEXP_REPLACE(SYSTEM$REFERENCE('VIEW', 'vsr'), '[0-9a-f]', 'x')");
         assertAnswer("REFUSED Scope NOSUCH not valid. Scope must be SESSION, CALL or PERSISTENT.",
             "SELECT SYSTEM$REFERENCE('NOSUCH', 'tsr', 'NOSUCH')");
         assertAnswer("REFUSED Scope NOSUCH not valid. Scope must be SESSION, CALL or PERSISTENT.",
@@ -106,7 +109,7 @@ public class ObjectReferenceTokenTest extends MeasuredCellsTestSupport {
         assertAnswer("true", "SELECT SYSTEM$REFERENCE('table', 'tsr', 'session', 'select') IS NOT NULL");
         assertAnswer("true", "SELECT SYSTEM$REFERENCE('TABLE', 'tsr', 'PERSISTENT') IS NOT NULL");
         assertAnswer("true", "SELECT SYSTEM$REFERENCE('TABLE', 'tsr', 'CALL') IS NOT NULL");
-        answer("SELECT SYSTEM$REFERENCE('TABLE', 'tsr', NULL)");
+        assertEngineListing("ENT_REF_TABLE_<TOKEN>", "SELECT SYSTEM$REFERENCE('TABLE', 'tsr', NULL)");
         assertAnswer("REFUSED SQL compilation error: error line 0 at position -1 | invalid number of arguments for "
                 + "[4], expected 4, got {4}",
             "SELECT SYSTEM$REFERENCE('TABLE', 'tsr', 'SESSION', NULL)");
@@ -132,7 +135,8 @@ public class ObjectReferenceTokenTest extends MeasuredCellsTestSupport {
                 + "role <ROLE> must have at least one privilege granted on TABLE \"tsr\".",
             "SELECT SYSTEM$REFERENCE('TABLE', '\"tsr\"')");
         assertAnswer("true", "SELECT SYSTEM$REFERENCE('TABLE', 'TEST_SCHEMA.TSR') IS NOT NULL");
-        answer("SELECT SYSTEM$REFERENCE(1, 'tsr')");
+        assertEngineAnswer("REFUSED Domain 1 not valid for reference creation with scope SESSION",
+            "SELECT SYSTEM$REFERENCE(1, 'tsr')");
         assertAnswer("", "SELECT SYSTEM$REFERENCE('TABLE', 'tsr') FROM tsr");
         assertAnswer("VARCHAR(1)[LOB]", "SELECT SYSTEM$TYPEOF(SYSTEM$REFERENCE('TABLE', 'tsr', 'CALL'))");
     }

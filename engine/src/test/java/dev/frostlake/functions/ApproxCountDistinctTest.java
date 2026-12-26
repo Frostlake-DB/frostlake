@@ -77,4 +77,13 @@ public class ApproxCountDistinctTest extends BaseDatabaseTest {
         final long estimate = approxCount();
         assertTrue(Math.abs(estimate - 1000) <= 20, "estimate " + estimate + " not within 2% of 1000");
     }
+
+    /** The function counts the values of at least one expression. */
+    @Test
+    public void aCallWithoutAnArgumentIsCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [APPROX_COUNT_DISTINCT()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT APPROX_COUNT_DISTINCT()"));
+    }
 }

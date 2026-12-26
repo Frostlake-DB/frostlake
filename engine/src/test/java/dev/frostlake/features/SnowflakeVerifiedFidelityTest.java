@@ -71,12 +71,12 @@ public class SnowflakeVerifiedFidelityTest extends BaseDatabaseTest {
             }
         });
         assertTrue(few.getMessage().contains("expecting 3 but got 2"), "unexpected: " + few.getMessage());
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nInsert value list does not match column list expecting 3 but got 4", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO arity_t VALUES (1, 2, 3, 4)");
             }
-        });
+        }).getMessage());
         // An explicit column list still allows omitting defaulted columns.
         engine.execute("INSERT INTO arity_t (a, b) VALUES (1, 2)");
         assertEquals(1L, ((Number) scalar("SELECT COUNT(*) FROM arity_t")).longValue());
@@ -114,10 +114,12 @@ public class SnowflakeVerifiedFidelityTest extends BaseDatabaseTest {
         engine.execute("CREATE DATABASE drop_sem_db");   // activates it; current schema = PUBLIC
         engine.execute("USE SCHEMA information_schema");
         engine.execute("DROP SCHEMA drop_sem_db.PUBLIC");
+        assertEquals(0, engine.executeQuery("SHOW SCHEMAS LIKE 'PUBLIC' IN DATABASE drop_sem_db").getRowCount());
         // RESTRICT drops a NON-EMPTY schema too (live-verified against Snowflake).
         engine.execute("CREATE SCHEMA drop_sem_db.rs");
         engine.execute("CREATE TABLE drop_sem_db.rs.t (id INTEGER)");
         engine.execute("DROP SCHEMA drop_sem_db.rs RESTRICT");
+        assertEquals(0, engine.executeQuery("SHOW SCHEMAS LIKE 'RS' IN DATABASE drop_sem_db").getRowCount());
         engine.execute("USE DATABASE test_db");
         engine.execute("USE SCHEMA test_schema");
     }

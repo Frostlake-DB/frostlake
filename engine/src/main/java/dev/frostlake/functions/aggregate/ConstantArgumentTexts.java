@@ -104,6 +104,30 @@ public final class ConstantArgumentTexts {
     }
 
     /**
+     * The text without its enclosing parentheses, which say nothing in the plan: {@code (0.5)} is the constant 0.5.
+     *
+     * @param text the argument text
+     * @return the bare text, trimmed
+     */
+    public static String withoutParentheses(final String text) {
+        String bare = text.trim();
+        while (bare.length() > 1 && bare.charAt(0) == '(' && bare.charAt(bare.length() - 1) == ')') {
+            bare = bare.substring(1, bare.length() - 1).trim();
+        }
+        return bare;
+    }
+
+    /**
+     * A percentile's fraction as its call wrote it, its form judged while the statement compiled.
+     *
+     * @param text the argument text, a number that may stand in parentheses and carry a plus sign
+     * @return the fraction
+     */
+    public static double fraction(final String text) {
+        return DecimalText.parse(unwrap(text)).doubleValue();
+    }
+
+    /**
      * The text without its enclosing parentheses and a leading plus sign — {@code (2)} and {@code +2}
      * are the constant 2 (live-verified).
      *
@@ -114,10 +138,7 @@ public final class ConstantArgumentTexts {
         if (text == null) {
             return null;
         }
-        String bare = text.trim();
-        while (bare.length() > 1 && bare.charAt(0) == '(' && bare.charAt(bare.length() - 1) == ')') {
-            bare = bare.substring(1, bare.length() - 1).trim();
-        }
+        String bare = withoutParentheses(text);
         if (bare.startsWith("+")) {
             bare = bare.substring(1).trim();
         }

@@ -8,8 +8,10 @@
       "steps": [
         {"sql": "CREATE DATABASE use_test_db"},
         {"sql": "USE DATABASE use_test_db"},
+        {"sql": "SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()", "expect": {"rows": [["USE_TEST_DB", "PUBLIC"]]}},
         {"sql": "USE DATABASE test_db"},
         {"sql": "USE SCHEMA test_schema"},
+        {"sql": "SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()", "expect": {"rows": [["TEST_DB", "TEST_SCHEMA"]]}},
         {"sql": "DROP DATABASE IF EXISTS use_test_db"}
       ]
     },
@@ -17,7 +19,8 @@
       "name": "use-schema",
       "steps": [
         {"sql": "CREATE SCHEMA use_test_schema"},
-        {"sql": "USE SCHEMA use_test_schema"}
+        {"sql": "USE SCHEMA use_test_schema"},
+        {"sql": "SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()", "expect": {"rows": [["TEST_DB", "USE_TEST_SCHEMA"]]}}
       ]
     },
     {

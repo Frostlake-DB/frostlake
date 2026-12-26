@@ -187,7 +187,9 @@ final class NamesJudgedFirst {
         final String[] source = table && (create.LIKE() != null || create.CLONE() != null)
             ? queryExecutor.copySourceParts(create) : null;
         if (source != null) {
-            return !isHeld(String.join(".", source), catalog);
+            final String named = String.join(".", source);
+            return !isHeld(named, catalog)
+                && (create.CLONE() == null || queryExecutor.clonedDynamicTable(named) == null);
         }
         return false;
     }

@@ -23,6 +23,7 @@ import java.time.LocalTime;
 import java.time.ZonedDateTime;
 
 public class DateTimeType extends DataType {
+    private static final long serialVersionUID = -6217819402331210027L;
 
     private final int precision;
     private final boolean hasTimeZone;

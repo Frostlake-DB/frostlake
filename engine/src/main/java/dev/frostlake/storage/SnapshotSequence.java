@@ -26,6 +26,9 @@ public final class SnapshotSequence {
 
     private static final AtomicLong LAST = new AtomicLong();
 
+    /** The number of the commit this thread applies, or null outside one. */
+    private static final ThreadLocal<Long> COMMIT = new ThreadLocal<Long>();
+
     private SnapshotSequence() {
     }
 
@@ -56,6 +59,33 @@ public final class SnapshotSequence {
      */
     public static long current() {
         return LAST.get();
+    }
+
+    /**
+     * Draws one number for all the changes of the commit this thread is about to apply, which holds the rows and the
+     * streams it changes: a transaction that begins meanwhile comes before every change of it or after every one.
+     *
+     * @return the number
+     */
+    public static long beginCommit() {
+        final long number = next();
+        COMMIT.set(Long.valueOf(number));
+        return number;
+    }
+
+    /** The commit {@link #beginCommit} numbered is applied. */
+    public static void endCommit() {
+        COMMIT.remove();
+    }
+
+    /**
+     * The number a change captured now takes: its commit's, or outside one the latest drawn.
+     *
+     * @return the number
+     */
+    public static long ofChange() {
+        final Long commit = COMMIT.get();
+        return commit == null ? current() : commit.longValue();
     }
 
     /**

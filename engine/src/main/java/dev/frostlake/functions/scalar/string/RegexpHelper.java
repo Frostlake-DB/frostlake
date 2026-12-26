@@ -246,6 +246,18 @@ public final class RegexpHelper {
     }
 
     /**
+     * Find the first match at or after an offset. The subject is read as if it began there: a {@code ^} matches at the
+     * offset and a word boundary does not see the character before it (live-verified).
+     *
+     * @param matcher the matcher
+     * @param from    the offset the search starts at
+     * @return whether there is one; when true the matcher stands on it
+     */
+    public static boolean findFrom(final Matcher matcher, final int from) {
+        return matcher.region(from, matcher.regionEnd()).find();
+    }
+
+    /**
      * Advance a matcher to the occurrence-th match at or after an offset.
      *
      * @param matcher    the matcher
@@ -254,7 +266,7 @@ public final class RegexpHelper {
      * @return whether there is one; when true the matcher stands on it
      */
     public static boolean findOccurrence(final Matcher matcher, final int from, final int occurrence) {
-        if (!matcher.find(from)) {
+        if (!findFrom(matcher, from)) {
             return false;
         }
         for (int found = 1; found < occurrence; found++) {
@@ -268,7 +280,8 @@ public final class RegexpHelper {
     /**
      * What the match a matcher stands on yields: with the {@code e} flag or a group number, that capture group (group
      * 1 by default, NULL past the pattern's groups) — a pattern with no groups falling back to the whole match — and
-     * otherwise the whole match.
+     * otherwise the whole match. A group that took no part in the match, {@code (x)?} beside the {@code b} of
+     * {@code (x)?b}, yields the empty text.
      *
      * @param matcher  the matcher, on a match
      * @param extract  whether a group is asked for
@@ -278,7 +291,11 @@ public final class RegexpHelper {
     public static String matchedText(final Matcher matcher, final boolean extract, final Integer groupNum) {
         if (extract && matcher.groupCount() >= 1) {
             final int group = groupNum != null ? groupNum : 1;
-            return group <= matcher.groupCount() ? matcher.group(group) : null;
+            if (group > matcher.groupCount()) {
+                return null;
+            }
+            final String captured = matcher.group(group);
+            return captured == null ? "" : captured;
         }
         return matcher.group();
     }

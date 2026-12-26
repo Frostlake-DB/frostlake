@@ -37,11 +37,11 @@ import java.util.List;
  * the expression layer, where the STATIC types are known.
  *
  * <p>A negative dimension compiles, read in 32 bits, and each row then sizes its result as four bytes an
- * element in 32 bits too: a negative size fails with the account's internal error (the incident number that
- * sentence carries on the account being left out here), a size past 16777216 bytes is too long to return,
- * and any other reads the empty vector — so -1 and -1073741825 fail, -1073741824 and -2147483647 read
- * {@code []}, and -1879048192 is "Cannot return value of length 1073741824 as it exceeds the maximum length
- * of 16777216". Over an empty table a dimension of {@code -1} answers no rows.
+ * element in 32 bits too: a negative size is refused as a dimension below zero (live answers an internal error
+ * here), a size past 16777216 bytes is too long to return, and any other reads the empty vector — so -1 and
+ * -1073741825 are refused, -1073741824 and -2147483647 read {@code []}, and -1879048192 is "Cannot return value
+ * of length 1073741824 as it exceeds the maximum length of 16777216". Over an empty table a dimension of
+ * {@code -1} answers no rows.
  */
 public class VectorTrunc extends BuiltInFunction {
 
@@ -50,10 +50,6 @@ public class VectorTrunc extends BuiltInFunction {
 
     /** The longest value a row may return. */
     private static final int MAX_VALUE_LENGTH = 16_777_216;
-
-    /** How each row fails under a negative dimension whose size is negative. */
-    private static final String ROW_FAILURE =
-        "SQL execution internal error:\nProcessing aborted due to error 300010:2086363262.";
 
     public VectorTrunc() {
         super("VECTOR_TRUNC", new VectorType(VectorElementType.FLOAT, 1));
@@ -69,7 +65,9 @@ public class VectorTrunc extends BuiltInFunction {
         if (requested < 0) {
             final int length = requested * BYTES_PER_ELEMENT;
             if (length < 0) {
-                throw new RuntimeException(ROW_FAILURE);
+                // (live answers an internal error here)
+                throw new RuntimeException("Requested truncation dimension " + requested + " for " + getName()
+                    + " should be greater than or equal to 0.");
             }
             if (length > MAX_VALUE_LENGTH) {
                 throw new RuntimeException("Cannot return value of length " + length

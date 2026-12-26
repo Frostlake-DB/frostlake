@@ -68,24 +68,4 @@ public class ArrayUnionAggAccumulator implements AggregateFunction.Accumulator {
         }
         return VariantValue.ofNode(result);
     }
-
-    @Override
-    public void reset() {
-        elements.clear();
-        maxCounts.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final ArrayUnionAggAccumulator o = (ArrayUnionAggAccumulator) other;
-        for (final Map.Entry<String, JsonNode> entry : o.elements.entrySet()) {
-            elements.putIfAbsent(entry.getKey(), entry.getValue());
-        }
-        for (final Map.Entry<String, Integer> entry : o.maxCounts.entrySet()) {
-            final Integer existing = maxCounts.get(entry.getKey());
-            if (existing == null || entry.getValue() > existing) {
-                maxCounts.put(entry.getKey(), entry.getValue());
-            }
-        }
-    }
 }

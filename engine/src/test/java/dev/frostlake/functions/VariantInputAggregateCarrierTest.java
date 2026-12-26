@@ -233,4 +233,23 @@ public class VariantInputAggregateCarrierTest extends BaseDatabaseTest {
         assertEquals("false", cell(booleans, 0));
         assertEquals("0.500", cell(booleans, 1));
     }
+
+    /** A running average over a VARIANT of whole numbers and a FLOAT counts every value, the whole numbers too. */
+    @Test
+    public void aRunningAverageOverMixedVariantNumbersCountsEveryValue() {
+        engine.execute("CREATE TABLE vmix (i INT, v VARIANT)");
+        engine.execute("INSERT INTO vmix SELECT 1, 10::VARIANT UNION ALL SELECT 2, 0.5::FLOAT::VARIANT "
+            + "UNION ALL SELECT 3, 4::VARIANT");
+        engine.execute("CREATE TABLE vmix_made (i INT, v VARIANT)");
+        engine.execute("INSERT INTO vmix_made SELECT 1, TO_VARIANT(10) UNION ALL SELECT 2, TO_VARIANT(0.5::FLOAT) "
+            + "UNION ALL SELECT 3, TO_VARIANT(4)");
+        for (final String relation : new String[] {"vmix", "vmix_made"}) {
+            final ResultSet running =
+                engine.executeQuery("SELECT AVG(v) OVER (ORDER BY i) FROM " + relation + " ORDER BY i");
+            assertEquals(3, running.getRowCount(), relation);
+            assertDouble(10.0, running.getRows().get(0).getValue(0), relation + ": the first row alone");
+            assertDouble(5.25, running.getRows().get(1).getValue(0), relation + ": the first two rows");
+            assertDouble(14.5 / 3, running.getRows().get(2).getValue(0), relation + ": all three rows");
+        }
+    }
 }

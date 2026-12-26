@@ -45,12 +45,12 @@
       {"sql": "USE SCHEMA test_schema"},
       {"sql": "DROP DATABASE IF EXISTS other_db"}
     ]},
-    {"name": "information-schema-cannot-be-dropped", "steps": [
+    {"name": "information-schema-cannot-be-dropped", "tags": ["any-refusal"], "steps": [
       {"sql": "DROP SCHEMA INFORMATION_SCHEMA", "expect": {"error": {}}}
     ]},
     {"name": "system-views-cannot-be-dropped", "steps": [
-      {"sql": "DROP VIEW INFORMATION_SCHEMA.DATABASES", "expect": {"error": {}}},
-      {"sql": "DROP VIEW INFORMATION_SCHEMA.COLUMNS", "expect": {"error": {}}}
+      {"sql": "DROP VIEW INFORMATION_SCHEMA.DATABASES", "expect": {"error": {"messageContains": "Insufficient privileges to operate on view 'DATABASES'"}}},
+      {"sql": "DROP VIEW INFORMATION_SCHEMA.COLUMNS", "expect": {"error": {"messageContains": "Insufficient privileges to operate on view 'COLUMNS'"}}}
     ]},
     {"name": "information-schema-with-joins", "steps": [
       {"sql": "CREATE TABLE orders (id INTEGER, product_id INTEGER)"},

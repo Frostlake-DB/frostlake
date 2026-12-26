@@ -16,18 +16,22 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated scalar subquery over a derived table or a CTE whose set operation carries the outer row in an
- * operand's items is refused where the subquery reads that column — under MIN, MAX or COUNT of it, its operand first
- * or second, a column list naming it, inside a SQL function called over a column too — {@code Unsupported subquery
- * type cannot be evaluated}, and answered under COUNT(*), which reads no column (live-verified).
+ * A correlated scalar subquery over a derived table or a CTE whose set operation carries the outer row in an operand's
+ * items is computed for each outer row, under MIN, MAX or COUNT of that column, its operand first or second, a column
+ * list naming it, and under COUNT(*), which reads no column. Inside a SQL function called over a column the same
+ * subquery is refused under the function's name, {@code Unsupported subquery type cannot be evaluated inside Function
+ * object}. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SetOperationOuterRowTest extends MeasuredCellsTestSupport {
 
     @Test
-    public void aColumnCarryingTheOuterRowIsRefusedWhereRead() {
+    public void aColumnCarryingTheOuterRowIsAnsweredWhereReadAndRefusedInsideASqlFunction() {
         engine.execute("CREATE OR REPLACE TABLE ca (id VARCHAR)");
         engine.execute("INSERT INTO ca VALUES ('a1'), ('a2')");
         engine.execute("CREATE OR REPLACE TABLE g (id VARCHAR, v INT)");
@@ -58,41 +62,30 @@ public class SetOperationOuterRowTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated inside Function "
                 + "object: F5"},
             {"SELECT id, (SELECT MIN(v) FROM (SELECT ca.id AS v UNION ALL SELECT 'z')) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(v) FROM (SELECT ca.id AS v UNION ALL SELECT 'z')) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|z ;; a2|z", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM (SELECT ca.id AS v UNION ALL SELECT 'z')) FROM ca ORDER BY 1",
                 "a1|2 ;; a2|2"},
             {"SELECT id, (SELECT COUNT(v) FROM (SELECT ca.id AS v UNION ALL SELECT 'z')) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|2 ;; a2|2", ENGINE_ONLY},
             {"SELECT id, (WITH d AS (SELECT ca.id AS v UNION ALL SELECT 'z') SELECT MIN(v) FROM d) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id = ca.id UNION ALL SELECT 1)) FROM ca "
                 + "ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|5 ;; a2|7", ENGINE_ONLY},
             {"SELECT id, (SELECT MIN(v) FROM (SELECT 'z' AS v UNION ALL SELECT ca.id)) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MIN(v) FROM (SELECT ca.id AS v UNION SELECT 'z')) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MIN(v) FROM (SELECT ca.id AS v EXCEPT SELECT 'z')) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MIN(v) FROM (SELECT ca.id AS v)) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MIN(v) FROM (SELECT ca.id || 'x' AS v UNION ALL SELECT 'z')) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1x ;; a2|a2x", ENGINE_ONLY},
             {"SELECT id FROM ca WHERE id IN (SELECT MIN(v) FROM (SELECT ca.id AS v UNION ALL SELECT 'z')) ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "a1 ;; a2", ENGINE_ONLY},
         });
     }
 
@@ -102,17 +95,14 @@ public class SetOperationOuterRowTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO ca VALUES ('a1'), ('a2')");
         assertCells(new String[][] {
             {"SELECT id, (WITH d AS (SELECT ca.id AS v) SELECT MIN(v) FROM d) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (WITH d AS (SELECT ca.id AS v UNION ALL SELECT 'z') SELECT COUNT(*) FROM d) FROM ca "
                 + "ORDER BY 1",
                 "a1|2 ;; a2|2"},
             {"SELECT id, (WITH d (w) AS (SELECT ca.id UNION ALL SELECT 'z') SELECT MIN(w) FROM d) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MIN(w) FROM (SELECT ca.id UNION ALL SELECT 'z') AS d (w)) FROM ca ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "a1|a1 ;; a2|a2", ENGINE_ONLY},
             {"SELECT id, (SELECT MIN(v) FROM (SELECT 'q' AS v UNION ALL SELECT 'z')) FROM ca ORDER BY 1",
                 "a1|q ;; a2|q"},
         });

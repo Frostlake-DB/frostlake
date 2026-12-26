@@ -18,6 +18,7 @@ package dev.frostlake.functions;
 
 import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -28,6 +29,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * as a real null member. Without the update flag, inserting an existing key errors.
  */
 public class ObjectInsertTest extends BaseDatabaseTest {
+
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
 
     private String eval(final String expr) {
         return String.valueOf(engine.executeQuery("SELECT " + expr).getRows().get(0).getValue(0));
@@ -66,12 +78,8 @@ public class ObjectInsertTest extends BaseDatabaseTest {
 
     @Test
     public void duplicateKeyWithoutUpdateFlagErrors() {
-        assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
-            @Override
-            public void execute() {
-                eval("OBJECT_INSERT(OBJECT_CONSTRUCT('a', 1), 'a', 2)");
-            }
-        });
+        assertEquals("Duplicate field key 'a'",
+            refusal("SELECT OBJECT_INSERT(OBJECT_CONSTRUCT('a', 1), 'a', 2)"));
     }
 
     @Test
@@ -82,5 +90,12 @@ public class ObjectInsertTest extends BaseDatabaseTest {
     @Test
     public void sqlNullKeyLeavesTheObjectUnchanged() {
         assertEquals("{\"a\":1}", eval("OBJECT_INSERT(OBJECT_CONSTRUCT('a', 1), NULL, 2)"));
+    }
+
+    /** A SQL NULL value takes an existing key away without the update flag too: there is no value to collide. */
+    @Test
+    public void sqlNullValueRemovesAnExistingKeyWithoutTheUpdateFlag() {
+        assertEquals("{}", eval("OBJECT_INSERT({'a':1}, 'a', NULL)"));
+        assertEquals("{\"b\":2}", eval("OBJECT_INSERT(OBJECT_CONSTRUCT('a', 1, 'b', 2), 'a', NULL::VARCHAR, FALSE)"));
     }
 }

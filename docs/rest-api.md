@@ -40,10 +40,11 @@ and the grant listings' names are answered as SHOW lists them.
   `Authorization: Basic <user:password>` and runs as that user; any other is answered `401` with code `390100`
   ([http-api.md](http-api.md), "Authentication"); a fetch of a schema of the SNOWFLAKE database is, as the account answers its access refusal.
 - **Sessions.** The account keeps one session per token, so a call carrying an `Authorization` header runs in the
-  session kept for that header's value: what one call changes in it — the warehouse `:use` selects, the one a
-  create makes current — carries over to the caller's next call. `X-Sfc-Session: <session id>` runs a call in a
-  session the server holds (one started through `/api/sessions` or `/api/execute`) instead. A call with neither
-  runs in a session of its own that ends with the call.
+  session kept for that header's value (with `http.authentication=password` the name and password have to hold on
+  every call: a changed password or login name, a disabled or a dropped user answers `401`): what one call changes in
+  it — the warehouse `:use` selects, the one a create makes current — carries over to the caller's next call.
+  `X-Sfc-Session: <session id>` runs a call in a session the server holds (one started through `/api/sessions` or
+  `/api/execute`) instead. A call with neither runs in a session of its own that ends with the call.
 - **`createMode`** on create endpoints: `errorIfExists` (default, plain `CREATE`), `orReplace`
   (`CREATE OR REPLACE`), `ifNotExists` (`CREATE … IF NOT EXISTS`); any other value is `400`
   `Not a valid createMode: <v>. Allowed values are: errorIfExists,orReplace,ifNotExists`.
@@ -122,6 +123,10 @@ Each section lists the endpoints by the specification's `operationId`, what each
 | `useWarehouse` `POST /warehouses/{name}:use` | `USE WAREHOUSE` in the call's session (see `X-Sfc-Session`) |
 | `setTags`, `unsetTags`, `getTags` | see *Tags* |
 
+- **`warehouse_type`** `INTERACTIVE` creates an interactive warehouse (`CREATE INTERACTIVE WAREHOUSE`). A `PUT` over one
+  leaves out the properties such a warehouse has none of where the body repeats what a fetch reports for them, and is
+  refused where it gives them another value. The specification has no property for its attached tables or its fallback
+  warehouse, which SQL sets.
 - **`resource_constraint`** takes the memory constraints (`MEMORY_1X` … `MEMORY_64X_X86`) of a Snowpark-optimized
   warehouse. A standard warehouse's constraint is its generation: `STANDARD_GEN_1 | STANDARD_GEN_2` is refused
   (`400`, code `000682`, `cannot set resource constraint to '…'. use the generation property …`), and so is unsetting
@@ -415,7 +420,9 @@ neither per table.
 
 #### Iceberg tables (`iceberg-table.yaml`)
 
-Only Snowflake-managed Iceberg tables exist: `CREATE [OR REPLACE] [TRANSIENT] ICEBERG TABLE` in the four shapes of a
+Only Snowflake-managed Iceberg tables hold rows (the SQL statement for a table an external catalog manages, written
+with no column list, records the table and refuses every read of it; the API's endpoints for such tables are not
+provided): `CREATE [OR REPLACE] [TRANSIENT] ICEBERG TABLE` in the four shapes of a
 table (columns, `AS SELECT`, `CLONE`, `LIKE`) stores the rows as an ordinary table's and keeps the Iceberg metadata
 (`EXTERNAL_VOLUME`, `CATALOG = 'SNOWFLAKE'`, `BASE_LOCATION`, `CATALOG_SYNC`, `STORAGE_SERIALIZATION_POLICY`). A
 table written without an external volume takes the `EXTERNAL_VOLUME` parameter of its schema, else its database's
@@ -569,7 +576,7 @@ object when it has none, and the account takes an empty `config` sent back as no
 create-or-alter unsets the task's. `session_parameters` answers an empty object (the task's session parameters are not
 read back), `owner_role_type` null, and a predecessor in the task's own schema by its bare name. The graph runs answer `first_error_code` 0 for a run without one and `run_id` as the RUN_ID's
 low 32 bits, as the account does. A RETRY LAST with nothing to retry is `400` with the account's codes: `091457` when
-the graph never ran, `091456` when its last run had no failures. `predecessors` become the `AFTER` list, a bare name naming a task of the path's schema; `condition` and
+the graph never ran, `091456` when its last run had no failures. `predecessors` become the `AFTER` list, a bare name naming a task of the path's schema (one created under a quoted name that needs its quotes is read back with them, `"kid"`); `condition` and
 `definition` are SQL and are sent as written. The graph endpoints keep the runs of the path's task in the path's schema.
 `config` is written as `CONFIG` (the object as JSON text) and read back from the listing; `session_parameters` become
 one `<name> = <value>` each; `overlap_policy`, `success_integration` and `serverless_task_min_statement_size` are
@@ -836,7 +843,12 @@ instant and the action runs when the condition returns rows. `EXECUTE ALERT` eva
 Every evaluation is recorded for `INFORMATION_SCHEMA.ALERT_HISTORY`. An alert written without a `schedule` is an
 alert on new data: its condition must read a table or a view (`Streaming alert condition must not call a stored
 procedure or query from a VALUES clause` otherwise), `EXECUTE ALERT` refuses it (`Execute Alert is not supported for a
-streaming alert.`), and the engine does not yet run it when its table takes new rows.
+streaming alert.`). Once resumed it is evaluated when rows are inserted into that table or view, within the ten seconds
+between two looks of the scheduler, and its condition reads the new rows alone; any other table a subquery names is read
+whole. Updates and deletes start nothing. The table or view needs change tracking (`CHANGE_TRACKING = TRUE`), without
+which the condition fails. ALERT_HISTORY lists such an evaluation with `SCHEDULED_FROM` `TRIGGER`, and none whose new
+rows miss the condition. Rows inserted while the alert is suspended or the scheduler is stopped, and rows not yet evaluated
+when the engine stops, are not evaluated later.
 
 ### Notebooks and Streamlit (`notebook.yaml`, `streamlit.yaml`)
 

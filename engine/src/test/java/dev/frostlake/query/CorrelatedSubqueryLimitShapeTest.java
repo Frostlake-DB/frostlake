@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -25,16 +27,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The limits a correlated subquery may carry: an OFFSET of 0 or NULL keeps the one row of an aggregate or a
- * FROM-less select; a LIMIT, FETCH or TOP of 0 folds a subquery over a FROM away — answered whatever its shape —
- * unless its select list is an aggregate without a GROUP BY or reads the outer row; and BOOLAND_AGG or BOOLOR_AGG
- * over a condition the statistics settle is folded like a constant beside an outer name. Every cell is
- * live-verified.
+ * The limits a correlated subquery may carry: an OFFSET of 0 or NULL keeps the one row of an aggregate or a FROM-less
+ * select; a LIMIT, FETCH or TOP of 0 leaves a subquery over a FROM no row, an aggregate without a GROUP BY and a select
+ * list reading the outer row included; and BOOLAND_AGG or BOOLOR_AGG over a condition beside an outer name is computed
+ * for each outer row. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSubqueryLimitShapeTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED =
-        "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void createTables() {
@@ -78,7 +77,8 @@ public class CorrelatedSubqueryLimitShapeTest extends BaseDatabaseTest {
         assertEquals("5:65|7:67", perRow("(SELECT MAX(v) + fz.id FROM g LIMIT 1 OFFSET NULL)"));
         assertEquals("5:65|7:67", perRow("(SELECT MAX(v) + fz.id FROM g OFFSET 0 ROWS FETCH NEXT 1 ROWS ONLY)"));
         assertEquals("5:6|7:8", perRow("(SELECT fz.id + 1 LIMIT 1 OFFSET 0)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 1 OFFSET 0)"));
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 1 OFFSET 0) AS x FROM fz ORDER BY id");
     }
 
     @Test
@@ -102,17 +102,25 @@ public class CorrelatedSubqueryLimitShapeTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aLimitOfZeroBesideAnAggregateOrAnOuterNameIsRefused() {
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) + fz.id FROM g LIMIT 0)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT TOP 0 MAX(v) + fz.id FROM g)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) + fz.id FROM g FETCH FIRST 0 ROWS ONLY)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 0)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT COUNT(*) FROM g WHERE g.id = fz.id LIMIT 0)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT SUM(v) + fz.id FROM g LIMIT 0)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT v + fz.id FROM g LIMIT 0)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT fz.id + 1 LIMIT 0)"));
-        assertEquals(UNSUPPORTED + "24",
-            answer("SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 0)"));
+    public void aLimitOfZeroBesideAnAggregateOrAnOuterNameIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT MAX(v) + fz.id FROM g LIMIT 0) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT TOP 0 MAX(v) + fz.id FROM g) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT MAX(v) + fz.id FROM g FETCH FIRST 0 ROWS ONLY) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 0) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT COUNT(*) FROM g WHERE g.id = fz.id LIMIT 0) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT SUM(v) + fz.id FROM g LIMIT 0) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT v + fz.id FROM g LIMIT 0) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT fz.id + 1 LIMIT 0) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id LIMIT 0)");
     }
 
     @Test
@@ -123,8 +131,11 @@ public class CorrelatedSubqueryLimitShapeTest extends BaseDatabaseTest {
         assertEquals("5:6|7:8", perRow("(SELECT BOOLAND_AGG(TRUE)::INT + fz.id FROM g)"));
         assertEquals("5:6|7:8", perRow("(SELECT BOOLAND_AGG(v IS NOT NULL)::INT + fz.id FROM g)"));
         assertEquals("5:6|7:8", perRow("(SELECT IFF(BOOLAND_AGG(v > 0), 1, 0) + fz.id FROM g)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT BOOLOR_AGG(v > 55)::INT + fz.id FROM g)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT BOOLAND_AGG(v > 55)::INT + fz.id FROM g)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT BOOLXOR_AGG(v > 0)::INT + fz.id FROM g)"));
+        EngineOnlyAnswers.assertAnswer(engine, "5|6 ;; 7|8",
+            "SELECT id, (SELECT BOOLOR_AGG(v > 55)::INT + fz.id FROM g) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
+            "SELECT id, (SELECT BOOLAND_AGG(v > 55)::INT + fz.id FROM g) AS x FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
+            "SELECT id, (SELECT BOOLXOR_AGG(v > 0)::INT + fz.id FROM g) AS x FROM fz ORDER BY id");
     }
 }

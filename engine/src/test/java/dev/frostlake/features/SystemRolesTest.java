@@ -69,21 +69,23 @@ public class SystemRolesTest extends BaseDatabaseTest {
     }
 
     private void assertDropRoleRefused(final String spelling) {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("DROP ROLE " + spelling);
-            }
-        }, "DROP ROLE " + spelling + " must be refused");
+        assertEquals("Cannot drop system role: " + spelling.toUpperCase(Locale.ROOT),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("DROP ROLE " + spelling);
+                }
+            }, "DROP ROLE " + spelling + " must be refused").getMessage());
     }
 
     private void assertCreateRoleRefused(final String name) {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("CREATE ROLE " + name);
-            }
-        }, "CREATE ROLE " + name + " must be refused");
+        assertEquals("Cannot create system role: " + name.toUpperCase(Locale.ROOT),
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("CREATE ROLE " + name);
+                }
+            }, "CREATE ROLE " + name + " must be refused").getMessage());
     }
 
     @Test

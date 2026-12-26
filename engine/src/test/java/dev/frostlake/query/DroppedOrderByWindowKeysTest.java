@@ -27,13 +27,13 @@ public class DroppedOrderByWindowKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWindowKeyReadingAColumn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",
@@ -85,13 +85,13 @@ public class DroppedOrderByWindowKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWindowKeyOverAggregatesAndConstants() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer(
             "7",
@@ -121,13 +121,13 @@ public class DroppedOrderByWindowKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void besideOtherClauses() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",
@@ -160,9 +160,9 @@ public class DroppedOrderByWindowKeysTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whichColumnIsNamed() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID + 1] is not a valid group by expression",

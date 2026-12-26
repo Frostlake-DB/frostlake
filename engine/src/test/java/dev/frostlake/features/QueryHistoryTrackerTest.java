@@ -102,4 +102,20 @@ public class QueryHistoryTrackerTest extends BaseDatabaseTest {
         small.addQuery(new QueryHistory("SELECT 3", "DB1", "S1", "WH", "U1", "R1"));
         assertEquals(2, small.getAllHistory().size(), "tracker must evict past its max size");
     }
+
+    @Test
+    public void theBoundHoldsAfterTheHistoryWasCleared() {
+        final QueryHistoryTracker small = new QueryHistoryTracker(3);
+        for (int i = 0; i < 5; i++) {
+            small.addQuery(new QueryHistory("SELECT " + i, "DB1", "S1", "WH", "U1", "R1"));
+        }
+        assertEquals(3, small.size());
+        small.clear();
+        assertEquals(0, small.size());
+        for (int i = 0; i < 7; i++) {
+            small.addQuery(new QueryHistory("SELECT " + i, "DB1", "S1", "WH", "U1", "R1"));
+        }
+        assertEquals(3, small.size());
+        assertEquals("SELECT 4", small.getAllHistory().get(0).getQueryText());
+    }
 }

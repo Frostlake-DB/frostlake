@@ -61,6 +61,7 @@ public class GroupKeyNumericCanonicalizationTest extends BaseDatabaseTest {
             GROUP BY k ORDER BY k
             """);
         assertEquals(2, rs.getRows().size());
+        assertEquals("1.25|1 ;; 1.50|2", rowsInAnyOrder(rs));
     }
 
     @Test

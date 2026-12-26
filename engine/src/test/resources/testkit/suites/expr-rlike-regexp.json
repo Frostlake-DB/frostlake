@@ -17,8 +17,8 @@
       {"sql": "SELECT 'foo' NOT REGEXP 'f.*'", "expect": {"value": "false"}}
     ]},
     {"name": "null-propagates", "steps": [
-      {"sql": "SELECT NULL RLIKE 'a.*'", "expect": {"rows": [["NULL"]]}},
-      {"sql": "SELECT 'a' RLIKE NULL", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT NULL RLIKE 'a.*'", "expect": {"rows": [[null]]}},
+      {"sql": "SELECT 'a' RLIKE NULL", "expect": {"rows": [[null]]}}
     ]},
     {"name": "operator-works-over-columns", "steps": [
       {"sql": "CREATE TABLE rl (s VARCHAR, p VARCHAR)"},

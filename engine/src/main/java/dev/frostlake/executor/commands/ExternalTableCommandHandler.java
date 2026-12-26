@@ -17,6 +17,8 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.FileFormatClause;
+import dev.frostlake.executor.FileFormatReference;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SQLCommandVisitor;
@@ -27,6 +29,7 @@ import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.ExternalTableMetadata;
+import dev.frostlake.metastore.model.FileFormat;
 import dev.frostlake.metastore.model.MaskingPolicy;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
@@ -39,9 +42,11 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.VariantType;
+import org.antlr.v4.runtime.tree.TerminalNode;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -90,10 +95,17 @@ public final class ExternalTableCommandHandler {
         if (ctx.if_not_exists() != null && ctx.or_replace() != null) {
             throw new RuntimeException(SqlCompilationError.of("options IF NOT EXISTS and OR REPLACE are incompatible."));
         }
+        for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
+            if (option.COPY() != null && ctx.or_replace() == null) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Invalid operation COPY GRANTS without specifying source object."));
+            }
+        }
         FrostlakeParser.StageRefContext location = null;
         FrostlakeParser.ParenOptionListContext format = null;
         String comment = null;
         final ExternalTableMetadata metadata = new ExternalTableMetadata();
+        boolean userPartitions = false;
         final List<String> invalid = new ArrayList<>();
         FrostlakeParser.RowAccessPolicyClauseContext rowAccess = null;
         for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
@@ -104,6 +116,10 @@ public final class ExternalTableCommandHandler {
                 rowAccess = option.rowAccessPolicyClause();
             } else if (option.commentClause() != null) {
                 comment = CommentClauses.text(option.commentClause());
+            } else if (option.PARTITION() != null) {
+                for (final FrostlakeParser.IdentifierContext column : option.identifier()) {
+                    metadata.getPartitionColumns().add(SqlIdentifiers.canonical(column));
+                }
             } else if (option.optionKey() != null) {
                 final String key = ObjectProperties.key(option.optionKey());
                 if ("LOCATION".equals(key) && option.stageRef() != null) {
@@ -111,13 +127,21 @@ public final class ExternalTableCommandHandler {
                 } else if ("FILE_FORMAT".equals(key) && option.parenOptionList() != null) {
                     format = option.parenOptionList();
                 } else if (FLAGS.contains(key) && option.booleanValue() != null) {
-                    continue;
-                } else if (TEXTS.contains(key) && (option.STRING_LITERAL() != null || option.valueWord != null)) {
-                    if ("TABLE_FORMAT".equals(key)) {
-                        metadata.setTableFormat(option.valueWord != null
-                            ? option.valueWord.getText().toUpperCase(Locale.ROOT)
-                            : SqlStringLiterals.decode(option.STRING_LITERAL().getText()).toUpperCase(Locale.ROOT));
+                    final boolean off = "FALSE".equalsIgnoreCase(option.booleanValue().getText());
+                    if ("REFRESH_ON_CREATE".equals(key)) {
+                        metadata.setRefreshOnCreateOff(off);
+                    } else {
+                        metadata.setAutoRefreshOff(off);
                     }
+                } else if (TEXTS.contains(key) && (option.STRING_LITERAL() != null || option.valueWord != null)) {
+                    if ("PATTERN".equals(key) && option.STRING_LITERAL() != null) {
+                        metadata.setPattern(SqlStringLiterals.decode(option.STRING_LITERAL().getText()));
+                    }
+                    if ("TABLE_FORMAT".equals(key)) {
+                        metadata.setTableFormat(word(option));
+                    }
+                    userPartitions = userPartitions
+                        || "PARTITION_TYPE".equals(key) && "USER_SPECIFIED".equals(word(option));
                 } else {
                     invalid.add(key);
                 }
@@ -132,7 +156,13 @@ public final class ExternalTableCommandHandler {
         if (!invalid.isEmpty()) {
             throw new RuntimeException(SqlCompilationError.of("invalid property '" + invalid.get(0) + "' for 'TABLE'"));
         }
+        final FileFormatClause judged = FileFormatClause.readOfExternalTable(format, new FileFormat("READ", "CSV"));
+        final String namedType = requireNamedFormat(format);
         readFormat(format, metadata);
+        judged.judgeByType();
+        if (namedType != null) {
+            judged.judgeBesideName(namedType);
+        }
         final Stage stage = stage(location);
         if (stage.getUrl() == null) {
             throw new RuntimeException("Cannot use internal stage " + stage.getName()
@@ -145,9 +175,15 @@ public final class ExternalTableCommandHandler {
                 InlineTags.requireApplicable(written.tagList(), queryExecutor);
             }
         }
+        for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
+            if (option.tagList() != null) {
+                InlineTags.requireApplicable(option.tagList(), queryExecutor);
+            }
+        }
         final String[] parts = catalog.withoutAccount(queryExecutor.resolveObjectNameParts(ctx.objectName()), 3);
         final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
         final String name = parts[parts.length - 1];
+        queryExecutor.refuseHiddenName("EXTERNAL_TABLE", schema, parts, false, null);
         schema.rejectNameHeldByOtherKind(name, RelationKind.TABLE, false);
         final boolean exists = schema.hasTable(name);
         if (exists && ctx.if_not_exists() != null) {
@@ -163,7 +199,9 @@ public final class ExternalTableCommandHandler {
         final TableColumn value = new TableColumn("VALUE", VariantType.VARIANT, true, null, false, false, false);
         value.setComment(VALUE_COMMENT);
         columns.add(value);
-        final Table read = new Table("DUMMY", new ArrayList<>(columns), false);
+        final List<TableColumn> readable = new ArrayList<>(columns);
+        VirtualColumnDefinitions.fileMetadata(readable);
+        final Table read = new Table("DUMMY", readable, false);
         for (final FrostlakeParser.ExternalTableColumnContext written : ctx.externalTableColumn()) {
             final TableColumn column = new TableColumn(SqlIdentifiers.canonicalText(written.columnDefName().getText()),
                 types.parseDataType(written.dataTypeName(), written.typeParameters()), written.NOT().isEmpty(), null,
@@ -179,6 +217,7 @@ public final class ExternalTableCommandHandler {
             columns.add(column);
         }
         VirtualColumnDefinitions.judgeExternal(columns, ctx.externalTableColumn(), queryExecutor);
+        requirePartitionColumns(ctx.externalTableColumn(), metadata.getPartitionColumns(), userPartitions);
         final Table table = new Table(name, columns, false, false);
         for (final FrostlakeParser.ExternalTableColumnContext written : ctx.externalTableColumn()) {
             if (written.maskingPolicy != null) {
@@ -197,6 +236,11 @@ public final class ExternalTableCommandHandler {
         }
         if (rowAccess != null) {
             attachRowAccessPolicy(rowAccess, table);
+        }
+        for (final FrostlakeParser.ExternalTableOptionContext option : ctx.externalTableOption()) {
+            if (option.tagList() != null) {
+                InlineTags.apply(table, option.tagList(), queryExecutor);
+            }
         }
         final String key = QualifiedName.key(schema.getDatabaseName(), schema.getName(), name);
         if (exists) {
@@ -270,13 +314,93 @@ public final class ExternalTableCommandHandler {
         table.setRowAccessPolicyColumns(policyColumns);
     }
 
-    /** FILE_FORMAT = ( FORMAT_NAME = '...' | TYPE = ... [ options ] ): the format's name or its type is kept. */
+    /**
+     * The format FILE_FORMAT's FORMAT_NAME names has to exist, which is asked before the list's TYPE is judged and
+     * before the stage is looked for (live-verified). A name of one part is named as written, upper-cased unless
+     * quoted; a longer one by its full name.
+     *
+     * @return the named format's type, or null where the list names none
+     */
+    private String requireNamedFormat(final FrostlakeParser.ParenOptionListContext format) {
+        String type = null;
+        for (final FrostlakeParser.ParenOptionContext option : format.parenOption()) {
+            final FrostlakeParser.CopyOptionValueContext value = option.copyOptionValue();
+            if (value == null || !"FORMAT_NAME".equals(ObjectProperties.key(option.optionKey()))) {
+                continue;
+            }
+            final String name = SqlIdentifiers.canonicalText(value.STRING_LITERAL() != null
+                ? SqlStringLiterals.decode(value.STRING_LITERAL().getText()) : value.getText());
+            if (name.isEmpty()) {
+                throw new RuntimeException(SqlCompilationError.doesNotExistAsSpelled("File format", "\"\""));
+            }
+            if (QualifiedName.parse(name).parts().length == 1) {
+                FileFormatReference.require(catalog, name);
+            } else if (catalog.getFileFormatExact(name) == null) {
+                throw new RuntimeException(SqlCompilationError.doesNotExist("File format",
+                    catalog.qualifiedExactName(name)));
+            }
+            type = catalog.getFileFormatExact(name).getType();
+        }
+        return type;
+    }
+
+    /** The word or the text an option is given, upper-cased. */
+    private static String word(final FrostlakeParser.ExternalTableOptionContext option) {
+        return (option.valueWord != null ? option.valueWord.getText()
+            : SqlStringLiterals.decode(option.STRING_LITERAL().getText())).toUpperCase(Locale.ROOT);
+    }
+
+    /**
+     * Refuses the partition columns a table may not have (live-verified): a table whose partitions are its user's has
+     * to name some, and the columns of a table partitioned by its files' paths read no field of a value.
+     *
+     * @param columns        the columns as written
+     * @param partitionedBy  the columns PARTITION BY names
+     * @param userPartitions whether the table's PARTITION_TYPE is USER_SPECIFIED
+     */
+    private static void requirePartitionColumns(final List<FrostlakeParser.ExternalTableColumnContext> columns,
+                                                final List<String> partitionedBy, final boolean userPartitions) {
+        if (userPartitions) {
+            if (partitionedBy.isEmpty()) {
+                throw new RuntimeException(SqlCompilationError.inline(
+                    "External table with user-specified partitions must contain partition columns."));
+            }
+            return;
+        }
+        for (final FrostlakeParser.ExternalTableColumnContext column : columns) {
+            if (column.expression() == null
+                    || !partitionedBy.contains(SqlIdentifiers.canonicalText(column.columnDefName().getText()))) {
+                continue;
+            }
+            final FieldReadWalk read = new FieldReadWalk();
+            ExpressionEvaluator.parse(ParseTreeText.getOriginalText(column.expression())).accept(read);
+            if (read.found()) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Function GET is not supported in an external table partition column expression."));
+            }
+        }
+    }
+
+    /**
+     * FILE_FORMAT = ( FORMAT_NAME = '...' | TYPE = ... [ options ] ): the format's name or its type is kept, and the
+     * options as written, which GET_DDL spells back.
+     */
     private static void readFormat(final FrostlakeParser.ParenOptionListContext format,
                                    final ExternalTableMetadata metadata) {
+        final FileFormat inline = new FileFormat("WRITTEN", "CSV");
         for (final FrostlakeParser.ParenOptionContext option : format.parenOption()) {
             final String key = ObjectProperties.key(option.optionKey());
             final FrostlakeParser.CopyOptionValueContext value = option.copyOptionValue();
             if (value == null) {
+                if ("NULL_IF".equals(key) && option.LPAREN() != null) {
+                    final List<String> values = new ArrayList<>();
+                    if (option.stringLiteralList() != null) {
+                        for (final TerminalNode literal : option.stringLiteralList().STRING_LITERAL()) {
+                            values.add(SqlStringLiterals.decode(literal.getText()));
+                        }
+                    }
+                    inline.setNullIfValues(values);
+                }
                 continue;
             }
             final String text = value.STRING_LITERAL() != null
@@ -286,9 +410,18 @@ public final class ExternalTableCommandHandler {
                     throw new RuntimeException(SqlCompilationError.invalidValueForParameter(text, "TYPE"));
                 }
                 metadata.setFileFormatType(text.toUpperCase(Locale.ROOT));
+                metadata.setWrittenFormatType(text);
+                inline.setType(text);
             } else if ("FORMAT_NAME".equals(key)) {
                 metadata.setFileFormatName(text);
+            } else if ("NULL_IF".equals(key)) {
+                inline.setNullIfValues(Collections.singletonList(text));
+            } else {
+                inline.setOption(key, text);
             }
+        }
+        if (metadata.getFileFormatName() == null) {
+            metadata.setInlineFormat(inline);
         }
     }
 
@@ -319,6 +452,8 @@ public final class ExternalTableCommandHandler {
                               final ExternalTableMetadata metadata) {
         final String qualified = owner(location).qualifiedName(stage.getName());
         metadata.setStage("@" + qualified);
+        metadata.setStageName(stage.getName());
+        metadata.setPath(path(location.stagePath() == null ? "" : location.stagePath().getText()));
         metadata.setLocation(locationUrl(stage.getUrl(), location.stagePath() == null ? ""
             : location.stagePath().getText()));
     }
@@ -356,7 +491,11 @@ public final class ExternalTableCommandHandler {
         return table.getExternalMetadata() == null ? null : table;
     }
 
-    /** The rows of SHOW EXTERNAL TABLES for the external tables of some schemas, never refreshed. */
+    /**
+     * The rows of SHOW EXTERNAL TABLES for the external tables of some schemas, never refreshed. The region of the
+     * bucket is not looked up here and is an empty text: an account always names one, and its clients read the
+     * column as a text that is never NULL.
+     */
     static List<Row> rows(final List<Schema> schemas) {
         final List<Row> rows = new ArrayList<>();
         for (final Schema schema : schemas) {
@@ -369,7 +508,7 @@ public final class ExternalTableCommandHandler {
                     table.getName(), schema.getDatabaseName(), schema.getName(), "false", null, table.getOwner(),
                     ShowResultHelpers.text(table.getComment()), metadata.getStage(), metadata.getLocation(),
                     ShowResultHelpers.text(metadata.getFileFormatName()),
-                    ShowResultHelpers.text(metadata.getFileFormatType()), metadata.getCloud(), null, null, null,
+                    ShowResultHelpers.text(metadata.getFileFormatType()), metadata.getCloud(), "", null, null,
                     metadata.getTableFormat() == null ? "UNSPECIFIED" : metadata.getTableFormat(), null,
                     ShowResultHelpers.OWNER_ROLE_TYPE)));
             }
@@ -383,15 +522,21 @@ public final class ExternalTableCommandHandler {
      * {@code s3://b/x/a/} (live-verified).
      */
     private static String locationUrl(final String url, final String path) {
-        int start = 0;
-        while (start < path.length() && path.charAt(start) == '/') {
-            start++;
-        }
-        final String rest = path.substring(start);
+        final String rest = path(path);
         if (rest.isEmpty()) {
             return url;
         }
-        return (url.endsWith("/") ? url : url + "/") + rest + (rest.endsWith("/") ? "" : "/");
+        return (url.endsWith("/") ? url : url + "/") + rest;
+    }
+
+    /** A path written after a stage without its leading slashes and closed by one, or empty when it names nothing. */
+    private static String path(final String written) {
+        int start = 0;
+        while (start < written.length() && written.charAt(start) == '/') {
+            start++;
+        }
+        final String rest = written.substring(start);
+        return rest.isEmpty() || rest.endsWith("/") ? rest : rest + "/";
     }
 
     /** The cloud a stage's URL names by its scheme. */

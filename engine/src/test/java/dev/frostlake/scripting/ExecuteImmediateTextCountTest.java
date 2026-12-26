@@ -29,9 +29,9 @@ public class ExecuteImmediateTextCountTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTextOfSeveralStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Actual statement count 2 did not match the desired statement count 1.",
@@ -107,9 +107,9 @@ public class ExecuteImmediateTextCountTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTextFromAVariable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "Statement executed successfully.",
@@ -124,9 +124,9 @@ public class ExecuteImmediateTextCountTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTextOfNoStatement() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: | Empty SQL statement.",

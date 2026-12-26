@@ -11,7 +11,7 @@
     ]},
     {"name": "add-column-without-if-not-exists-on-existing-column", "steps": [
       {"sql": "CREATE TABLE users (id INTEGER, name VARCHAR)"},
-      {"sql": "ALTER TABLE users ADD COLUMN name VARCHAR", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE users ADD COLUMN name VARCHAR", "expect": {"error": {"messageContains": "NAME' already exists"}}}
     ]},
     {"name": "add-column-if-not-exists-on-new-column", "steps": [
       {"sql": "CREATE TABLE products (id INTEGER, name VARCHAR)"},
@@ -51,7 +51,7 @@
       {"sql": "DESCRIBE TABLE test_table", "expect": {"rowCount": 2}},
       {"sql": "SELECT COUNT_IF(\"name\" = 'COL1') FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "1"}}
     ]},
-    {"name": "add-column-if-not-exists-on-non-existent-table-with-table-if-exists", "steps": [
+    {"name": "add-column-if-not-exists-on-non-existent-table-with-table-if-exists", "tags": ["runs-only"], "steps": [
       {"sql": "ALTER TABLE IF EXISTS non_existent ADD COLUMN IF NOT EXISTS col1 VARCHAR"}
     ]},
     {"name": "add-column-if-not-exists-with-data", "steps": [
@@ -93,7 +93,7 @@
       {"sql": "ALTER TABLE mixed ADD COLUMN col1 VARCHAR"},
       {"sql": "ALTER TABLE mixed ADD COLUMN IF NOT EXISTS col2 INTEGER"},
       {"sql": "ALTER TABLE mixed ADD COLUMN IF NOT EXISTS col1 VARCHAR"},
-      {"sql": "ALTER TABLE mixed ADD COLUMN col2 INTEGER", "expect": {"error": {}}},
+      {"sql": "ALTER TABLE mixed ADD COLUMN col2 INTEGER", "expect": {"error": {"messageContains": "COL2' already exists"}}},
       {"sql": "DESCRIBE TABLE mixed", "expect": {"rowCount": 3}}
     ]},
     {"name": "add-column-if-not-exists-real-world-example", "steps": [

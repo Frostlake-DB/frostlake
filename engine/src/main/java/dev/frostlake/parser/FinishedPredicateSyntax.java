@@ -46,9 +46,11 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  * <p>The operators refused are the value operators: concatenation, the arithmetic ones, a cast, a path, a
  * subscript, the outer-join marker, IS, and a COLLATE, which live reads as an alias and so refuses at its
  * specification. An EXISTS is no value operator's operand on either side: on the right it is refused itself, and its
- * query's SELECT and its ')' follow — {@code SELECT (1 + EXISTS (SELECT 1 FROM g))} is 'EXISTS', 'SELECT', ')'. A
- * comparison, LIKE, RLIKE, BETWEEN or IN after the predicate is taken as written, except after
- * EXISTS, which takes no operator at all. An IS DISTINCT FROM is finished for an IS alone. A parenthesized predicate is an ordinary operand, and a predicate
+ * query's SELECT and its ')' follow — {@code SELECT (1 + EXISTS (SELECT 1 FROM g))} is 'EXISTS', 'SELECT', ')'. So is
+ * an EXISTS on the right of a comparison, an IS DISTINCT FROM, a LIKE or an RLIKE, as a BETWEEN's bound and under a
+ * sign, where the SELECT alone follows: it stands where a whole condition does, in parentheses, beside AND and OR, in a
+ * list or as an argument. A comparison, LIKE, RLIKE, BETWEEN or IN after the predicate is taken as written, except
+ * after EXISTS, which takes no operator at all. An IS DISTINCT FROM is finished for an IS alone. A parenthesized predicate is an ordinary operand, and a predicate
  * standing on the right of an operator is never the one refused: {@code TRUE = 'a' IS NULL} answers.
  *
  * <p>Only the first refusal is reported, in the order written, with the line live's recovery stacks after it. Inside
@@ -103,7 +105,9 @@ public final class FinishedPredicateSyntax {
             final FrostlakeParser.ExistsExprContext exists = (FrostlakeParser.ExistsExprContext) firstNode;
             final List<String> stacked = new ArrayList<>();
             stacked.add(SyntaxErrorListener.sentence(exists.selectStatement().getStart()));
-            stacked.add(SyntaxErrorListener.sentence(exists.RPAREN().getSymbol()));
+            if (operandOfAValueOperator(exists)) {
+                stacked.add(SyntaxErrorListener.sentence(exists.RPAREN().getSymbol()));
+            }
             refuse(first, stacked, sql);
         }
         if (first != null) {
@@ -111,16 +115,54 @@ public final class FinishedPredicateSyntax {
         }
     }
 
-    /** The EXISTS a concatenation or an arithmetic operator takes as its right operand, a cast of it included. */
+    /** Whether an EXISTS, a cast of it included, is the operand of a concatenation or an arithmetic operator. */
+    private static boolean operandOfAValueOperator(final FrostlakeParser.ExistsExprContext exists) {
+        ParseTree above = exists.getParent();
+        while (above instanceof FrostlakeParser.CastExpr2Context) {
+            above = above.getParent();
+        }
+        return above instanceof FrostlakeParser.AdditiveExprContext
+            || above instanceof FrostlakeParser.MultiplicativeExprContext
+            || above instanceof FrostlakeParser.DivExprContext;
+    }
+
+    /**
+     * The first EXISTS an operator takes as an operand of its own after its left one, a cast of it included: a
+     * concatenation's or an arithmetic operator's, a comparison's, an IS DISTINCT FROM's, a LIKE's or an RLIKE's right
+     * operand, a BETWEEN's bound and what a sign is written before.
+     */
     private static FrostlakeParser.ExistsExprContext existsOperand(final ParseTree node) {
-        ParseTree operand;
+        if (node instanceof FrostlakeParser.BetweenExprContext) {
+            final FrostlakeParser.BetweenExprContext between = (FrostlakeParser.BetweenExprContext) node;
+            final FrostlakeParser.ExistsExprContext lower = existsIn(between.expression(1));
+            return lower != null ? lower : existsIn(between.expression(2));
+        }
+        final ParseTree operand;
         if (node instanceof FrostlakeParser.AdditiveExprContext) {
             operand = ((FrostlakeParser.AdditiveExprContext) node).expression(1);
         } else if (node instanceof FrostlakeParser.MultiplicativeExprContext) {
             operand = ((FrostlakeParser.MultiplicativeExprContext) node).expression(1);
+        } else if (node instanceof FrostlakeParser.DivExprContext) {
+            operand = ((FrostlakeParser.DivExprContext) node).expression(1);
+        } else if (node instanceof FrostlakeParser.ComparisonExprContext) {
+            operand = ((FrostlakeParser.ComparisonExprContext) node).expression(1);
+        } else if (node instanceof FrostlakeParser.IsDistinctExprContext) {
+            operand = ((FrostlakeParser.IsDistinctExprContext) node).expression(1);
+        } else if (node instanceof FrostlakeParser.LikeExprContext) {
+            operand = ((FrostlakeParser.LikeExprContext) node).expression(1);
+        } else if (node instanceof FrostlakeParser.RlikeExprContext) {
+            operand = ((FrostlakeParser.RlikeExprContext) node).expression(1);
+        } else if (node instanceof FrostlakeParser.UnaryExprContext) {
+            operand = ((FrostlakeParser.UnaryExprContext) node).expression();
         } else {
             return null;
         }
+        return existsIn(operand);
+    }
+
+    /** An operand that is an EXISTS, or a cast of one; null for any other. */
+    private static FrostlakeParser.ExistsExprContext existsIn(final ParseTree written) {
+        ParseTree operand = written;
         while (operand instanceof FrostlakeParser.CastExpr2Context) {
             operand = ((FrostlakeParser.CastExpr2Context) operand).expression();
         }
@@ -158,6 +200,10 @@ public final class FinishedPredicateSyntax {
         if (node instanceof FrostlakeParser.MultiplicativeExprContext) {
             final FrostlakeParser.MultiplicativeExprContext product = (FrostlakeParser.MultiplicativeExprContext) node;
             return finished(product.expression(0), false) ? product.op : null;
+        }
+        if (node instanceof FrostlakeParser.DivExprContext) {
+            final FrostlakeParser.DivExprContext division = (FrostlakeParser.DivExprContext) node;
+            return refusedAfter(division.expression(0), division.DIV(), false);
         }
         if (node instanceof FrostlakeParser.AdditiveExprContext) {
             final FrostlakeParser.AdditiveExprContext sum = (FrostlakeParser.AdditiveExprContext) node;

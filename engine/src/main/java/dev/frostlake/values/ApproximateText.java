@@ -83,11 +83,11 @@ public final class ApproximateText {
         if (nonFinite != null) {
             return nonFinite;
         }
-        try {
+        // Asked of the text (see JavaDoubleText), so one that spells no number costs no exception caught here.
+        if (JavaDoubleText.reads(text)) {
             return Double.valueOf(Double.parseDouble(text));
-        } catch (final NumberFormatException notNumeric) {
-            return HexDoubleText.withoutExponent(text, true);
         }
+        return HexDoubleText.withoutExponent(text, true);
     }
 
     /**

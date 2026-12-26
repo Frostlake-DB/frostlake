@@ -20,6 +20,7 @@ import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
 public class VariantType extends DataType {
+    private static final long serialVersionUID = -9199732550862323681L;
 
     private static final ObjectMapper MAPPER = new ObjectMapper();
 

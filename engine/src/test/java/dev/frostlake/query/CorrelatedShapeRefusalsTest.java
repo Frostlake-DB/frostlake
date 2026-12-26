@@ -16,16 +16,20 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * Correlated shapes the account refuses as "Unsupported subquery type cannot be evaluated" beside their answered
- * neighbours: a membership in an outer join's ON reading both sides of the join (any correlated one under FULL), a
- * scalar aggregate with a HAVING over a filter that is no equality with the outer row, a scalar aggregate testing an
- * outer value for NULL, and a NOT IN of an UPDATE's or a DELETE's WHERE keyed by equalities alone over a query that
- * may answer NULL. Each cell is the live-verified answer; the cells where the account's answer is defective — an outer
- * join dropping its preserved rows, a HAVING-filtered COUNT answering 0 — are left out.
+ * Correlated shapes beside their neighbours, in outer joins, scalar aggregates and DML: a membership in an outer join's
+ * ON that reads the outer side of the join, and any correlated one under FULL, is refused as {@code Unsupported
+ * subquery type cannot be evaluated}, and so is a NOT IN or a {@code <> ALL} of an UPDATE's, a DELETE's or a MERGE's
+ * condition over a query that may answer NULL; a scalar aggregate with a HAVING over a filter that is no equality with
+ * the outer row and a scalar aggregate testing an outer value for NULL are computed for each outer row. The cells
+ * asserted as the engine's answer are its own; every other cell is live-verified, and the cells where the account's
+ * answer is defective - an outer join dropping its preserved rows, a HAVING-filtered COUNT answering 0 - are left out.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedShapeRefusalsTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -118,58 +122,44 @@ public class CorrelatedShapeRefusalsTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 65"},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k < o.k HAVING COUNT(*) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|4", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k < o.k) FROM o ORDER BY id",
                 "1|0 ;; 2|1 ;; 3|0 ;; 4|1 ;; 5|4"},
             {"SELECT id, (SELECT MAX(val) FROM i WHERE i.k < o.k HAVING COUNT(*) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|21", ENGINE_ONLY},
             {"SELECT id, (SELECT SUM(val) FROM i WHERE i.k < o.k HAVING SUM(val) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|10 ;; 3|null ;; 4|10 ;; 5|51", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(val) FROM i WHERE i.k < o.k HAVING COUNT(val) > 1) FROM o ORDER BY "
                 + "id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|3", ENGINE_ONLY},
             {"SELECT id FROM o WHERE (SELECT COUNT(*) FROM i WHERE i.k < o.k HAVING COUNT(*) > 1) > 0 "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 24"},
+                "5", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = o.k AND i.val < o.id * 10 HAVING COUNT(*) > "
                 + "0) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|null ;; 4|2 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k <> o.k HAVING COUNT(*) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|3 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|4", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k BETWEEN o.k AND o.k + 1 HAVING COUNT(*) > 1) "
                 + "FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|3 ;; 2|3 ;; 3|null ;; 4|3 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k < o.k HAVING MAX(val) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|1 ;; 3|null ;; 4|1 ;; 5|4", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(val) FROM i WHERE i.k < o.k HAVING MAX(val) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|10 ;; 3|null ;; 4|10 ;; 5|21", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) + 1 FROM i WHERE i.k < o.k HAVING COUNT(*) > 1) FROM o ORDER BY "
                 + "id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|5", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k = 2) FROM o ORDER BY id",
                 "1|0 ;; 2|5 ;; 3|0 ;; 4|5 ;; 5|0"},
             {"SELECT id, (SELECT MAX(val) FROM i WHERE o.k = 2) FROM o ORDER BY id",
                 "1|null ;; 2|30 ;; 3|null ;; 4|30 ;; 5|null"},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|5 ;; 2|5 ;; 3|0 ;; 4|5 ;; 5|5", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(val) FROM i WHERE o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|30 ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k BETWEEN 1 AND 2) FROM o ORDER BY id",
                 "1|5 ;; 2|5 ;; 3|0 ;; 4|5 ;; 5|0"},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k IN (1, 2)) FROM o ORDER BY id",
@@ -177,11 +167,9 @@ public class CorrelatedShapeRefusalsTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.s LIKE 'b%') FROM o ORDER BY id",
                 "1|0 ;; 2|0 ;; 3|0 ;; 4|5 ;; 5|0"},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.val > 15 AND o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|3 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = o.k OR o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|1 ;; 2|2 ;; 3|5 ;; 4|2 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k > 1) FROM o ORDER BY id",
                 "1|0 ;; 2|5 ;; 3|0 ;; 4|5 ;; 5|5"},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE COALESCE(o.k, 0) = 0) FROM o ORDER BY id",
@@ -191,28 +179,21 @@ public class CorrelatedShapeRefusalsTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k <> 2) FROM o ORDER BY id",
                 "1|5 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|5"},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE NOT (o.k = 2)) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|5 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|5", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.b) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|5 ;; 2|0 ;; 3|0 ;; 4|5 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k IS NULL AND i.k = o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|1 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) ORDER BY id",
                 "3"},
             {"SELECT id FROM o WHERE (SELECT COUNT(*) FROM i WHERE o.k IS NULL) > 0 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 24"},
+                "3", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k = o.id) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|5 ;; 2|5 ;; 3|0 ;; 4|0 ;; 5|5", ENGINE_ONLY},
             {"SELECT id, (SELECT SUM(val) FROM i WHERE o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|81 ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k IS DISTINCT FROM 2) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|5 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.val IS NULL) FROM o ORDER BY id",
                 "1|1 ;; 2|1 ;; 3|1 ;; 4|1 ;; 5|1"},
         });
@@ -522,80 +503,59 @@ public class CorrelatedShapeRefusalsTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
                 + "position 65"},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k > 1 HAVING COUNT(*) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|5 ;; 3|null ;; 4|5 ;; 5|5", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k = 2 HAVING COUNT(*) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|5 ;; 3|null ;; 4|5 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = o.k AND o.k > 1 HAVING COUNT(*) > 1) FROM o "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|2 ;; 3|null ;; 4|2 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = o.k OR i.k = o.id HAVING COUNT(*) > 1) FROM o"
                 + " ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|2 ;; 3|null ;; 4|2 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k IN (o.k, o.id) HAVING COUNT(*) > 1) FROM o "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|2 ;; 3|null ;; 4|2 ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT COUNT(*) FROM i WHERE i.k < o.k HAVING COUNT(*) > 1) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE id IN (SELECT COUNT(*) FROM i WHERE i.k < o.k HAVING COUNT(*) > 1) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 30"},
+                "", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k LIKE o.s HAVING COUNT(*) > 1) FROM o ORDER BY "
                 + "id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k IS NOT DISTINCT FROM o.k HAVING COUNT(*) > 1) "
                 + "FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|2 ;; 3|null ;; 4|2 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i JOIN one ON one.k = i.k WHERE i.k < o.k HAVING COUNT(*) >"
                 + " 0) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k < i.k HAVING COUNT(*) > 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|3 ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = o.k AND o.s IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id FROM o WHERE id IN (SELECT val FROM i WHERE o.k IS NULL) ORDER BY id",
                 ""},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k + 1 IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.k IS NULL OR o.k = 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|5 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT 1 WHERE o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|1 ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i HAVING o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|null ;; 2|null ;; 3|5 ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i JOIN one ON o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM nn WHERE o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|2 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE o.s IS NOT NULL AND i.s = o.s) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|0 ;; 4|2 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(val) FROM i WHERE i.k = o.k AND o.k IS NOT NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|10 ;; 2|21 ;; 3|null ;; 4|21 ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE id = ANY (SELECT val FROM i WHERE o.k IS NULL) ORDER BY id",
                 ""},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = 2 AND o.k IS NULL) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|0 ;; 3|2 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT o.id, i.val FROM o LEFT JOIN i ON i.k = o.k JOIN one ON one.k = o.k AND one.val IN "
                 + "(SELECT val FROM i i2 WHERE i2.k = o.k) ORDER BY o.id, i.val",
                 ""},

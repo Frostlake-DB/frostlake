@@ -21,6 +21,7 @@ import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.CastExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionEvaluatorVisitor;
+import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnaryOperationExpression;
 import dev.frostlake.executor.expressions.UnaryOperator;
@@ -72,6 +73,7 @@ import dev.frostlake.executor.procedural.WhenClause;
 import dev.frostlake.executor.procedural.WhileStatement;
 import dev.frostlake.executor.udf.HandlerStateScope;
 import dev.frostlake.executor.udf.StatementHandlerStates;
+import dev.frostlake.executor.udf.UdfRuntimes;
 import dev.frostlake.functions.ArrayArgumentKind;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
@@ -87,6 +89,10 @@ import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.transaction.OptimisticRead;
+import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.ScriptedStep;
+import dev.frostlake.transaction.TableLockWait;
 import dev.frostlake.transaction.TransactionAbortedMessages;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.types.BinaryType;
@@ -145,6 +151,13 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 public class ProceduralExecutor {
+
+    /**
+     * Per statement list, the results of the flow chain stages it has run so far (see BlockFlowChains). Kept here, with
+     * the blocks of one request: sessions that run the same body share its parse tree.
+     */
+    private final Map<ParserRuleContext, List<ResultSet>> runningFlowChains =
+        new IdentityHashMap<ParserRuleContext, List<ResultSet>>();
 
     /** A time as TO_OBJECT's refusal echoes it, its fraction only where it has one: 10:00:00. */
     private static final DateTimeFormatter ECHO_TIME = new DateTimeFormatterBuilder().appendPattern("HH:mm:ss")
@@ -221,6 +234,26 @@ public class ProceduralExecutor {
      */
     private final Set<Expression> compiledSubqueryHolders = Collections.newSetFromMap(new IdentityHashMap<>());
     /**
+     * The text each SQL part of a block expression that reads a query is judged by where the block runs beside other
+     * sessions (see {@link BlockExpressionReads}). Cleared when an outermost block starts.
+     */
+    private final Map<Expression, String> besideJudgedTexts = new IdentityHashMap<Expression, String>();
+    /**
+     * Whether each SQL part of a block expression works on values alone, where the block runs beside other sessions
+     * (see {@link BlockExpressionReads#worksOnValues}). Cleared when an outermost block starts.
+     */
+    private final Map<Expression, Boolean> valueExpressions = new IdentityHashMap<Expression, Boolean>();
+    /**
+     * Whether each SQL part of a block expression calls SYSTEM$WAIT in an expression that reads no query, where the
+     * block runs beside other sessions (see {@link BlockExpressionReads#waits}). Cleared when an outermost block
+     * starts.
+     */
+    private final Map<Expression, Boolean> waitingExpressions = new IdentityHashMap<Expression, Boolean>();
+    /** Whether each of a block's own expressions reads a query in any part. Cleared when an outermost block starts. */
+    private final Map<BaseExpression, Boolean> queryReadingRoots = new IdentityHashMap<BaseExpression, Boolean>();
+    /** Whether each of them reads a query in more than one part. Cleared when an outermost block starts. */
+    private final Map<BaseExpression, Boolean> severalQueryRoots = new IdentityHashMap<BaseExpression, Boolean>();
+    /**
      * The own static type of an untyped declaration's initialiser, by name, until the name is assigned again.
      * A bare RETURN of the name reports it rather than the declared type: {@code LET x := 1; RETURN x} is a
      * NUMBER(1,0) where the declaration and every other use of x is a NUMBER(38,0), and after {@code x := 2} the
@@ -236,7 +269,7 @@ public class ProceduralExecutor {
 
     /** What a bare RETURN of SQLROWCOUNT declares before any statement of the block has run. */
     private static final DataType UNCOUNTED_RETURN = new StringType("VARCHAR", StringResultWidths.UNBOUNDED);
-    private static final DataType COUNTER_TYPE = new NumericType("NUMBER", 9, 0);
+    private static final DataType COUNTER_TYPE = BlockExpressionTypes.SUPPLIED_COUNT;
     /** The text names a running handler supplies. */
     private static final String[] HANDLER_TEXT_NAMES = {"SQLSTATE", "SQLERRM"};
     private static final long COUNTER_LIMIT = 999_999_999L;
@@ -303,6 +336,22 @@ public class ProceduralExecutor {
     private final List<String> loopRecords = new ArrayList<>();
     /** How many of the block's own SQL expressions — a scalar subquery on an assignment's right — are running. */
     private int blockExpressionDepth;
+    /** The outermost of the block's own expressions being evaluated now, or null; its parts are placed in it. */
+    private BaseExpression expressionRoot;
+    /** Whether the outermost expression being evaluated converts to a declared type, or false when none is. */
+    private boolean expressionConverted;
+
+    /** Where the typed declaration's value being evaluated stands, compiled inside its conversion, or null. */
+    private BaseExpression initialiserPlace;
+
+    /** Where the block's own expression being evaluated stands, where a part of it is evaluated by itself, or null. */
+    private BaseExpression expressionPlace;
+
+    /** The types in scope where the recorded expression failed inside a FOR loop's body, or null for none. */
+    private Map<String, DataType> failureTypes;
+
+    /** The declared types FOR counters of the same names stand in front of, keyed as {@link #counterTypes}. */
+    private final Map<String, DataType> typesBehindCounters = new HashMap<>();
 
     /** The block depth an EXECUTE IMMEDIATE's dynamic text started at; blocks inside it nest from here. */
     private int dynamicFrameBase;
@@ -327,6 +376,15 @@ public class ProceduralExecutor {
     /** The names a SELECT … INTO of no rows left NULL and nothing has assigned since, upper-cased. */
     private final Set<String> emptySelectTargets = new HashSet<>();
     private static final Row EMPTY_ROW = new Row(new ArrayList<>());
+
+    /** Where a block's own expression stands in the SELECT it is compiled as: after {@code SELECT }. */
+    private static final SourcePosition BLOCK_EXPRESSION_ITEM = new SourcePosition(1, 7);
+
+    /**
+     * Where an expression given to a variable of a declared type stands in the SELECT it is compiled as, inside the
+     * conversion to that type (live-verified: eight columns past a RETURN's).
+     */
+    private static final SourcePosition CONVERTED_EXPRESSION_ITEM = new SourcePosition(1, 15);
 
     public ProceduralExecutor() {
         this.bindSubstitutor = new BindVariableSubstitutor(scope.variables(), this);
@@ -442,6 +500,29 @@ public class ProceduralExecutor {
         }
     }
 
+    /**
+     * Sets the CONTINUE handlers of the running blocks aside: while a handler of one of them runs, and while a body
+     * that is a frame of its own does, none of them takes an error raised inside. It ends that body, or the block
+     * whose handler it is, and is the enclosing statement's failure.
+     *
+     * @return the handlers, innermost first, to be handed back to {@link #restoreContinueHandlers}
+     */
+    public List<ContinueHandler> setAsideContinueHandlers() {
+        final List<ContinueHandler> running = new ArrayList<ContinueHandler>(continueHandlers);
+        continueHandlers.clear();
+        return running;
+    }
+
+    /**
+     * Puts back the CONTINUE handlers {@link #setAsideContinueHandlers()} set aside.
+     *
+     * @param running the value that call returned
+     */
+    public void restoreContinueHandlers(final List<ContinueHandler> running) {
+        continueHandlers.clear();
+        continueHandlers.addAll(running);
+    }
+
     /** Offer an exception to the innermost active CONTINUE handler; true if it handled it (caller continues). */
     public boolean tryContinueHandler(final Exception e) {
         // A statement's timeout or cancel ends the whole statement: no handler continues past it.
@@ -495,6 +576,7 @@ public class ProceduralExecutor {
                 }
             }
         } finally {
+            QueryTextAnswers.bodyRan();
             compoundDepth--;
             exitScope();
         }
@@ -509,18 +591,36 @@ public class ProceduralExecutor {
     public void executeStatement(final Statement stmt) {
         final String queryIdBefore = lastQueryIdOfSession();
         final boolean unrecorded = failureLine < 0;
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
+        final MemoryMark memory = QueryMemory.mark();
         try {
             dispatchStatement(stmt);
+            endStatementMemory(memory);
         } catch (final RuntimeException failure) {
+            QueryMemory.failBlockStatement(memory);
             if (unrecorded && failureLine > 0 && stmt instanceof SqlStatement
                     && ((SqlStatement) stmt).isNestedBlock()) {
                 placeInWritingText(stmt.getSourceLine(), stmt.getSourcePosition());
             }
             recordStatementFailure(stmt.getSourceLine(), stmt.getSourcePosition());
             throw failure;
+        } finally {
+            QueryTextAnswers.restore(outerAnswers);
         }
         clearStatementFailure();
         noteStatementQueryId(queryIdBefore);
+    }
+
+    /**
+     * Lets go, in the running statement's memory budget, of what a statement of a block built but what the block's
+     * variables and cursors hold of it.
+     *
+     * @param mark what the budget held before the statement ran, or null with no budget
+     */
+    public void endStatementMemory(final MemoryMark mark) {
+        if (mark != null) {
+            QueryMemory.endBlockStatement(mark, scope.openScopes(), cursorManager.openResults());
+        }
     }
 
     /**
@@ -545,6 +645,10 @@ public class ProceduralExecutor {
     private void dispatchStatement(final Statement stmt) {
         // A block's statement, a loop's iteration among them, is where its statement's timeout or cancel ends it.
         StatementCancellation.check();
+        // And where a request that runs beside other sessions lets a statement of theirs that waits for the data in.
+        ScriptedRequest.betweenStatements();
+        // And where a language runtime takes back what it lent the block's last statement and others wait for.
+        UdfRuntimes.betweenStatements();
         // Each procedural statement reads its own clock (live-verified) — including each
         // iteration of a loop body, which live treats as fresh statements.
         StatementClock.advance();
@@ -790,8 +894,8 @@ public class ProceduralExecutor {
 
         for (final WhenClause when : stmt.getWhenClauses()) {
             final Object whenValue = evaluateExpression(when.getCondition());
-            final boolean matches = switchValue != null
-                ? Objects.equals(switchValue, whenValue)
+            final boolean matches = stmt.getSwitchExpression() != null
+                ? equalsAsIf(stmt.getSwitchExpression(), switchValue, when.getCondition(), whenValue)
                 : isTrue(truthValue(when.getCondition(), whenValue));
 
             if (matches) {
@@ -803,6 +907,33 @@ public class ProceduralExecutor {
         if (stmt.getElseBlock() != null) {
             executeBlock(stmt.getElseBlock());
         }
+    }
+
+    /**
+     * Whether a simple CASE's operand equals a WHEN's value as {@code IF (operand = value)} compares the two: a
+     * NUMBER, a FLOAT and a text holding one number are equal whatever their scales, and NULL equals nothing, NULL
+     * included. Two texts compare as a block's variables hold them, without a collation: {@code CASE (COLLATE('a',
+     * 'en-ci')) WHEN 'A'} does not match, where the CASE expression does (live-verified). The operand is evaluated
+     * once, whatever number of WHENs it is compared with.
+     */
+    private boolean equalsAsIf(final BaseExpression operand, final Object operandValue, final BaseExpression when,
+                               final Object whenValue) {
+        try {
+            return isTrue(evaluatedOperation(new BinaryExpression(operand, BinaryOperator.EQUAL, when), operandValue,
+                whenValue));
+        } catch (final RuntimeException failed) {
+            // Values that do not compare fail at the WHEN's value.
+            recordExpressionFailure(when.getSourceLine(), when.getSourcePosition());
+            throw failed;
+        }
+    }
+
+    /** A block's binary operation over its sides' values, each side's declared type read from its expression. */
+    private Object evaluatedOperation(final BinaryExpression operation, final Object left, final Object right) {
+        if (isDecfloatOperand(operation.getLeft()) || isDecfloatOperand(operation.getRight())) {
+            return evaluateDecfloatOperation(operation, left, right);
+        }
+        return evaluateBinaryOperation(operation.getOperator(), left, right);
     }
 
     /**
@@ -987,6 +1118,7 @@ public class ProceduralExecutor {
         refuseCounterOutOfRange(from, stmt.isReverse() ? stmt.getToExpression() : stmt.getIterable());
         final String key = VariableKey.of(varName);
         final DataType shadowed = counterTypes.put(key, COUNTER_TYPE);
+        final DataType behind = typesBehindCounters.put(key, variableTypes.get(key));
         try {
             for (long v = from; stmt.isReverse() ? v >= to : v <= to; v += step) {
                 executeLoopBody(stmt.getBlock(), varName, Long.valueOf(v));
@@ -999,6 +1131,11 @@ public class ProceduralExecutor {
                 counterTypes.remove(key);
             } else {
                 counterTypes.put(key, shadowed);
+            }
+            if (behind == null) {
+                typesBehindCounters.remove(key);
+            } else {
+                typesBehindCounters.put(key, behind);
             }
         }
     }
@@ -1187,6 +1324,9 @@ public class ProceduralExecutor {
                 return;
             }
             final Object value = answer != null ? answer : evaluateExpression(expression);
+            // A body the value ran - a procedure's, a function's - returned under types of its own.
+            returnedDeclaredType = null;
+            returnedStaticType = null;
             if (returnsAsText(expression)) {
                 returnValue = asReturnedText(value);
             } else if (takesDeclaredReturnType(expression, value)) {
@@ -1543,7 +1683,14 @@ public class ProceduralExecutor {
         typesInScope.put("SQLROWCOUNT", StringType.VARCHAR);
         // SQLID holds a query ID, a text.
         typesInScope.put(SQLID, StringType.VARCHAR);
-        typesInScope.putAll(variableTypes);
+        for (final Map.Entry<String, DataType> declared : variableTypes.entrySet()) {
+            // A counter stands in front of the variable of its name declared outside its loop, and behind one a block
+            // inside the loop declares.
+            if (!counterTypes.containsKey(declared.getKey())
+                    || declared.getValue() != typesBehindCounters.get(declared.getKey())) {
+                typesInScope.put(declared.getKey(), declared.getValue());
+            }
+        }
         return typesInScope;
     }
 
@@ -1640,6 +1787,12 @@ public class ProceduralExecutor {
             if (source instanceof String && "VARIANT".equals(targetName)) {
                 return ValueCaster.castValue(source, "VARIANT");
             }
+            if (source instanceof BinaryValue && target instanceof StringType && !runsFunctionBody()) {
+                // A procedure's text answer of a BINARY is its hex whatever width the type declares, where a
+                // function's is held to it: RETURN v of a BINARY 414243 under RETURNS VARCHAR(2) answers 414243
+                // from a procedure and is refused as too long by a function (live-verified).
+                return coerceToType(source, StringType.VARCHAR);
+            }
             source = castForReturn(source, target);
             // A value that is not an array becomes the one element of an ARRAY result: a DATE, a
             // timestamp, a text and an OBJECT alike (live: a DATE 2020-01-15 under RETURNS ARRAY is
@@ -1696,7 +1849,16 @@ public class ProceduralExecutor {
                 || "DATETIME".equals(targetName)) {
             return variantTemporal((VariantValue) source, targetName);
         }
-        if (target instanceof BooleanType || target instanceof NumericType || target instanceof BinaryType) {
+        if (target instanceof BinaryType) {
+            final Object read = ValueCaster.castValue(source, SqlTypeNames.canonical(BinaryType.BINARY));
+            if (read instanceof BinaryValue && ((BinaryValue) read).length() > ((BinaryType) target).getMaxLength()) {
+                // The VARIANT's own cast fails rather than the width of the type (live-verified).
+                throw new RuntimeException("Failed to cast variant value \"" + ((BinaryValue) read).toHex()
+                    + "\" to BINARY");
+            }
+            return read;
+        }
+        if (target instanceof BooleanType || target instanceof NumericType) {
             return ValueCaster.castValue(source, SqlTypeNames.canonical(target));
         }
         return source;
@@ -2019,15 +2181,18 @@ public class ProceduralExecutor {
                 queryExecutor.setFlowChainResults(stages);
             }
             try {
-                // A statement that keeps its :names is still held to what a statement can bind.
+                // A statement that keeps its :names is still held to what a statement can bind. A block binds each
+                // as its own statement runs: what the block declares, assigns and loops over is not known here.
                 final List<int[]> binds = new ArrayList<>();
-                final String substituted = bindSubstitutor.substitute(stmt.getSql(), true, binds);
+                final String substituted = stmt.isNestedBlock() ? null
+                    : bindSubstitutor.substitute(stmt.getSql(), true, binds);
                 // An assignment of a CALL's answer is read again from its own text, and its CALL stands where
                 // the block wrote it.
                 assignedCallPlace = stmt.keepsWrittenBinds()
                     ? new int[] {stmt.getSourceLine(), stmt.getSourcePosition()} : null;
                 for (final ResultSet result
-                        : stmt.keepsWrittenBinds() ? issue(stmt.getSql()) : issuePlaced(substituted, binds, 0)) {
+                        : stmt.keepsWrittenBinds() || stmt.isNestedBlock() ? issue(stmt.getSql())
+                            : issuePlaced(substituted, binds, 0)) {
                     recordSqlRowCount(result);
                     if (result != null) {
                         sawResult = true;
@@ -2538,6 +2703,170 @@ public class ProceduralExecutor {
     }
 
     private Object evaluateExpression(final BaseExpression expr, final DataType target) {
+        final BaseExpression enclosingRoot = expressionRoot;
+        final boolean enclosingConverted = expressionConverted;
+        if (enclosingRoot == null) {
+            expressionRoot = expr;
+            expressionConverted = target != null || initialiserPlace != null;
+            expressionPlace = initialiserPlace;
+        }
+        // An expression that reads a query goes on over what the query read, each of its parts evaluated in turn:
+        // a wait anywhere in it keeps the engine, where one in an expression of values gives it up. It is slept
+        // once the expression has its value, the engine given up then (see DeferredWaits).
+        final boolean reads = enclosingRoot == null && readsQuery(expr);
+        final boolean gathersWaits = reads && DeferredWaits.beginReading();
+        // The queries of one expression read one state of each table, as the subqueries of one query do: in a block
+        // that runs beside other sessions an expression that reads a query in more than one part reads them as one
+        // reading (see readTogether).
+        final boolean together = reads && ScriptedRequest.carrying() && readsSeveralQueries(expr);
+        boolean valued = false;
+        if (reads) {
+            StatementsHoldingRows.enterReading();
+        }
+        try {
+            final Object value = !together ? evaluateExpressionPart(expr, target)
+                : readTogether(readsBeside(expr), new ComputedStatement() {
+                    @Override
+                    public Object compute() {
+                        return evaluateExpressionPart(expr, target);
+                    }
+                });
+            valued = true;
+            return value;
+        } finally {
+            if (reads) {
+                StatementsHoldingRows.leaveReading();
+            }
+            expressionRoot = enclosingRoot;
+            expressionConverted = enclosingConverted;
+            if (gathersWaits) {
+                DeferredWaits.end(valued);
+            }
+        }
+    }
+
+    /**
+     * Works out a value whose parts read more than one query, in a block that runs beside other sessions' requests,
+     * as one reading. Each part took what it needed of the engine for itself, and a statement of another session
+     * could apply its changes between two of them: the value then held two states of one table. Read together, the
+     * parts read without holding the data where each of them may - and are all read again, holding it, where a
+     * table one of them read was written meanwhile, as one query that reads so is (see OptimisticRead) - and hold
+     * the data still from the first to the last otherwise. Inside a transaction, where a read of a stream may wait
+     * for another session's, the value is worked out holding the engine.
+     *
+     * @param beside whether every part may read without holding the data
+     * @param value  works the value out
+     * @return the value
+     */
+    Object readTogether(final boolean beside, final ComputedStatement value) {
+        final ScriptedStep step = ScriptedRequest.enter(
+            queryExecutor.getTransactionManager().isLastingTransaction() ? ScriptedStep.ALONE
+                : beside ? ScriptedStep.READS_BESIDE : ScriptedStep.READS);
+        try {
+            if (step != ScriptedStep.READS_BESIDE) {
+                return value.compute();
+            }
+            final boolean judges = OptimisticRead.enterQuery();
+            try {
+                final Object read = value.compute();
+                if (!judges || OptimisticRead.holds()) {
+                    return read;
+                }
+            } catch (final TableLockWait locked) {
+                throw locked;
+            } catch (final RuntimeException failed) {
+                if (!judges || OptimisticRead.holds()) {
+                    throw failed;
+                }
+            } finally {
+                OptimisticRead.leaveQuery();
+            }
+            // What the first reading's waits gathered is not slept twice.
+            DeferredWaits.runsAgain();
+            return value.compute();
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    /**
+     * Whether every part of a block's own expression may read without holding the engine's data: each SQL part that
+     * reads a query reaches nothing but tables' rows, each other one works on values alone, and no part is a call
+     * the block makes itself.
+     */
+    private boolean readsBeside(final BaseExpression root) {
+        if (!holdsSqlPartsAndValuesOnly(root)) {
+            return false;
+        }
+        for (final SqlScalarExpression part : BlockExpressionSubqueries.sqlPartsOf(root)) {
+            final Expression sql = part.getExpression();
+            if (!BlockExpressionSubqueries.readsQuery(sql)) {
+                if (!worksOnValues(sql)) {
+                    return false;
+                }
+                continue;
+            }
+            String judged = besideJudgedTexts.get(sql);
+            if (judged == null) {
+                judged = BlockExpressionReads.judgedText(sql);
+                besideJudgedTexts.put(sql, judged);
+            }
+            if (!BlockExpressionReads.beside(judged, queryExecutor)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether a block's own expression is made of SQL parts, literals and variables under operators, and no call. */
+    private static boolean holdsSqlPartsAndValuesOnly(final BaseExpression expression) {
+        if (expression instanceof BinaryExpression) {
+            return holdsSqlPartsAndValuesOnly(((BinaryExpression) expression).getLeft())
+                && holdsSqlPartsAndValuesOnly(((BinaryExpression) expression).getRight());
+        }
+        if (expression instanceof UnaryExpression) {
+            return holdsSqlPartsAndValuesOnly(((UnaryExpression) expression).getOperand());
+        }
+        return expression instanceof SqlScalarExpression || expression instanceof LiteralExpression
+            || expression instanceof VariableExpression;
+    }
+
+    /** Whether more than one SQL part of a block's own expression reads a query. */
+    private boolean readsSeveralQueries(final BaseExpression root) {
+        Boolean several = severalQueryRoots.get(root);
+        if (several == null) {
+            int reading = 0;
+            for (final SqlScalarExpression part : BlockExpressionSubqueries.sqlPartsOf(root)) {
+                if (BlockExpressionSubqueries.readsQuery(part.getExpression())) {
+                    reading++;
+                }
+            }
+            several = Boolean.valueOf(reading > 1);
+            severalQueryRoots.put(root, several);
+        }
+        return several.booleanValue();
+    }
+
+    /** Whether any SQL part of a block's own expression reads a query. */
+    private boolean readsQuery(final BaseExpression root) {
+        if (root == null || queryExecutor == null) {
+            return false;
+        }
+        Boolean reads = queryReadingRoots.get(root);
+        if (reads == null) {
+            reads = Boolean.FALSE;
+            for (final SqlScalarExpression part : BlockExpressionSubqueries.sqlPartsOf(root)) {
+                if (BlockExpressionSubqueries.readsQuery(part.getExpression())) {
+                    reads = Boolean.TRUE;
+                    break;
+                }
+            }
+            queryReadingRoots.put(root, reads);
+        }
+        return reads.booleanValue();
+    }
+
+    private Object evaluateExpressionPart(final BaseExpression expr, final DataType target) {
         try {
             if (expr != null && expr.getJudgedFrom() != null && queryExecutor != null) {
                 try {
@@ -2713,10 +3042,7 @@ public class ProceduralExecutor {
             }
             final Object left = evaluateExpression(binExpr.getLeft());
             final Object right = evaluateExpression(binExpr.getRight());
-            if (isDecfloatOperand(binExpr.getLeft()) || isDecfloatOperand(binExpr.getRight())) {
-                return evaluateDecfloatOperation(binExpr, left, right);
-            }
-            return evaluateBinaryOperation(binExpr.getOperator(), left, right);
+            return evaluatedOperation(binExpr, left, right);
         } else if (expr instanceof ExecuteImmediateExpression) {
             final ExecuteImmediateExpression execExpr = (ExecuteImmediateExpression) expr;
             final Object sqlValue = evaluateExpression(execExpr.getSqlExpression());
@@ -3031,6 +3357,144 @@ public class ProceduralExecutor {
     // the shared query-side evaluator, exposing the current procedural variables as a case-insensitive
     // resolution context so bare names resolve to scripting variables.
     private Object evaluateSqlScalar(final SqlScalarExpression expr) {
+        // No ExpressionSource origin is set here on purpose. A subquery in this position is re-parsed
+        // and run as a NESTED query, which reports against the subquery's own text; the block's uncaught
+        // wrapper places that in the expression the way the account does (see ExpressionErrorPlace).
+        if (queryExecutor != null && queryExecutor.getTransactionManager() != null
+                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
+            // A query an expression reads is a statement the body issues, which the deepest body may not.
+            CallDepth.requireMayIssue(queryExecutor.getTransactionManager().scopeDepth());
+        }
+        if (queryExecutor != null && queryExecutor.getTransactionManager().getAbortedTransaction() != null
+                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
+            throw new RuntimeException(TransactionAbortedMessages.IGNORED);
+        }
+        try {
+            return evaluatedAsJudged(expr);
+        } catch (final TableLockWait held) {
+            if (queryExecutor == null) {
+                throw held;
+            }
+            return evaluatedOnceFree(expr, held);
+        }
+    }
+
+    /** Evaluate a block's own expression holding what it is judged to need of the engine. */
+    private Object evaluatedAsJudged(final SqlScalarExpression expr) {
+        if (queryExecutor != null && ScriptedRequest.carrying()
+                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
+            String judged = besideJudgedTexts.get(expr.getExpression());
+            if (judged == null) {
+                judged = BlockExpressionReads.judgedText(expr.getExpression());
+                besideJudgedTexts.put(expr.getExpression(), judged);
+            }
+            if (BlockExpressionReads.beside(judged, queryExecutor)) {
+                return evaluatedBeside(expr);
+            }
+        }
+        if (queryExecutor != null && ScriptedRequest.carrying() && !worksOnValues(expr.getExpression())) {
+            return waitsAlone(expr.getExpression()) ? evaluatedAlone(expr) : evaluatedHolding(expr);
+        }
+        return evaluatedOnce(expr);
+    }
+
+    /**
+     * Whether a part of a block expression calls SYSTEM$WAIT where no part of the expression reads a query: its
+     * wait gives the engine up, which an expression that shares the engine could not do.
+     */
+    private boolean waitsAlone(final Expression expression) {
+        Boolean waits = waitingExpressions.get(expression);
+        if (waits == null) {
+            waits = Boolean.valueOf(BlockExpressionReads.waits(expression) && !readsQuery(expressionRoot));
+            waitingExpressions.put(expression, waits);
+        }
+        return waits.booleanValue();
+    }
+
+    /**
+     * Evaluate a block's own expression that waits and reads no query holding the engine alone, as a CALL of the
+     * wait between two of the block's statements holds it: the wait gives it up, and another session's statements
+     * run meanwhile.
+     */
+    private Object evaluatedAlone(final SqlScalarExpression expr) {
+        final ScriptedStep step = ScriptedRequest.enter(ScriptedStep.ALONE);
+        try {
+            return evaluatedOnce(expr);
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    /**
+     * Evaluate a block's own expression whose query met a stream another session's transaction holds: it waits for
+     * the holder and is evaluated again over what the holder left, as a query the block runs as a statement is
+     * (see QueryExecutor#readOnceFree).
+     */
+    private Object evaluatedOnceFree(final SqlScalarExpression expr, final TableLockWait first) {
+        return queryExecutor.readOnceFree(first, new ComputedStatement() {
+            @Override
+            public Object compute() {
+                return evaluatedOnce(expr);
+            }
+        });
+    }
+
+    /** Whether a SQL part of a block expression works on values alone (see {@link BlockExpressionReads}). */
+    private boolean worksOnValues(final Expression expression) {
+        Boolean works = valueExpressions.get(expression);
+        if (works == null) {
+            works = Boolean.valueOf(BlockExpressionReads.worksOnValues(expression,
+                queryExecutor.getFunctionRegistry()));
+            valueExpressions.put(expression, works);
+        }
+        return works.booleanValue();
+    }
+
+    /**
+     * Evaluate a block's own expression that may read more than the values it is given, holding the engine's data
+     * still as a query the block runs as a statement does: the block holds none of it between two statements.
+     */
+    private Object evaluatedHolding(final SqlScalarExpression expr) {
+        final ScriptedStep step = ScriptedRequest.enter(ScriptedStep.READS);
+        try {
+            return evaluatedOnce(expr);
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    /**
+     * Evaluate a block's own expression that reads a query without holding the engine's data, as a query the block
+     * runs as a statement reads: once it has its value, or has failed, it looks whether a table it read was written
+     * meanwhile, and where one was the value - its failure too, which rows moving under it may have caused - is
+     * dropped and the expression is evaluated again, holding the data. Its subqueries are parts of the one reading.
+     */
+    private Object evaluatedBeside(final SqlScalarExpression expr) {
+        final ScriptedStep step = ScriptedRequest.enter(ScriptedStep.READS_BESIDE);
+        try {
+            final boolean judges = OptimisticRead.enterQuery();
+            try {
+                final Object value = evaluatedOnce(expr);
+                if (!judges || OptimisticRead.holds()) {
+                    return value;
+                }
+            } catch (final TableLockWait locked) {
+                throw locked;
+            } catch (final RuntimeException failed) {
+                if (!judges || OptimisticRead.holds()) {
+                    throw failed;
+                }
+            } finally {
+                OptimisticRead.leaveQuery();
+            }
+            // What the first evaluation read is dropped with its evaluator, which keeps a subquery's answer.
+            return evaluatedOnce(expr);
+        } finally {
+            ScriptedRequest.leave(step, false);
+        }
+    }
+
+    private Object evaluatedOnce(final SqlScalarExpression expr) {
         final ExpressionEvaluator ev = new ExpressionEvaluator(
             null,
             queryExecutor != null ? queryExecutor.getFunctionRegistry() : null,
@@ -3045,33 +3509,52 @@ public class ProceduralExecutor {
         varContext.putAll(scope.variables());
         ev.setResultContext(varContext);
         ev.setScriptNameTypes(namesInScope());
-        // No ExpressionSource origin is set here on purpose. A subquery in this position is re-parsed
-        // and run as a NESTED query, which reports against the subquery's own text; the block's uncaught
-        // wrapper places that in the expression the way the account does (see ExpressionErrorPlace).
-        if (queryExecutor != null && queryExecutor.getTransactionManager() != null
-                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
-            // A query an expression reads is a statement the body issues, which the deepest body may not.
-            CallDepth.requireMayIssue(queryExecutor.getTransactionManager().scopeDepth());
-        }
-        if (queryExecutor != null && queryExecutor.getTransactionManager().getAbortedTransaction() != null
-                && BlockExpressionSubqueries.readsQuery(expr.getExpression())) {
-            throw new RuntimeException(TransactionAbortedMessages.IGNORED);
-        }
         blockExpressionDepth++;
         // An account runs a block's own expression as a query of its own, so a handler it calls keeps nothing from
         // the block's earlier evaluations: a loop's next turn starts afresh (live-verified).
         final HandlerStateScope handlerStates = StatementHandlerStates.begin();
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.beginQuery();
         try {
             // The whole expression compiles before any of it runs (see BlockExpressionSubqueries).
             if (!compiledSubqueryHolders.contains(expr.getExpression())) {
                 BlockExpressionSubqueries.compile(ev, expr.getExpression());
                 compiledSubqueryHolders.add(expr.getExpression());
             }
+            // A user-defined function's arguments are judged as a query judges them, named ones included: a TIME
+            // variable named for a timestamp parameter is refused before the function runs. The expression is
+            // compiled as the item of a SELECT of its own, so a refusal placed in it counts from that SELECT.
+            final SourcePosition previousOrigin = ExpressionSource.begin(itemPlace(expr));
+            try {
+                ev.validateUdfArguments(expr.getExpression());
+            } finally {
+                ExpressionSource.end(previousOrigin);
+            }
             return ev.evaluate(expr.getExpression(), EMPTY_ROW);
         } finally {
+            QueryTextAnswers.restore(outerAnswers);
             StatementHandlerStates.end(handlerStates);
             blockExpressionDepth--;
         }
+    }
+
+    /**
+     * Where a part of the block's own expression begins in the SELECT the whole expression is compiled as: after
+     * {@code SELECT } (inside its conversion, for a variable of a declared type) on the expression's first line, at
+     * its own column on a later one. A part of no known place stands where the expression does.
+     */
+    private SourcePosition itemPlace(final BaseExpression part) {
+        final BaseExpression root = expressionPlace != null ? expressionPlace : expressionRoot;
+        final SourcePosition item = expressionConverted ? CONVERTED_EXPRESSION_ITEM : BLOCK_EXPRESSION_ITEM;
+        if (root == null || root.getSourceLine() <= 0 || part.getSourceLine() < root.getSourceLine()
+                || part.getSourceLine() == root.getSourceLine()
+                    && part.getSourcePosition() < root.getSourcePosition()) {
+            return item;
+        }
+        if (part.getSourceLine() > root.getSourceLine()) {
+            return new SourcePosition(part.getSourceLine() - root.getSourceLine() + 1, part.getSourcePosition());
+        }
+        return new SourcePosition(1, item.getCharPositionInLine()
+            + part.getSourcePosition() - root.getSourcePosition());
     }
 
     /**
@@ -3330,8 +3813,35 @@ public class ProceduralExecutor {
     }
 
     public void exitScope() {
-        typeScopes.exit(scope.declaredInCurrentScope(), variableTypes, initialiserTypes, conversionTypes);
+        // The types are entered after the variables and left before them: where an Error cut a scope's entering or
+        // leaving short between the two, the scope has variables and no types, and only the variables are left.
+        if (typeScopes.depth() >= scope.depth()) {
+            typeScopes.exit(scope.declaredInCurrentScope(), variableTypes, initialiserTypes, conversionTypes);
+        }
         scope.exitScope();
+    }
+
+    /**
+     * How many variable scopes are open: what {@link #exitScopeTo} is handed to come back to.
+     *
+     * @return the depth the scopes entered and not yet left have reached
+     */
+    public int scopeDepth() {
+        return scope.depth();
+    }
+
+    /**
+     * Leaves the scopes entered over a number of open ones, the innermost first, as {@link #exitScope()} does: a
+     * block's own and with it every scope inside it that an Error kept from being left - the stack ran out while it
+     * unwound - so that the names and their types are the enclosing scope's again. Nothing is left where no scope is
+     * open over that number.
+     *
+     * @param enclosing how many scopes were open before the block's was entered
+     */
+    public void exitScopeTo(final int enclosing) {
+        while (scope.depth() > enclosing) {
+            exitScope();
+        }
     }
 
     /** @see ScopeManager#enterIsolatedScope() */
@@ -3757,6 +4267,11 @@ public class ProceduralExecutor {
         // the whole expression - RETURN 1 + 1/0 at the 1, IF (NULL OR 1/0 = 1) at the NULL - never on the
         // operand that raised it. A statement's record is still never taken over.
         if (line > 0 && (failureLine < 0 || "EXPRESSION_ERROR".equals(failureKind))) {
+            if (!counterTypes.isEmpty()) {
+                failureTypes = judgedTypes();
+            } else if (failureLine != line || failurePosition != position) {
+                failureTypes = null;
+            }
             failureLine = line;
             failurePosition = position;
             failureKind = "EXPRESSION_ERROR";
@@ -3775,6 +4290,31 @@ public class ProceduralExecutor {
         failureLine = -1;
         failurePosition = -1;
         failureKind = "STATEMENT_ERROR";
+        failureTypes = null;
+    }
+
+    /**
+     * The types of the names in scope where the recorded expression failed: a FOR counter is among them though its
+     * loop has been left since.
+     *
+     * @return the types, keyed as the resolver folds the names
+     */
+    public Map<String, DataType> typesAtFailure() {
+        return failureTypes != null ? failureTypes : judgedTypes();
+    }
+
+    /**
+     * Have what is evaluated placed in the value of a typed declaration, inside the conversion to its type: {@code
+     * LET r VARCHAR := fd(p => v)} is refused at position 15 and {@code LET r VARCHAR := 'a' || fd(p => v)} at 22,
+     * where {@code RETURN fd(p => v)} is at 7 (live-verified).
+     *
+     * @param place an expression standing where the value starts, or null for none
+     * @return the place it displaces, for the value's end to put back
+     */
+    BaseExpression placeInitialiser(final BaseExpression place) {
+        final BaseExpression displaced = initialiserPlace;
+        initialiserPlace = place;
+        return displaced;
     }
 
     /**
@@ -3817,7 +4357,7 @@ public class ProceduralExecutor {
         final ProcedureFrame caller = new ProcedureFrame(procedureFrameBase, failureLine, failurePosition,
             failureKind, setAsideHandledExceptions(), scopedBase,
             new ArrayList<Map<String, UserDefinedException>>(exceptionScopes), cursorManager.setAside(),
-            handlerLets.setAside(), new ArrayList<AsyncJob>(asyncJobs));
+            handlerLets.setAside(), new ArrayList<AsyncJob>(asyncJobs), setAsideContinueHandlers());
         // The body starts no job of its caller's, and awaits none: its jobs are its own.
         asyncJobs.clear();
         // The body declares its exceptions and its cursors for itself and sees none of the caller's.
@@ -3914,6 +4454,7 @@ public class ProceduralExecutor {
         openBodyFrames--;
         scopedBase = caller.getScopedBase();
         restoreHandledExceptions(caller.getHandled());
+        restoreContinueHandlers(caller.getContinueHandlers());
         exceptionScopes.clear();
         for (final Map<String, UserDefinedException> scope : caller.getExceptionScopes()) {
             exceptionScopes.addLast(scope);
@@ -3965,6 +4506,11 @@ public class ProceduralExecutor {
             judgedPasses.clear();
             judgedPassTargets.clear();
             compiledSubqueryHolders.clear();
+            besideJudgedTexts.clear();
+            valueExpressions.clear();
+            waitingExpressions.clear();
+            queryReadingRoots.clear();
+            severalQueryRoots.clear();
         }
     }
 
@@ -3997,6 +4543,19 @@ public class ProceduralExecutor {
         }
         if (blockDepth == 0) {
             blockThread = null;
+        }
+    }
+
+    /**
+     * Leaves the block that was entered over a number of running blocks, as {@link #exitBlock()} does, and with it
+     * every block inside it that an Error kept from being left - the stack ran out while it unwound - so that the
+     * depth is the enclosing block's again. Nothing is left where the block was never entered.
+     *
+     * @param enclosing how many blocks were running before the block was entered
+     */
+    public void exitBlockTo(final int enclosing) {
+        while (blockDepth > enclosing) {
+            exitBlock();
         }
     }
 
@@ -4420,9 +4979,14 @@ public class ProceduralExecutor {
             return value;
         }
         if (type instanceof StringType) {
-            // A FLOAT reads as its own text, not java.lang's ("1", not "1.0").
+            // A FLOAT reads as its own text, not java.lang's ("1", not "1.0"), a decimal keeps its digits in place
+            // however small it is (0.0000001, never 1E-7), and a date, a time or a timestamp is spelled as the cast
+            // to text spells it in the session's output format, as a RETURN under a text type does.
             final String text = value instanceof String ? (String) value
-                : value instanceof Double ? SharedFunctionHelpers.floatText((Double) value) : value.toString();
+                : value instanceof Double ? SharedFunctionHelpers.floatText((Double) value)
+                : value instanceof BigDecimal ? ((BigDecimal) value).toPlainString()
+                : SharedFunctionHelpers.isNativeTemporal(value)
+                    ? String.valueOf(ValueCaster.castValue(value, "VARCHAR")) : value.toString();
             final int maxLength = ((StringType) type).getMaxLength();
             if (maxLength > 0 && CodePointText.length(text) > maxLength) {
                 throw new ColumnLengthException(maxLength, text);
@@ -4434,6 +4998,12 @@ public class ProceduralExecutor {
         }
         if (type instanceof NumericType) {
             return toNumericValue(value, (NumericType) type, false);
+        }
+        if (type instanceof BinaryType && value instanceof BinaryValue
+                && ((BinaryValue) value).length() > ((BinaryType) type).getMaxLength()) {
+            // A binary is held to the declared width as a text is: Binary value '414243' is too long and would be
+            // truncated under a BINARY(2) (live-verified).
+            throw ColumnLengthException.forBinary(((BinaryType) type).getMaxLength(), ((BinaryValue) value).toHex());
         }
         if (type instanceof BinaryType && value instanceof String) {
             // A text into a BINARY is read as the cast reads it, hex unless the session says otherwise, and a text
@@ -4757,4 +5327,9 @@ public class ProceduralExecutor {
         returnTableFlag = false;
     }
 
+
+    /** The results of the flow chain stages run so far, by the statement list the stages stand in. */
+    public Map<ParserRuleContext, List<ResultSet>> runningFlowChains() {
+        return runningFlowChains;
+    }
 }

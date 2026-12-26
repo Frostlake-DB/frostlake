@@ -16,12 +16,18 @@
 
 package dev.frostlake.http;
 
+import dev.frostlake.RequestSession;
+import dev.frostlake.SessionState;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
 import dev.frostlake.security.SessionSettings;
 
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
 import java.util.concurrent.atomic.AtomicLong;
 
@@ -29,7 +35,12 @@ import java.util.concurrent.atomic.AtomicLong;
  * Per-session context tracking user state
  * Each HTTP session has its own database/schema context
  */
-public class SessionContext {
+public class SessionContext implements RequestSession {
+    /** How many texts of requests that did more than read a session keeps to judge as it ends. */
+    private static final int KEPT_TEXTS = 16;
+    /** The longest such text kept. */
+    private static final int KEPT_TEXT_CHARACTERS = 1 << 16;
+
     private final String sessionId;
     private final long createdAt;
     private final AtomicLong lastAccessTime;
@@ -49,9 +60,28 @@ public class SessionContext {
     // Whether the session was opened read-only: its requests may only read, whatever each one says.
     private volatile boolean readOnly;
     private volatile Long transactionId;
-    // The token of the request running in the session now, which a cancel reaches without waiting for the request;
-    // null between requests.
-    private volatile StatementCancellation running;
+    // Whether a request of the session may have created something that goes with the session when it ends: a
+    // temporary object, a file on a temporary stage. A session none of whose requests could has none.
+    private volatile boolean mayHoldTemporary;
+    // The texts of the session's requests that did more than read, while they are few: what tells, as the session
+    // ends, whether any of them could create such a thing. Guarded by itself.
+    private final Set<String> beyondReading = new LinkedHashSet<String>();
+    // The tokens of the session's requests, in the order they came, which a cancel reaches without waiting for them;
+    // and which of them runs, the others waiting for the session, or null when none does. Guarded by the list.
+    private final List<StatementCancellation> requests = new ArrayList<StatementCancellation>();
+    private StatementCancellation running;
+    // The name the client gave each of those requests, beside its token, or null for one it gave none: what a
+    // cancel that names its request finds it by. Guarded by the list of tokens.
+    private final List<String> requestNames = new ArrayList<String>();
+    // What the session's requests run one at a time on. It lives as long as the session's context does, so a request
+    // that kept the context past the session's end still meets the session's end on it.
+    private final SessionState state = new SessionState();
+    // How many requests of the session have come and are not answered yet, running or waiting to run, and whether
+    // the session has ended. Guarded by the lifecycle object, which is held for these two alone and never across a
+    // wait.
+    private final Object lifecycle = new Object();
+    private int requestsInFlight;
+    private boolean ended;
 
     // Session-specific variables (for stored procedures)
     private final Map<String, Object> sessionVariables;
@@ -90,6 +120,122 @@ public class SessionContext {
 
     public boolean isExpired(final long timeoutMs) {
         return (System.currentTimeMillis() - lastAccessTime.get()) > timeoutMs;
+    }
+
+    /** The object the session's requests run one at a time on, and its end waits for them on. */
+    public SessionState getState() {
+        return state;
+    }
+
+    /**
+     * A request of the session comes: from here to {@link #requestLeaves} the session is not idle, however long the
+     * request runs or waits to run.
+     *
+     * @return false where the session has ended, and the request must not run
+     */
+    public boolean requestEnters() {
+        synchronized (lifecycle) {
+            if (ended) {
+                return false;
+            }
+            requestsInFlight++;
+        }
+        touch();
+        return true;
+    }
+
+    /** A request {@link #requestEnters} let in is over: the session idles from now, not from when the request came. */
+    public void requestLeaves() {
+        touch();
+        synchronized (lifecycle) {
+            requestsInFlight--;
+        }
+    }
+
+    /**
+     * Ends the session where it has idled: no request of it runs or waits to run, and none came for longer than the
+     * time given. Decided in one step with {@link #requestEnters}, so a request either came first and the session
+     * stays, or finds the session ended.
+     *
+     * @param timeoutMs how long a session may sit idle
+     * @return whether the session ended here
+     */
+    public boolean endIfIdle(final long timeoutMs) {
+        synchronized (lifecycle) {
+            if (ended || requestsInFlight > 0 || !isExpired(timeoutMs)) {
+                return false;
+            }
+            ended = true;
+            return true;
+        }
+    }
+
+    /**
+     * A request of the session, or work done in it, may create what goes with the session when it ends: a temporary
+     * object, a file on a temporary stage. Said before the request runs.
+     */
+    public void mayCreateTemporary() {
+        mayHoldTemporary = true;
+        synchronized (beyondReading) {
+            beyondReading.clear();
+        }
+    }
+
+    /**
+     * A request of the session does more than read: its text is kept, for the session's end to judge whether it
+     * could create what goes with the session. Said before the request runs. Only a few texts are kept, and no long
+     * one: a session that sends more of them, or one too long to read a second time, is taken to hold something,
+     * and is read for it as it ends.
+     *
+     * @param sql the request's text
+     */
+    public void runsBeyondReading(final String sql) {
+        if (mayHoldTemporary) {
+            return;
+        }
+        synchronized (beyondReading) {
+            if (sql != null && sql.length() <= KEPT_TEXT_CHARACTERS
+                    && (beyondReading.size() < KEPT_TEXTS || beyondReading.contains(sql))) {
+                beyondReading.add(sql);
+                return;
+            }
+        }
+        mayCreateTemporary();
+    }
+
+    /**
+     * Whether anything that ran in the session may have created a temporary object or put a file on a temporary
+     * stage, whatever its requests' texts tell.
+     *
+     * @return false where only the texts {@link #ranBeyondReading} answers could have
+     */
+    public boolean mayHoldTemporary() {
+        return mayHoldTemporary;
+    }
+
+    /**
+     * The texts of the session's requests that did more than read, where they were few enough to keep.
+     *
+     * @return the texts, each once
+     */
+    public List<String> ranBeyondReading() {
+        synchronized (beyondReading) {
+            return new ArrayList<String>(beyondReading);
+        }
+    }
+
+    /** The session ends: no request of it runs from here on. Called holding {@link #getState}. */
+    public void markEnded() {
+        synchronized (lifecycle) {
+            ended = true;
+        }
+    }
+
+    /** Whether the session has ended: released, logged out, expired or aborted. */
+    public boolean isEnded() {
+        synchronized (lifecycle) {
+            return ended;
+        }
     }
 
     // Getters and setters
@@ -218,12 +364,102 @@ public class SessionContext {
         this.readOnly = readOnly;
     }
 
-    /** The token of the request running in the session now, or null between requests. */
-    public StatementCancellation getRunning() {
-        return running;
+    /**
+     * A request of the session came: a cancel reaches it from here to {@link #requestEnded}, once none that came
+     * before it runs.
+     *
+     * @param token its token
+     */
+    public void requestCame(final StatementCancellation token) {
+        requestCame(token, null);
     }
 
-    public void setRunning(final StatementCancellation running) {
-        this.running = running;
+    /**
+     * {@link #requestCame(StatementCancellation)} for a request its client named: a cancel that names it reaches it
+     * and no other of the session's (see {@link #cancelRequest}).
+     *
+     * @param token its token
+     * @param name  the id the client gave the request, or null where it gave none
+     */
+    public void requestCame(final StatementCancellation token, final String name) {
+        synchronized (requests) {
+            requests.add(token);
+            requestNames.add(name);
+        }
+    }
+
+    /**
+     * A request runs, no other of the session beside it.
+     *
+     * @param token its token; one no {@link #requestCame} told of is not followed
+     */
+    public void requestRuns(final StatementCancellation token) {
+        synchronized (requests) {
+            if (holds(token)) {
+                running = token;
+            }
+        }
+    }
+
+    /**
+     * A request is answered.
+     *
+     * @param token its token
+     */
+    public void requestEnded(final StatementCancellation token) {
+        synchronized (requests) {
+            for (int i = 0; i < requests.size(); i++) {
+                if (requests.get(i) == token) {
+                    requests.remove(i);
+                    requestNames.remove(i);
+                    break;
+                }
+            }
+            if (running == token) {
+                running = null;
+            }
+        }
+    }
+
+    /** Cancels the statement the session runs, or the first that waits to run; nothing where it has no request. */
+    public void cancelRunning() {
+        final StatementCancellation token;
+        synchronized (requests) {
+            token = running != null ? running : requests.isEmpty() ? null : requests.get(0);
+        }
+        if (token != null) {
+            token.cancel();
+        }
+    }
+
+    /**
+     * Cancels the request of the session's the client named, running or waiting to run, and no other: a cancel that
+     * reaches the server once its statement is answered cancels nothing, whatever the session runs by then.
+     *
+     * @param name the id the client gave the request it cancels
+     * @return whether a request of that name was there to cancel
+     */
+    public boolean cancelRequest(final String name) {
+        final List<StatementCancellation> named = new ArrayList<StatementCancellation>();
+        synchronized (requests) {
+            for (int i = 0; i < requests.size(); i++) {
+                if (name.equals(requestNames.get(i))) {
+                    named.add(requests.get(i));
+                }
+            }
+        }
+        for (final StatementCancellation token : named) {
+            token.cancel();
+        }
+        return !named.isEmpty();
+    }
+
+    private boolean holds(final StatementCancellation token) {
+        for (final StatementCancellation request : requests) {
+            if (request == token) {
+                return true;
+            }
+        }
+        return false;
     }
 }

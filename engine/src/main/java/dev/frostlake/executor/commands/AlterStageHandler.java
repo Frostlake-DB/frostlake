@@ -100,6 +100,7 @@ final class AlterStageHandler {
         if (action.REFRESH() != null) {
             requireOptionValues(action);
         }
+        StageValueShapes.require(action.stageSetting());
         requireLocations(action.stageSetting());
         requireCredentials(action.stageSetting(), null);
         judgeListsBeforeLookup(action.stageSetting());
@@ -110,7 +111,7 @@ final class AlterStageHandler {
         // Named exactly: a quoted name in another case is another stage, which is not there (live-verified).
         final Stage stage = catalog.getStageExact(stageName);
         if (action.RENAME() == null) {
-            queryExecutor.requirePrivilege(Privilege.MODIFY, "STAGE", stageName);
+            queryExecutor.requireToAlter("STAGE", QualifiedName.parse(stageName).parts());
         }
         if (action.REFRESH() != null) {
             return refresh(stage, stageName, action);
@@ -137,6 +138,7 @@ final class AlterStageHandler {
             final String[] newParts = ParseTreeText.qualifiedNameParts(action.qualifiedName());
             final Schema target = newParts.length == 1 ? catalog.resolveOwningSchema(stageName)
                 : catalog.resolveOwningSchema(newName);
+            queryExecutor.refuseHiddenName("STAGE", target, newParts, false, null);
             DDLCommandHandler.refuseTakenName(true, target.hasStageExact(newParts[newParts.length - 1]), newParts);
             queryExecutor.requireCreatePrivilege(Privilege.CREATE_STAGE, target);
             final Schema source = catalog.resolveOwningSchema(stageName);
@@ -237,8 +239,9 @@ final class AlterStageHandler {
             || queryExecutor.getEngineConfig().isStageFileUrlEnabled();
         for (final FrostlakeParser.StageSettingContext setting : settings) {
             if (setting.URL() != null && setting.STRING_LITERAL() != null) {
-                CloudStageUrls.requireLocation(visitor.extractStringLiteral(setting.STRING_LITERAL()), localFiles,
-                    false);
+                final String written = visitor.extractStringLiteral(setting.STRING_LITERAL());
+                CloudStageUrls.refuseBlankLedLocalLocation(written);
+                CloudStageUrls.requireLocation(CloudStageUrls.withoutLeadingBlanks(written), localFiles, false);
             }
         }
     }
@@ -256,7 +259,7 @@ final class AlterStageHandler {
         String location = stage.getUrl();
         for (final FrostlakeParser.StageSettingContext setting : settings) {
             if (setting.URL() != null) {
-                location = visitor.extractStringLiteral(setting.STRING_LITERAL());
+                location = CloudStageUrls.withoutLeadingBlanks(visitor.extractStringLiteral(setting.STRING_LITERAL()));
             }
         }
         return location;
@@ -283,9 +286,13 @@ final class AlterStageHandler {
                      final String location) {
         if (setting.URL() != null) {
             refuseOnInternalStage(stage);
-            CloudStageUrls.require(visitor.extractStringLiteral(setting.STRING_LITERAL()));
+            // The stage stands on the location without the blanks written ahead of it, and tells it as written.
+            final String written = visitor.extractStringLiteral(setting.STRING_LITERAL());
+            final String url = CloudStageUrls.withoutLeadingBlanks(written);
+            CloudStageUrls.require(url);
             if (apply) {
-                stage.setUrl(visitor.extractStringLiteral(setting.STRING_LITERAL()));
+                stage.setUrl(url);
+                stage.setWrittenUrl(url.equals(written) ? null : written);
             }
         } else if (setting.FILE_FORMAT() != null) {
             setFileFormat(stage, setting, apply);
@@ -384,12 +391,25 @@ final class AlterStageHandler {
     private void setNamed(final Stage stage, final FrostlakeParser.StageSettingContext setting, final boolean apply,
                           final String location) {
         final String key = visitor.getText(setting.identifier()).toUpperCase(Locale.ROOT);
+        if (CreateInfrastructureHandler.PRIVATE_LINK.equals(key) && !setting.identifier().getText().startsWith("\"")) {
+            final boolean privateLink = CreateInfrastructureHandler.privateLinkValue(setting.parenOptionList(),
+                setting.copyOptionValue());
+            StageCreateOrAlter.requirePrivateLinkLocation(location);
+            if (apply) {
+                stage.setPrivateLink(privateLink);
+            }
+            return;
+        }
         if (!CreateInfrastructureHandler.isStageOption(key)) {
             // Named as written: invalid property 'foo' for 'STAGE' (live-verified).
             throw ParameterRegistry.invalidProperty(setting.identifier().getText(), "STAGE");
         }
         if ("CREDENTIALS".equals(key)) {
             refuseOnInternalStage(stage);
+            if (apply) {
+                stage.setCredentials(true);
+                stage.setAwsKeyId(StageCredentials.awsKeyId(setting.parenOptionList()));
+            }
         } else if ("STORAGE_INTEGRATION".equals(key)) {
             final Integration integration = requireIntegration(setting);
             if (apply) {
@@ -463,7 +483,7 @@ final class AlterStageHandler {
         final Schema schema = catalog.resolveOwningSchema(stageName);
         final String qualified = schema.getDatabaseName() + "." + schema.getName() + "." + stage.getName();
         final ResultSet answer = new ResultSet(StageDirectoryRefresh.columns(),
-            StageDirectoryRefresh.refresh(queryExecutor, stage, schema.getDatabaseName(), qualified, subpath));
+            StageDirectoryRefresh.refresh(queryExecutor, stage, qualified, subpath));
         logger.trace("Refreshed directory of stage: {}", stageName);
         return answer;
     }

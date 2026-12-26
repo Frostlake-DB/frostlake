@@ -32,13 +32,13 @@
     ]},
     {"name": "a-non-canonical-digit-count-is-range-checked-not-width-checked-on-cast", "steps": [
       {"sql": "SELECT TO_VARCHAR('9999-12-31 00:00:003'::TIMESTAMP_NTZ)", "expect": {"value": "9999-12-31 00:00:03.000"}},
-      {"sql": "SELECT '2024-01-01 00:00:599'::TIMESTAMP_NTZ", "expect": {"error": {}}}
+      {"sql": "SELECT '2024-01-01 00:00:599'::TIMESTAMP_NTZ", "expect": {"error": {"messageContains": "Timestamp '2024-01-01 00:00:599' is not recognized"}}}
     ]},
     {"name": "the-dml-write-path-is-width-checked-unlike-the-cast", "steps": [
       {"sql": "CREATE OR REPLACE TABLE ts_in (ts TIMESTAMP_NTZ(9))"},
-      {"sql": "INSERT INTO ts_in VALUES ('9999-12-31 00:00:003')", "expect": {"error": {}}},
-      {"sql": "INSERT INTO ts_in VALUES ('2024-001-01 00:00:03')", "expect": {"error": {}}},
-      {"sql": "INSERT INTO ts_in VALUES ('02024-01-01 00:00:03')", "expect": {"error": {}}},
+      {"sql": "INSERT INTO ts_in VALUES ('9999-12-31 00:00:003')", "expect": {"error": {"messageContains": "Timestamp '9999-12-31 00:00:003' is not recognized"}}},
+      {"sql": "INSERT INTO ts_in VALUES ('2024-001-01 00:00:03')", "expect": {"error": {"messageContains": "Timestamp '2024-001-01 00:00:03' is not recognized"}}},
+      {"sql": "INSERT INTO ts_in VALUES ('02024-01-01 00:00:03')", "expect": {"error": {"messageContains": "Timestamp '02024-01-01 00:00:03' is not recognized"}}},
       {"sql": "CREATE OR REPLACE TABLE ts_in (ts TIMESTAMP_NTZ(9))"},
       {"sql": "INSERT INTO ts_in VALUES ('2024-1-01 00:00:3')"},
       {"sql": "SELECT TO_VARCHAR(ts) FROM ts_in", "expect": {"value": "2024-01-01 00:00:03.000"}},
@@ -47,8 +47,8 @@
       {"sql": "SELECT TO_VARCHAR(ts) FROM ts_in", "expect": {"value": "2024-01-01 00:00:03.000"}}
     ]},
     {"name": "unparseable-text-is-still-rejected", "steps": [
-      {"sql": "SELECT 'not a date'::TIMESTAMP_NTZ", "expect": {"error": {}}},
-      {"sql": "SELECT '2024-13-45'::TIMESTAMP_NTZ", "expect": {"error": {}}}
+      {"sql": "SELECT 'not a date'::TIMESTAMP_NTZ", "expect": {"error": {"messageContains": "Timestamp 'not a date' is not recognized"}}},
+      {"sql": "SELECT '2024-13-45'::TIMESTAMP_NTZ", "expect": {"error": {"messageContains": "Timestamp '2024-13-45' is not recognized"}}}
     ]},
     {"name": "over-wide-fields-are-read-as-digit-runs-then-range-checked", "steps": [
       {"sql": "SELECT TO_VARCHAR('9999-012-31'::DATE)", "expect": {"value": "9999-12-31"}},
@@ -62,9 +62,9 @@
       {"sql": "SELECT TO_VARCHAR('2024-01-01 00:00:059'::TIMESTAMP_NTZ)", "expect": {"value": "2024-01-01 00:00:59.000"}},
       {"sql": "SELECT TO_VARCHAR('2024-01-01 00:00:003.5'::TIMESTAMP_NTZ)", "expect": {"value": "2024-01-01 00:00:03.500"}},
       {"sql": "SELECT TO_VARCHAR(TO_DATE('9999-012-31'))", "expect": {"value": "9999-12-31"}},
-      {"sql": "SELECT '9999-013-31'::DATE", "expect": {"error": {}}},
-      {"sql": "SELECT '9999-12-032'::DATE", "expect": {"error": {}}},
-      {"sql": "SELECT '2024-01-01 025:00:00'::TIMESTAMP_NTZ", "expect": {"error": {}}}
+      {"sql": "SELECT '9999-013-31'::DATE", "expect": {"error": {"messageContains": "Date '9999-013-31' is not recognized"}}},
+      {"sql": "SELECT '9999-12-032'::DATE", "expect": {"error": {"messageContains": "Date '9999-12-032' is not recognized"}}},
+      {"sql": "SELECT '2024-01-01 025:00:00'::TIMESTAMP_NTZ", "expect": {"error": {"messageContains": "Timestamp '2024-01-01 025:00:00' is not recognized"}}}
     ]},
     {"name": "the-iso-and-epoch-forms-are-unchanged", "steps": [
       {"sql": "SELECT TO_VARCHAR('2024-02-09T12:24:12'::TIMESTAMP_NTZ)", "expect": {"value": "2024-02-09 12:24:12.000"}},

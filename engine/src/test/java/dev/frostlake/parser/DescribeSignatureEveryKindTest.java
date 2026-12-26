@@ -29,11 +29,11 @@ public class DescribeSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSignatureThatIsRead() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | Secret 'TEST_DB.TEST_SCHEMA.NOSUCH_SEC' does not exist or not "
@@ -135,9 +135,9 @@ public class DescribeSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void tablesSecretsAndApps() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 37 unexpected '('. | syntax error "
@@ -401,9 +401,9 @@ public class DescribeSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void warehousesPoolsAndPolicies() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected '('. | syntax error "
@@ -668,9 +668,9 @@ public class DescribeSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void containersAndServices() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 46 unexpected '('. | syntax error "
@@ -933,9 +933,9 @@ public class DescribeSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void tableKindsAndOtherPolicies() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 45 unexpected '('. | syntax error "

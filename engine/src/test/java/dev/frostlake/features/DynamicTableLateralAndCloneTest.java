@@ -293,6 +293,11 @@ public class DynamicTableLateralAndCloneTest extends MeasuredCellsTestSupport {
         assertAnswer("create or replace dynamic table \"d2x\" lag = '1 day' refresh_mode = 'AUTO' initialize ="
                 + " 'ON_CREATE' warehouse = COMPUTE_WH as select a from t|2",
             "SHOW DYNAMIC TABLES LIKE 'd2x' ->> SELECT \"text\", \"rows\" FROM $1");
+        // The account keeps the refresh history of a dropped D3 under the same name: what a clone adds is counted
+        // over what was there before it.
+        final String history = "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME => "
+            + "'D3'))";
+        final String before = answer(history);
         engine.execute("CREATE DYNAMIC TABLE d3 CLONE d WAREHOUSE = compute_wh TARGET_LAG = DOWNSTREAM");
         assertAnswer("create or replace dynamic table D3 lag = 'DOWNSTREAM' refresh_mode = 'AUTO' initialize ="
                 + " 'ON_CREATE' warehouse = COMPUTE_WH as select a from t|DOWNSTREAM",
@@ -300,9 +305,7 @@ public class DynamicTableLateralAndCloneTest extends MeasuredCellsTestSupport {
         assertAnswer("create or replace dynamic table D3( | 	A | ) target_lag = 'DOWNSTREAM' refresh_mode = "
                 + "AUTO initialize = ON_CREATE warehouse = COMPUTE_WH |  as select a from t;",
             "SELECT GET_DDL('TABLE', 'D3')");
-        assertAnswer("0",
-            "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME => "
-                + "'D3'))");
+        assertAnswer(before, history);
         engine.execute("INSERT INTO t VALUES (3)");
         assertAnswer("{\"insertedRows\":1,\"copiedRows\":0,\"deletedRows\":0}",
             "ALTER DYNAMIC TABLE d3 REFRESH ->> SELECT \"statistics\" FROM $1");

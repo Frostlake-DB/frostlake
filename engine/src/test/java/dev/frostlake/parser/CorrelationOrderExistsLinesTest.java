@@ -16,14 +16,17 @@
 
 package dev.frostlake.parser;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
 
 /**
- * Where a correlated query two levels deep is refused when an ORDER BY's stands beside a select list's, and an
- * EXISTS or a NOT EXISTS written as an operand of a value operator (all live-verified).
+ * A correlated query two levels deep in a select list, a WHERE and an ORDER BY is computed for each outer row, and an
+ * EXISTS or a NOT EXISTS written as an operand of a value operator is a syntax error. The answers of the correlated
+ * queries are the engine's own; the syntax errors are live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelationOrderExistsLinesTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -32,43 +35,34 @@ public class CorrelationOrderExistsLinesTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         engine.execute("CREATE OR REPLACE TABLE g (id INT, v INT)");
         engine.execute("INSERT INTO g VALUES (5, 50), (6, 60)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 127",
+        assertEngineAnswer("60 ;; null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz WHERE (SELECT g.id FROM g WHERE g.v > fz.id "
                 + "LIMIT 1) > 0 ORDER BY (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 12 unexpected 'EXISTS'. | "
                 + "syntax error line 1 at position 20 unexpected 'SELECT'. | syntax error line 1 at position 35 "
                 + "unexpected ')'.",
             "SELECT (1 + EXISTS (SELECT 1 FROM g)::INT)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 70",
+        assertEngineAnswer("60 ;; null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz ORDER BY (SELECT (SELECT g2.v FROM g g2 "
                 + "WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 85",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz WHERE (SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1) > 0 ORDER BY (SELECT (SELECT "
                 + "g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("60 ;; null",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz WHERE (SELECT g.id FROM g WHERE g.v > fz.id "
                 + "LIMIT 1) > 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 118",
+        assertEngineAnswer("60|5 ;; null|5",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1), (SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1) "
                 + "FROM fz ORDER BY (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 28",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz ORDER BY (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 69",
+        assertEngineAnswer("5",
             "SELECT (SELECT g.id FROM g WHERE g.v > fz.id LIMIT 1) FROM fz WHERE (SELECT v FROM g WHERE g.id > fz.id "
                 + "LIMIT 1) > 0 ORDER BY (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 157",
+        assertEngineAnswer("50 ;; null",
             "SELECT (SELECT (SELECT g2.v FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5) FROM fz WHERE (SELECT "
                 + "g.id FROM g WHERE g.v > fz.id LIMIT 1) > 0 ORDER BY (SELECT v FROM g WHERE g.id > fz.id LIMIT 1)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 122",
+        assertEngineAnswer("60",
             "SELECT (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) FROM fz WHERE (SELECT g.id FROM g WHERE g.v > fz.id "
                 + "LIMIT 1) > 0 AND (SELECT v FROM g WHERE g.id > fz.id LIMIT 1) > 0 ORDER BY (SELECT (SELECT g2.v "
                 + "FROM g g2 WHERE g2.id = fz.id) FROM g WHERE g.id = 5)");

@@ -41,7 +41,8 @@ import java.util.Locale;
  * the unit.
  *
  * <p>The wait itself is capped at thirty seconds, which is all a local run can afford; a negative amount does not
- * wait.
+ * wait. Neither does a call that is only compiled: in a view's query or a SQL function's body as it is created,
+ * and in a statement that is described.
  */
 public final class SystemWait {
 
@@ -92,18 +93,38 @@ public final class SystemWait {
         final long unitsInLongestSleep = LONGEST_SLEEP_NANOS / nanosPerUnit;
         final long nanos = amount <= 0 ? 0L
             : amount > unitsInLongestSleep ? LONGEST_SLEEP_NANOS : amount * nanosPerUnit;
+        // A relation read for its shape alone - a view's query or a function's body as it is created, a statement a
+        // driver describes - works the call out for its type and waits for nothing: no row is read there.
+        if (RelationShapeOnly.isActive()) {
+            return "waited " + amount + " " + unit.toLowerCase(Locale.ROOT);
+        }
+        // A statement that reads rows and changes nothing sleeps what its waits add up to once it has its rows, the
+        // engine given up then (see DeferredWaits): the call answers at once.
+        if (nanos > 0L && DeferredWaits.defer(nanos)) {
+            StatementCancellation.check();
+            return "waited " + amount + " " + unit.toLowerCase(Locale.ROOT);
+        }
         // The wait is slept in slices, so its statement's timeout or cancel ends it where it stands, with the engine's
         // lock given up meanwhile: another session lists the statement RUNNING and may cancel it (live-verified).
+        // Inside a statement that goes on over rows it read the engine is held instead: what the statement writes
+        // is computed from those rows, and no other session's statement runs between its read and its write.
+        final boolean holding = StatementsHoldingRows.any();
         final long until = System.nanoTime() + nanos;
         long left = nanos;
         while (left > 0) {
             StatementCancellation.check();
             final long slice = Math.min(left, SLICE_NANOS);
             try {
-                TableLockGate.pauseReleased(Math.max(1L, slice / 1_000_000L));
+                final long millis = Math.max(1L, slice / 1_000_000L);
+                if (holding) {
+                    Thread.sleep(millis);
+                } else {
+                    TableLockGate.pauseReleased(millis);
+                }
             } catch (final InterruptedException interrupted) {
+                // An interrupted wait ends its statement as a cancel does, as a wait for a table lock ends.
                 Thread.currentThread().interrupt();
-                break;
+                throw StatementCanceledException.canceled();
             }
             left = until - System.nanoTime();
         }

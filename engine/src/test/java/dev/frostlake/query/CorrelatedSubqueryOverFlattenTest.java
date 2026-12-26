@@ -80,6 +80,7 @@ public class CorrelatedSubqueryOverFlattenTest extends BaseDatabaseTest {
             FROM parents p
             WHERE EXISTS (SELECT 1 FROM inner_t WHERE pid = p.pid)""");
         assertEquals(1, rs.getRowCount());
+        assertEquals("K1", rowsInAnyOrder(rs));
     }
 
     /**
@@ -135,15 +136,15 @@ public class CorrelatedSubqueryOverFlattenTest extends BaseDatabaseTest {
      */
     @Test
     public void theNeighbouringShapesAreStillAccepted() {
-        assertEquals(2, engine.executeQuery(
+        assertEquals("K1 ;; K1", rowsInAnyOrder(engine.executeQuery(
             "SELECT (SELECT pkey FROM parents WHERE pkey <> s.id::VARCHAR) k"
-            + " FROM raw_events s, TABLE(FLATTEN(src, OUTER => true))").getRowCount());
-        assertEquals(2, engine.executeQuery(
+            + " FROM raw_events s, TABLE(FLATTEN(src, OUTER => true))")));
+        assertEquals("K1 ;; K1", rowsInAnyOrder(engine.executeQuery(
             "SELECT (SELECT pkey FROM parents WHERE pid = 'PFX:G1') k"
-            + " FROM raw_events s, TABLE(FLATTEN(src, OUTER => true))").getRowCount());
-        assertEquals(1, engine.executeQuery(
+            + " FROM raw_events s, TABLE(FLATTEN(src, OUTER => true))")));
+        assertEquals("PFX:G1|K1", rowsInAnyOrder(engine.executeQuery(
             "SELECT p.pid, (SELECT pkey FROM parents q WHERE q.pid = p.pid) k"
-            + " FROM parents p").getRowCount());
+            + " FROM parents p")));
     }
 
     private String refusalOf(final String sql) {

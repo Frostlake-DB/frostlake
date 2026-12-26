@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.metastore.model.Function;
 
@@ -39,6 +40,34 @@ public class UnsupportedSubqueryException extends RuntimeException {
     private UnsupportedSubqueryException(final String message, final boolean namesFunction) {
         super(message);
         this.namesFunction = namesFunction;
+    }
+
+    /**
+     * The refusal of a subquery placed in its statement: from the statement's first word, whatever comments stand
+     * before it, and from the failing statement alone where a block runs it - {@code BEGIN UPDATE tg SET s = (SELECT
+     * label FROM lk WHERE lk.k = tg.id); END} is refused at position 19, and one on a later line of the block at
+     * line 1 (live-verified).
+     *
+     * @param line     the place's line in the text the statement stands in, 1-based
+     * @param position its column
+     * @return the refusal
+     */
+    public static UnsupportedSubqueryException at(final int line, final int position) {
+        final int[] shown = LeadingCommentOffset.rebase(line, position);
+        return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be evaluated"
+            + " at line " + shown[0] + ", position " + shown[1]));
+    }
+
+    /**
+     * {@link #at(int, int)} at a place that may not be known.
+     *
+     * @param place the place, or null for a refusal that names none
+     * @return the refusal
+     */
+    public static UnsupportedSubqueryException at(final SourcePosition place) {
+        return place != null ? at(place.getLine(), place.getCharPositionInLine())
+            : new UnsupportedSubqueryException(
+                SqlCompilationError.of("Unsupported subquery type cannot be evaluated"));
     }
 
     /**

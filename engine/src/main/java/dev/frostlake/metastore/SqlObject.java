@@ -19,6 +19,7 @@ package dev.frostlake.metastore;
 import dev.frostlake.executor.StatementClock;
 
 import java.time.Instant;
+import java.util.Collections;
 import java.util.HashMap;
 import java.util.Locale;
 import java.util.Map;
@@ -39,7 +40,7 @@ public abstract class SqlObject implements Named, Taggable {
     /** When the last DDL after the CREATE ran, or null while the CREATE is the last; see {@link #getLastDdlTime}. */
     private Instant lastDdlTime;
     /** Object tags applied via ALTER ... SET TAG (the assignment's key, see TagAssignments -> value). */
-    private final Map<String, String> tags = new HashMap<>();
+    private Map<String, String> tags = Collections.emptyMap();
     /** The session whose statement created this object (see {@link StatementSession}); null for the engine's own. */
     private final Long createdInSession = StatementSession.current();
 
@@ -194,6 +195,9 @@ public abstract class SqlObject implements Named, Taggable {
 
     @Override
     public void setTag(final String tagName, final String value) {
+        if (tags.isEmpty()) {
+            tags = new HashMap<>();
+        }
         tags.put(tagName.toUpperCase(Locale.ROOT), value);
     }
 

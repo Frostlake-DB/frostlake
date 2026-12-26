@@ -37,29 +37,29 @@ public class JavaHandlerCreateCheckTest extends MeasuredCellsTestSupport {
                 + "$$package p; class H { public static int f(int x) { return x; } }$$",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.H | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS with "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS with "
                 + "handler p.H.f"},
             {"CREATE OR REPLACE FUNCTION fnoclass2(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'H.f' AS "
                 + "$$package p; class H { public static int f(int x) { return x; } }$$",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: H | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS2 with "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS2 with "
                 + "handler H.f"},
             {"CREATE OR REPLACE FUNCTION fnoclass3(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'p.H.f' AS "
                 + "$$package p; public class H { public static int f(int x) { return x; } }$$",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.H | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS3 with "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS3 with "
                 + "handler p.H.f"},
             {"CREATE OR REPLACE FUNCTION fnoclass4(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'p.q.H.f' "
                 + "AS $$package p.q; class H { public static int f(int x) { return x; } }$$",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.q.H | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS4 with "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS4 with "
                 + "handler p.q.H.f"},
             {"CREATE OR REPLACE FUNCTION fnoclass5(x NUMBER) RETURNS NUMBER LANGUAGE JAVA RUNTIME_VERSION = "
                 + "'17' HANDLER = 'p.H.f' AS $$package p; class H { public static int f(int x) { return x; } }$$",
@@ -72,23 +72,23 @@ public class JavaHandlerCreateCheckTest extends MeasuredCellsTestSupport {
                 + "$$class H { public static int f(int x) { return x; } }$$",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.H | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS6 with "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS6 with "
                 + "handler p.H.f"},
             {"CREATE OR REPLACE PROCEDURE pnoclass() RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'p.H.run' AS $$package p; import "
                 + "com.snowflake.snowpark_java.*; class H { public static String run(Session s) { return \"x\"; } }$$",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.H | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function PNOCLASS with "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function PNOCLASS with "
                 + "handler p.H.run"},
             {"CREATE OR REPLACE FUNCTION fnoclass7(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'p.H.f' AS "
                 + "$$/* c */ package p; class H { public static int f(int x) { return x; } }$$",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.H | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS7 with "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS7 with "
                 + "handler p.H.f"},
             {"CREATE OR REPLACE FUNCTION ftv1(x NUMBER) RETURNS NUMBER LANGUAGE JAVA PACKAGES = "
                 + "('com.snowflake:snowpark') HANDLER = 'H.f' AS $$class H { public static int f(int x) { return x; "

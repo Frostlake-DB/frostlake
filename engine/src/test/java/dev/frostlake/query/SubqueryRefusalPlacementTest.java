@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -24,16 +26,18 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * Where a refusal raised inside a subquery is placed: at its place in the STATEMENT, however the subquery is
- * compiled or run (live-verified).
+ * Where a refusal raised inside a subquery is placed: at its place in the STATEMENT, however the subquery is compiled
+ * or run.
  *
- * <p>A subquery runs from its own text, so a place read off its own parse tree counts from where that text
- * begins. The QUALIFY-without-a-window refusal and the grouped select-list refusal both anchor on a token, and
- * both now add the place the subquery's text starts at — in a select item, a WHERE, an IN, an EXISTS, a HAVING,
- * nested one inside another, and in a view's body — while a query read straight from the statement's own tree,
- * a derived table or a CTE, keeps the place it already had. A HAVING's condition, a join's ON condition and an
- * ORDER BY key place what they raise while rows are read, as a WHERE's does.
+ * <p>A subquery runs from its own text, so a place read off its own parse tree counts from where that text begins. The
+ * QUALIFY-without-a-window refusal and the grouped select-list refusal both anchor on a token, and both add the place
+ * the subquery's text starts at - in a select item, a WHERE, an IN, an EXISTS, a HAVING, nested one inside another, and
+ * in a view's body - while a query read straight from the statement's own tree, a derived table or a CTE, keeps the
+ * place it already had. A HAVING's condition, a join's ON condition and an ORDER BY key place what they raise while
+ * rows are read, as a WHERE's does. An ORDER BY key's correlated subquery is computed for each row; that cell is the
+ * engine's own answer, and every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SubqueryRefusalPlacementTest extends BaseDatabaseTest {
 
     @Override
@@ -126,10 +130,10 @@ public class SubqueryRefusalPlacementTest extends BaseDatabaseTest {
         assertEquals(ungrouped(1, 22), answer("SELECT * FROM (SELECT b FROM FULL_T GROUP BY a)"));
     }
 
-    /** An ORDER BY key's subquery that live cannot evaluate is refused at its SELECT. */
+    /** An ORDER BY key's correlated subquery is computed for each row. */
     @Test
-    public void anOrderByKeysSubqueryIsPlaced() {
-        assertEquals("SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 28",
-            answer("SELECT id FROM fz ORDER BY (SELECT v FROM g WHERE g.id = fz.id)"));
+    public void anOrderByKeysCorrelatedSubqueryIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 7",
+            "SELECT id FROM fz ORDER BY (SELECT v FROM g WHERE g.id > fz.id)");
     }
 }

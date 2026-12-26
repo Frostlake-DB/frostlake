@@ -79,8 +79,13 @@ final class DerivedRelationJudgement {
                                     final FrostlakeParser.SelectClauseContext clause,
                                     final Map<String, Object> lateralContext) {
         if (lateralContext != null || RelationBody.isActive() || RelationShapeOnly.isActive()
-                || SubqueryCompilation.outerNames() != null || clause.tableExpression() == null) {
+                || SubqueryCompilation.outerNames() != null || clause.tableExpression() == null
+                || !executor.restrictsCorrelatedSubqueries()) {
             return null;
+        }
+        final RuntimeException besideLateral = RowlessLateralMemberships.refusal(executor, clause);
+        if (besideLateral != null) {
+            return besideLateral;
         }
         final DerivedRelationJudgement judgement = new DerivedRelationJudgement(executor, statement);
         if (!judgement.readFrom(clause.tableExpression()) || judgement.bodies.isEmpty()) {
@@ -99,8 +104,7 @@ final class DerivedRelationJudgement {
         for (final FrostlakeParser.ScalarSubqueryExprContext subquery : subqueries) {
             if (judgement.refuses(subquery, statementPruned)) {
                 final Token at = SubqueryAnchor.of(subquery);
-                return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be"
-                    + " evaluated at line " + at.getLine() + ", position " + at.getCharPositionInLine()));
+                return UnsupportedSubqueryException.at(at.getLine(), at.getCharPositionInLine());
             }
         }
         return null;
@@ -214,7 +218,7 @@ final class DerivedRelationJudgement {
             return false;
         }
         final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
-        collectConjuncts(where.booleanExpr(), conjuncts);
+        WhereConjuncts.collect(where.booleanExpr(), conjuncts);
         FrostlakeParser.ComparisonExprContext correlation = null;
         final List<FrostlakeParser.BooleanExprContext> correlated = new ArrayList<>();
         for (final FrostlakeParser.BooleanExprContext conjunct : conjuncts) {
@@ -476,7 +480,7 @@ final class DerivedRelationJudgement {
         final Map<String, Table> within = new LinkedHashMap<>();
         final boolean overTables = catalogTables(select.tableExpression(), within);
         final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
-        collectConjuncts(where.booleanExpr(), conjuncts);
+        WhereConjuncts.collect(where.booleanExpr(), conjuncts);
         for (final FrostlakeParser.BooleanExprContext conjunct : conjuncts) {
             final String text = ParseTreeText.getOriginalText(conjunct);
             if (isFalseOrNull(text)) {
@@ -501,7 +505,7 @@ final class DerivedRelationJudgement {
             return false;
         }
         final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
-        collectConjuncts(where.booleanExpr(), conjuncts);
+        WhereConjuncts.collect(where.booleanExpr(), conjuncts);
         for (final FrostlakeParser.BooleanExprContext conjunct : conjuncts) {
             final String text = ParseTreeText.getOriginalText(conjunct);
             if (ConstantHaving.isConstant(ExpressionEvaluator.parse(text), executor.getFunctionRegistry())
@@ -648,22 +652,5 @@ final class DerivedRelationJudgement {
         for (int i = 0; i < node.getChildCount(); i++) {
             collectNames(node.getChild(i), into);
         }
-    }
-
-    static void collectConjuncts(final FrostlakeParser.BooleanExprContext predicate,
-                                         final List<FrostlakeParser.BooleanExprContext> into) {
-        if (predicate instanceof FrostlakeParser.AndExprContext) {
-            collectConjuncts(((FrostlakeParser.AndExprContext) predicate).booleanExpr(0), into);
-            collectConjuncts(((FrostlakeParser.AndExprContext) predicate).booleanExpr(1), into);
-            return;
-        }
-        if (predicate instanceof FrostlakeParser.ValueExprContext
-                && ((FrostlakeParser.ValueExprContext) predicate).expression()
-                    instanceof FrostlakeParser.ParenExprContext) {
-            collectConjuncts(((FrostlakeParser.ParenExprContext) ((FrostlakeParser.ValueExprContext) predicate)
-                .expression()).booleanExpr(), into);
-            return;
-        }
-        into.add(predicate);
     }
 }

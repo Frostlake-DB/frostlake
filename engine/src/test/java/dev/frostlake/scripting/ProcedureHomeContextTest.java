@@ -166,8 +166,8 @@ public class ProcedureHomeContextTest extends MeasuredCellsTestSupport {
             assertAnswer("FL_HOME_CTX_DB.AWAY", "CALL fl_home_ctx_db.away.java_own()");
             assertAnswer("TEST_DB.FL_CALLER", HERE);
         } finally {
-            answer("USE SCHEMA test_db.test_schema");
-            answer("DROP DATABASE IF EXISTS fl_home_ctx_db");
+            engine.execute("USE SCHEMA test_db.test_schema");
+            engine.execute("DROP DATABASE IF EXISTS fl_home_ctx_db");
         }
     }
 
@@ -199,8 +199,8 @@ public class ProcedureHomeContextTest extends MeasuredCellsTestSupport {
             assertAnswer("TEST_DB.FL_OTHER", "CALL test_db.fl_home.sql_clr_uses()");
             assertAnswer("TEST_DB.FL_OTHER", HERE);
         } finally {
-            answer("USE SCHEMA test_db.test_schema");
-            answer("DROP DATABASE IF EXISTS fl_ctx_gone");
+            engine.execute("USE SCHEMA test_db.test_schema");
+            engine.execute("DROP DATABASE IF EXISTS fl_ctx_gone");
         }
     }
 
@@ -220,9 +220,9 @@ public class ProcedureHomeContextTest extends MeasuredCellsTestSupport {
             assertAnswer("FL_OTHER", "CALL java_clr_changes()");
             assertEquals("5 9 FL_OTHER", answer(STATE));
         } finally {
-            answer("USE SCHEMA test_db.test_schema");
-            answer("UNSET hv");
-            answer("UNSET v");
+            engine.execute("USE SCHEMA test_db.test_schema");
+            engine.execute("UNSET hv");
+            engine.execute("UNSET v");
         }
     }
 
@@ -247,10 +247,10 @@ public class ProcedureHomeContextTest extends MeasuredCellsTestSupport {
             java("java_own", "", new String[0], "SELECT GETVARIABLE('V')");
             assertAnswer("5", "CALL java_own()");
         } finally {
-            answer("ALTER SESSION UNSET QUERY_TAG");
-            answer("USE SCHEMA test_db.test_schema");
-            answer("UNSET hv");
-            answer("UNSET v");
+            engine.execute("ALTER SESSION UNSET QUERY_TAG");
+            engine.execute("USE SCHEMA test_db.test_schema");
+            engine.execute("UNSET hv");
+            engine.execute("UNSET v");
         }
     }
 
@@ -273,7 +273,7 @@ public class ProcedureHomeContextTest extends MeasuredCellsTestSupport {
             assertAnswer("set by sql", "CALL java_clr_calls_sql()");
             assertAnswer("1", nested);
         } finally {
-            answer("UNSET nested_v");
+            engine.execute("UNSET nested_v");
         }
     }
 }

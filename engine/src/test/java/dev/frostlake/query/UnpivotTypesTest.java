@@ -64,4 +64,24 @@ public class UnpivotTypesTest extends BaseDatabaseTest {
             {"SELECT q, v FROM w UNPIVOT (v FOR q IN (i2)) ORDER BY q", "I2, 7"},
         });
     }
+
+    @Test
+    public void binariesAndTimesOfAnotherSizeAreRefused() {
+        engine.execute("CREATE TABLE wb (id INT, a BINARY(4), c BINARY(8), d BINARY(4))");
+        engine.execute("INSERT INTO wb SELECT 1, TO_BINARY('AB', 'HEX'), TO_BINARY('CD', 'HEX'), "
+            + "TO_BINARY('EF', 'HEX')");
+        engine.execute("CREATE TABLE wt (id INT, a TIMESTAMP_NTZ(3), c TIMESTAMP_NTZ(9), d TIMESTAMP_NTZ(3), "
+            + "e TIME(0), f TIME(9), g TIMESTAMP_LTZ(3))");
+        engine.execute("INSERT INTO wt VALUES (1, '2024-01-01 00:00:00', '2024-01-02 00:00:00', "
+            + "'2024-01-03 00:00:00', '01:00:00', '02:00:00', '2024-01-01 00:00:00')");
+        assertCells(engine, new String[][] {
+            {"SELECT q, HEX_ENCODE(v) FROM wb UNPIVOT (v FOR q IN (a, c)) ORDER BY q", conflict("C")},
+            {"SELECT q, HEX_ENCODE(v) FROM wb UNPIVOT (v FOR q IN (a, d)) ORDER BY q", "A, AB | D, EF"},
+            {"SELECT q, v::VARCHAR FROM wt UNPIVOT (v FOR q IN (a, c)) ORDER BY q", conflict("C")},
+            {"SELECT q, v::VARCHAR FROM wt UNPIVOT (v FOR q IN (e, f)) ORDER BY q", conflict("F")},
+            {"SELECT q, v::VARCHAR FROM wt UNPIVOT (v FOR q IN (a, g)) ORDER BY q", conflict("G")},
+            {"SELECT q, v::VARCHAR FROM wt UNPIVOT (v FOR q IN (a, d)) ORDER BY q",
+                "A, 2024-01-01 00:00:00.000 | D, 2024-01-03 00:00:00.000"},
+        });
+    }
 }

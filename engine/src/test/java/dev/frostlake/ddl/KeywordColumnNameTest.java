@@ -35,8 +35,10 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  * it supports, which is the mirror image of the usual fidelity bug: refusing SQL the account accepts.
  *
  * <p>THREE POSITIONS, and they do not agree. A word may be usable in a column DEFINITION but not as a
- * REFERENCE — live defines a column called {@code case} or {@code default} and then cannot select it,
- * because the expression those words lead owns that spot. The five like that are asserted below.
+ * REFERENCE — live defines a column called {@code case} or {@code default} and then cannot select it:
+ * the expression {@code case}, {@code cast}, {@code try_cast} and {@code when} lead owns that spot, a
+ * syntax error, while {@code default} parses there and is refused as a name that never resolves,
+ * {@code invalid identifier 'DEFAULT'}. The five like that are asserted below.
  */
 public class KeywordColumnNameTest extends BaseDatabaseTest {
 
@@ -103,18 +105,27 @@ public class KeywordColumnNameTest extends BaseDatabaseTest {
     /**
      * The words that DEFINE but cannot be REFERENCED, which is live's own asymmetry: the expression
      * they lead owns the reference position, so `SELECT cast FROM t` is a syntax error on both sides
-     * while `CREATE TABLE t (cast INT)` is fine on both.
+     * while `CREATE TABLE t (cast INT)` is fine on both. An unquoted DEFAULT is read as a name and
+     * resolves to no column, the one of that name included.
      */
     @Test
     public void theExpressionLeadingWordsDefineButCannotBeSelected() {
         for (final String word : new String[]{"case", "cast", "default", "try_cast", "when"}) {
             engine.execute("CREATE OR REPLACE TABLE kw_lead (" + word + " NUMBER)");
-            assertThrows(RuntimeException.class, new Executable() {
+            final String refused = assertThrows(RuntimeException.class, new Executable() {
                 @Override
                 public void execute() {
                     engine.executeQuery("SELECT " + word + " FROM kw_lead");
                 }
-            }, word + " should not be selectable by name");
+            }, word + " should not be selectable by name").getMessage();
+            if ("default".equals(word)) {
+                // Refused as a name that does not resolve rather than at the parse.
+                assertEquals("SQL compilation error: error line 1 at position 7\ninvalid identifier 'DEFAULT'",
+                    refused);
+            } else {
+                assertEquals("SQL compilation error:\nsyntax error line 1 at position " + (8 + word.length())
+                    + " unexpected 'FROM'.", refused, word);
+            }
         }
     }
 
@@ -122,12 +133,13 @@ public class KeywordColumnNameTest extends BaseDatabaseTest {
     @Test
     public void aReservedWordIsStillRefused() {
         for (final String reserved : new String[]{"select", "from", "where", "order", "table", "null"}) {
-            assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.execute("CREATE OR REPLACE TABLE kw_bad (" + reserved + " NUMBER)");
-                }
-            }, reserved + " is reserved and must stay refused");
+            assertEquals("SQL compilation error:\nsyntax error line 1 at position 32 unexpected '" + reserved + "'.",
+                assertThrows(RuntimeException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        engine.execute("CREATE OR REPLACE TABLE kw_bad (" + reserved + " NUMBER)");
+                    }
+                }, reserved + " is reserved and must stay refused").getMessage());
         }
     }
 

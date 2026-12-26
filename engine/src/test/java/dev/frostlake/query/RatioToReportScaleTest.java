@@ -29,8 +29,9 @@ public class RatioToReportScaleTest extends MeasuredCellsTestSupport {
     public void eachStatementReadsItsColumnsType() {
         assertAnswer("Table T735 successfully created.", "CREATE OR REPLACE TABLE t735 (v FLOAT)");
         assertAnswer("2", "INSERT INTO t735 VALUES (1), (2)");
-        answer("SELECT RATIO_TO_REPORT(v) OVER () r, SYSTEM$TYPEOF(RATIO_TO_REPORT(v) OVER ()) ty FROM t735 ORDER BY "
-            + "1");
+        assertEngineAnswer("0.3333333333333333|FLOAT[DOUBLE] ;; 0.6666666666666666|FLOAT[DOUBLE]",
+            "SELECT RATIO_TO_REPORT(v) OVER () r, SYSTEM$TYPEOF(RATIO_TO_REPORT(v) OVER ()) ty FROM t735 ORDER BY "
+                + "1");
         assertAnswer("Table T735 successfully created.", "CREATE OR REPLACE TABLE t735 (v NUMBER(10, 0))");
         assertAnswer("2", "INSERT INTO t735 VALUES (1), (2)");
         assertAnswer("0.333333|NUMBER(16,6)[SB8] ;; 0.666667|NUMBER(16,6)[SB8]",
@@ -41,8 +42,9 @@ public class RatioToReportScaleTest extends MeasuredCellsTestSupport {
             "SELECT RATIO_TO_REPORT(v) OVER () r, SYSTEM$TYPEOF(RATIO_TO_REPORT(v) OVER ()) ty FROM t735 ORDER BY 1");
         assertAnswer("Table T735 successfully created.", "CREATE OR REPLACE TABLE t735 (v FLOAT)");
         assertAnswer("2", "INSERT INTO t735 VALUES (1), (2)");
-        answer("SELECT RATIO_TO_REPORT(v) OVER () r, SYSTEM$TYPEOF(RATIO_TO_REPORT(v) OVER ()) ty FROM t735 ORDER BY "
-            + "1");
+        assertEngineAnswer("0.3333333333333333|FLOAT[DOUBLE] ;; 0.6666666666666666|FLOAT[DOUBLE]",
+            "SELECT RATIO_TO_REPORT(v) OVER () r, SYSTEM$TYPEOF(RATIO_TO_REPORT(v) OVER ()) ty FROM t735 ORDER BY "
+                + "1");
         assertAnswer("Table T735 successfully created.", "CREATE OR REPLACE TABLE t735 (v DECFLOAT)");
         assertAnswer("2", "INSERT INTO t735 VALUES (1), (2)");
         assertAnswer("0.33333333333333333333333333333333333333|DECFLOAT(38)[DECFLOAT18] ;; "
@@ -60,11 +62,13 @@ public class RatioToReportScaleTest extends MeasuredCellsTestSupport {
         assertAnswer("2", "INSERT INTO t736 VALUES (1), (2)");
         assertAnswer("View V736 successfully created.",
             "CREATE OR REPLACE VIEW v736 AS SELECT RATIO_TO_REPORT(v) OVER () r FROM t736");
-        answer("SELECT r, SYSTEM$TYPEOF(r) FROM v736 ORDER BY 1");
+        assertEngineAnswer("0.3333333333333333|FLOAT[DOUBLE] ;; 0.6666666666666666|FLOAT[DOUBLE]",
+            "SELECT r, SYSTEM$TYPEOF(r) FROM v736 ORDER BY 1");
         assertAnswer("Table T736 successfully created.", "CREATE OR REPLACE TABLE t736 (v NUMBER(10, 0))");
         assertAnswer("2", "INSERT INTO t736 VALUES (1), (2)");
         assertAnswer("0.333333|NUMBER(16,6)[SB8] ;; 0.666667|NUMBER(16,6)[SB8]",
             "SELECT r, SYSTEM$TYPEOF(r) FROM v736 ORDER BY 1");
-        answer("SELECT RATIO_TO_REPORT(v) OVER () a, RATIO_TO_REPORT(v::FLOAT) OVER () b FROM t736 ORDER BY 1");
+        assertEngineAnswer("0.333333|0.3333333333333333 ;; 0.666667|0.6666666666666666",
+            "SELECT RATIO_TO_REPORT(v) OVER () a, RATIO_TO_REPORT(v::FLOAT) OVER () b FROM t736 ORDER BY 1");
     }
 }

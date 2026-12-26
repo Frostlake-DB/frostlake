@@ -33,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class UdfParameterDefaultTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @BeforeEach
     public void createFunctions() {
         engine.execute("""
@@ -61,22 +72,14 @@ public class UdfParameterDefaultTest extends BaseDatabaseTest {
 
     @Test
     public void aParameterWithoutADefaultIsStillRequired() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT tag()");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'TAG': ()",
+            refusal("SELECT tag()"));
     }
 
     @Test
     public void tooManyArgumentsAreStillRejected() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT tag(1, 'x', 'y', 'z')");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 7\ntoo many arguments for function [TAG(1, 'x', 'y', 'z')] expected 3, got 4",
+            refusal("SELECT tag(1, 'x', 'y', 'z')"));
     }
 
     // ── named arguments ──────────────────────────────────────────────────────

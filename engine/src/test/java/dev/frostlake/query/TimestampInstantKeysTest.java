@@ -123,9 +123,9 @@ public class TimestampInstantKeysTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 84 | invalid identifier 'ID'",
                 "SELECT MIN(tz) = MAX(tz) FROM (SELECT tz FROM a1 UNION ALL SELECT tz FROM b1) WHERE id < 4");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS a1");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS b1");
         }
     }
@@ -213,15 +213,15 @@ public class TimestampInstantKeysTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ALTER SESSION UNSET TIMEZONE");
         } finally {
-            answer(
+            engine.execute(
                 "alter session unset timezone");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS da");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS dt");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS lt");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tzz");
         }
     }
@@ -281,11 +281,11 @@ public class TimestampInstantKeysTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ALTER SESSION UNSET TIMEZONE");
         } finally {
-            answer(
+            engine.execute(
                 "alter session unset timezone");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS nt");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tz2");
         }
     }

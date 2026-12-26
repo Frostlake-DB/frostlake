@@ -41,6 +41,9 @@ final class SuperGroupRows extends ArrayList<Row> {
 
     private final transient Map<String, Object> rolledUp;
 
+    /** Whether every aggregate over the group reads NULL, an aggregation policy holding it too small to be shown. */
+    private final boolean hidden;
+
     /**
      * @param readRows     the rows with the rolled-up dimensions blanked
      * @param sourceRows   the same rows as stored
@@ -50,10 +53,31 @@ final class SuperGroupRows extends ArrayList<Row> {
      */
     SuperGroupRows(final List<Row> readRows, final List<Row> sourceRows, final GroupingKeys groupingKeys,
                    final Map<String, Object> rolledUp) {
+        this(readRows, sourceRows, groupingKeys, rolledUp, false);
+    }
+
+    private SuperGroupRows(final List<Row> readRows, final List<Row> sourceRows, final GroupingKeys groupingKeys,
+                           final Map<String, Object> rolledUp, final boolean hidden) {
         super(readRows);
+        this.hidden = hidden;
         this.sourceRows = sourceRows;
         this.groupingKeys = groupingKeys;
         this.rolledUp = rolledUp;
+    }
+
+    /** The same group with every aggregate over it read as NULL. */
+    SuperGroupRows hidden() {
+        return new SuperGroupRows(this, sourceRows, groupingKeys, rolledUp, true);
+    }
+
+    /**
+     * Whether every aggregate over a group reads NULL.
+     *
+     * @param groupRows a group's rows
+     * @return true for a group an aggregation policy holds too small to be shown
+     */
+    static boolean isHidden(final List<Row> groupRows) {
+        return groupRows instanceof SuperGroupRows && ((SuperGroupRows) groupRows).hidden;
     }
 
     /** The group's rows as stored, which its aggregates read. */

@@ -74,6 +74,17 @@ public class ColumnReferenceExpression implements Expression {
         return writtenName;
     }
 
+    /**
+     * How a refusal spells a {@code $N}: with the number as written, which may lie past what an INT holds.
+     *
+     * @return {@code $N}
+     */
+    public String positionText() {
+        final String resolved = "COLUMN";
+        return "$" + (positionalOrdinal == Integer.MAX_VALUE && columnName.startsWith(resolved)
+            ? columnName.substring(resolved.length()) : String.valueOf(positionalOrdinal));
+    }
+
     /** Records the written spelling; see {@link #getWrittenName()}. */
     public void setWrittenName(final String written) {
         this.writtenName = written;

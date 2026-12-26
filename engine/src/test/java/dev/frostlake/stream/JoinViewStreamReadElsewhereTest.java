@@ -50,7 +50,7 @@ public class JoinViewStreamReadElsewhereTest extends MeasuredCellsTestSupport {
             "SELECT id, x, METADATA$ACTION FROM test_db.test_schema.jv CHANGES(INFORMATION => DEFAULT) AT(STREAM => "
                 + "'test_db.test_schema.js') ORDER BY 3, 2");
         assertAnswer("1|a1u|b1 ;; 2|a2|b2", "SELECT id, x, y FROM test_db.test_schema.jv ORDER BY id");
-        answer("USE SCHEMA test_db.test_schema");
+        engine.execute("USE SCHEMA test_db.test_schema");
         assertAnswer("1|a1|b1|DELETE ;; 1|a1u|b1|INSERT",
             "SELECT id, x, y, METADATA$ACTION FROM js ORDER BY METADATA$ACTION, x");
     }

@@ -538,7 +538,7 @@
       ]
     },
     {
-      "name": "rename-a-missing-masking-policy-with-if-exists-is-a-no-op",
+      "name": "rename-a-missing-masking-policy-with-if-exists-is-a-no-op", "tags": ["runs-only"],
       "steps": [
         {
           "sql": "ALTER MASKING POLICY IF EXISTS no_such_mp RENAME TO whatever"
@@ -551,7 +551,7 @@
         {
           "sql": "ALTER MASKING POLICY no_such_mp RENAME TO whatever",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "NO_SUCH_MP' does not exist or not authorized"}
           }
         }
       ]
@@ -824,7 +824,7 @@
       ]
     },
     {
-      "name": "rename-a-missing-row-access-policy-with-if-exists-is-a-no-op",
+      "name": "rename-a-missing-row-access-policy-with-if-exists-is-a-no-op", "tags": ["runs-only"],
       "steps": [
         {
           "sql": "ALTER ROW ACCESS POLICY IF EXISTS no_such_rap RENAME TO whatever"

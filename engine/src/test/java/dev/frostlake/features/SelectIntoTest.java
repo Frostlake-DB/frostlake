@@ -183,7 +183,7 @@ public class SelectIntoTest extends BaseDatabaseTest {
 
     @Test
     public void testSelectIntoMoreThanOneRowStillErrors() {
-        assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
+        assertEquals("Uncaught exception of type 'STATEMENT_ERROR' on line 6 at position 4 : A SELECT INTO statement expects exactly 1 returned row, but got 2.", assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("""
@@ -197,6 +197,6 @@ public class SelectIntoTest extends BaseDatabaseTest {
                     END
                     """);
             }
-        });
+        }).getMessage());
     }
 }

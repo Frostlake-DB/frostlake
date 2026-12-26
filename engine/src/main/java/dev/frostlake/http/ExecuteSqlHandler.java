@@ -25,6 +25,7 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ReadOnlyRequest;
 import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.StatementCount;
+import dev.frostlake.executor.StatementCountMismatch;
 import dev.frostlake.values.VariantJsonFormat;
 
 import org.slf4j.Logger;
@@ -121,7 +122,7 @@ final class ExecuteSqlHandler implements HttpHandler {
             }
             // The statement runs under a token a cancel reaches through the session, and the query timeout bounds.
             final StatementCancellation token = new StatementCancellation(queryTimeoutOf(request));
-            session.setRunning(token);
+            session.requestCame(token);
             StatementCancellation.offer(token);
             try {
                 final ExecutionResult result = engine.execute(request.getSql(), session, request.getAutoCommit());
@@ -146,7 +147,7 @@ final class ExecuteSqlHandler implements HttpHandler {
                 response = SqlResponse.error(session.getSessionId(), messageOf(statementFailure), statementFailure);
             } finally {
                 StatementCancellation.offer(null);
-                session.setRunning(null);
+                session.requestEnded(token);
                 if (readOnly) {
                     ReadOnlyRequest.exit();
                 }
@@ -213,8 +214,9 @@ final class ExecuteSqlHandler implements HttpHandler {
         } catch (final RuntimeException syntaxError) {
             return messageOf(syntaxError);
         }
-        return "Actual statement count " + actual + " did not match the desired statement count "
-            + desired + ".";
+        final StatementCountMismatch refusal = new StatementCountMismatch(actual, desired);
+        engine.recordRefusedRequest(request.getSql(), session, refusal);
+        return refusal.getMessage();
     }
 
     /** The query timeout a request sets in seconds, 0 for none: a negative one sets none either. */

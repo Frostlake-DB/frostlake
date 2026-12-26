@@ -17,16 +17,19 @@
 package dev.frostlake.config;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.FileWriter;
 import java.io.IOException;
+import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -116,12 +119,31 @@ public class EngineConfigTest {
     }
 
     @Test
-    public void testLoadNonExistentFile() {
-        // Should not throw exception, just use defaults
-        final EngineConfig config = new EngineConfig("/nonexistent/path/config.properties");
+    public void aNamedFileThatIsNotThereIsRefused() {
+        assertEquals("configuration file cannot be read: /nonexistent/path/config.properties"
+            + " (No such file or directory)", refusalOf("/nonexistent/path/config.properties"));
+    }
 
-        // Should still have defaults
-        assertEquals(8080, config.getHttpPort());
+    @Test
+    public void aNamedDirectoryIsRefused(@TempDir final Path directory) {
+        assertEquals("configuration file cannot be read: " + directory + " (Is a directory)",
+            refusalOf(directory.toString()));
+    }
+
+    @Test
+    public void aNamedFileThatIsNoPropertiesFileIsRefusedByName(@TempDir final Path directory) throws IOException {
+        final Path file = Files.writeString(directory.resolve("broken.properties"), "python.venv=C:\\users\n");
+        assertEquals("configuration file cannot be read: " + file + " (Malformed \\uxxxx encoding.)",
+            refusalOf(file.toString()));
+    }
+
+    private static String refusalOf(final String file) {
+        return assertThrows(IllegalArgumentException.class, new Executable() {
+            @Override
+            public void execute() {
+                new EngineConfig(file);
+            }
+        }).getMessage();
     }
 
     @Test
@@ -226,5 +248,15 @@ public class EngineConfigTest {
         assertEquals("stage.s3.localRoot", EngineConfig.PROP_STAGE_S3_LOCAL_ROOT);
         assertEquals("stage.s3.localMappings", EngineConfig.PROP_STAGE_S3_LOCAL_MAPPINGS);
         assertEquals("stage.internal.localRoot", EngineConfig.PROP_STAGE_INTERNAL_LOCAL_ROOT);
+    }
+
+    @Test
+    public void immediateApplyIsNotFollowedWhileTheLogIsOn() {
+        final EngineConfig config = new EngineConfig();
+        config.setProperty(EngineConfig.PROP_TRANSACTION_DEFERRED_APPLY, "false");
+        assertFalse(config.isDeferredApply());
+        config.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true");
+        assertTrue(config.isDeferredApply());
+        assertTrue(config.isImmediateApplyAsked());
     }
 }

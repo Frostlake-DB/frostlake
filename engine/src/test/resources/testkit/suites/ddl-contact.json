@@ -51,7 +51,7 @@
       {"sql": "SHOW CONTACTS LIKE 'c1'", "expect": {"rowCount": 1}},
       {"sql": "SELECT \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'C1'", "expect": {"value": "later"}}
     ]},
-    {"name": "attaching-takes-no-parentheses", "steps": [
+    {"name": "attaching-takes-no-parentheses", "tags": ["runs-only"], "steps": [
       {"sql": "CREATE TABLE c_t (id INT)"},
       {"sql": "CREATE CONTACT c1"},
       {"sql": "CREATE CONTACT c2 COMMENT = 'the second'"},
@@ -67,7 +67,7 @@
       {"sql": "ALTER TABLE c_t SET CONTACT (SUPPORT = c1)",
        "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
-    {"name": "a-quoted-purpose-is-accepted", "steps": [
+    {"name": "a-quoted-purpose-is-accepted", "tags": ["runs-only"], "steps": [
       {"sql": "CREATE TABLE c_t (id INT)"},
       {"sql": "CREATE CONTACT c1"},
       {"sql": "ALTER TABLE c_t SET CONTACT 'support' = c1"}
@@ -83,7 +83,7 @@
       {"sql": "ALTER TABLE c_t UNSET CONTACT APPROVER",
        "expect": {"error": {"messageContains": "SQL compilation error: Purpose type APPROVER is not valid, please use access_approval, steward and support."}}}
     ]},
-    {"name": "unsetting-a-purpose-that-was-never-set-is-a-no-op", "steps": [
+    {"name": "unsetting-a-purpose-that-was-never-set-is-a-no-op", "tags": ["runs-only"], "steps": [
       {"sql": "CREATE TABLE c_t (id INT)"},
       {"sql": "ALTER TABLE c_t UNSET CONTACT ACCESS_APPROVAL"}
     ]},

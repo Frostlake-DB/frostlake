@@ -18,10 +18,16 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
+
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.HashSet;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -45,6 +51,26 @@ public class QualifyTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO employees VALUES (8, 'Henry', 'HR', 65000)");
     }
 
+    /** The rows of an answer, cells joined by a bar. */
+    private static List<String> lines(final ResultSet result) {
+        final List<String> lines = new ArrayList<>();
+        for (final Row row : result.getRows()) {
+            final StringBuilder line = new StringBuilder();
+            for (int i = 0; i < row.getValues().size(); i++) {
+                line.append(i == 0 ? "" : "|").append(row.getValue(i));
+            }
+            lines.add(line.toString());
+        }
+        return lines;
+    }
+
+    /** Asserts an answer's rows, whatever order they come in: the queries here give none. */
+    private static void assertRows(final ResultSet result, final String... expected) {
+        final List<String> lines = lines(result);
+        Collections.sort(lines);
+        assertEquals(List.of(expected), lines);
+    }
+
     @Test
     @Order(1)
     public void testQualifyWithRowNumber() {
@@ -55,7 +81,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY rank <= 3
             """);
 
-        assertEquals(3, result.getRowCount(), "Should return top 3 employees");
+        assertRows(result,
+            "1|Alice|1", "2|Bob|2", "3|Charlie|3");
     }
 
     @Test
@@ -68,7 +95,9 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY dept_rank <= 2
             """);
 
-        assertEquals(6, result.getRowCount(), "Top 2 per department across 3 departments");
+        assertRows(result,
+            "1|Alice|Engineering|1", "2|Bob|Engineering|2", "4|David|Sales|1", "5|Eve|Sales|2", "7|Grace|HR|1",
+            "8|Henry|HR|2");
     }
 
     @Test
@@ -81,7 +110,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY rank <= 2
             """);
 
-        assertTrue(result.getRowCount() >= 2, "Should return at least top 2 employees");
+        assertRows(result,
+            "1|Alice|1", "2|Bob|2");
     }
 
     @Test
@@ -94,7 +124,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY dense_rank = 1
             """);
 
-        assertTrue(result.getRowCount() >= 1, "Should return at least 1 employee");
+        assertRows(result,
+            "1|Alice|1");
     }
 
     @Test
@@ -107,7 +138,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY row_num > 5
             """);
 
-        assertEquals(3, result.getRowCount(), "Should return 3 employees (ids 6, 7, 8)");
+        assertRows(result,
+            "6|Frank|6", "7|Grace|7", "8|Henry|8");
     }
 
     @Test
@@ -120,7 +152,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY row_num = 3
             """);
 
-        assertEquals(1, result.getRowCount(), "Should return exactly 1 employee");
+        assertRows(result,
+            "3|Charlie|3");
     }
 
     @Test
@@ -134,13 +167,18 @@ public class QualifyTest extends BaseDatabaseTest {
             ORDER BY name
             """);
 
-        assertEquals(3, result.getRowCount(), "Should return 3 employees");
+        assertEquals(List.of("1|Alice|1", "2|Bob|2", "3|Charlie|3"), lines(result));
 
-        // Verify they're ordered by name (not salary)
-        result.reset();
-        result.next();
-        final String firstName = (String) result.getValue("name");
-        assertTrue(firstName != null, "Should have name in first row");
+        // Ordered by name, not by salary: Alice, Bob, Charlie is both, so the order is asked for the other way round.
+        final ResultSet descending = engine.executeQuery("""
+            SELECT name, ROW_NUMBER() OVER (ORDER BY salary DESC) as rank
+            FROM employees
+            QUALIFY rank <= 3
+            ORDER BY name DESC
+            """);
+        assertEquals("Charlie", descending.getRows().get(0).getValue(0));
+        assertEquals("Bob", descending.getRows().get(1).getValue(0));
+        assertEquals("Alice", descending.getRows().get(2).getValue(0));
     }
 
     @Test
@@ -154,7 +192,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY rank <= 2
             """);
 
-        assertEquals(2, result.getRowCount(), "Should return top 2 from Engineering");
+        assertRows(result,
+            "1|Alice|Engineering|1", "2|Bob|Engineering|2");
     }
 
     @Test
@@ -169,6 +208,10 @@ public class QualifyTest extends BaseDatabaseTest {
             """);
 
         assertEquals(3, result.getRowCount(), "Should return 3 rows (LIMIT after QUALIFY)");
+        // Which 3 of them is not defined; each is one of the five rows QUALIFY keeps, and none comes twice.
+        final List<String> kept = List.of(rowsInAnyOrder(result).split(" ;; "));
+        assertTrue(List.of("1|Alice|1", "2|Bob|2", "3|Charlie|3", "4|David|4", "5|Eve|5").containsAll(kept), kept.toString());
+        assertEquals(3, new HashSet<>(kept).size(), kept.toString());
     }
 
     @Test
@@ -194,7 +237,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY row_num != 1
             """);
 
-        assertEquals(7, result.getRowCount(), "Should return all except first row");
+        assertRows(result,
+            "2|Bob|2", "3|Charlie|3", "4|David|4", "5|Eve|5", "6|Frank|6", "7|Grace|7", "8|Henry|8");
     }
 
     @Test
@@ -207,7 +251,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY row_num < 4
             """);
 
-        assertEquals(3, result.getRowCount(), "Should return first 3 rows");
+        assertRows(result,
+            "1|Alice|1", "2|Bob|2", "3|Charlie|3");
     }
 
     @Test
@@ -220,7 +265,8 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY row_num >= 6
             """);
 
-        assertEquals(3, result.getRowCount(), "Should return last 3 rows");
+        assertRows(result,
+            "1|Alice|8", "2|Bob|7", "3|Charlie|6");
     }
 
     @Test
@@ -234,6 +280,10 @@ public class QualifyTest extends BaseDatabaseTest {
             """);
 
         assertEquals(2, result.getRowCount(), "Should return 2 rows (TOP after QUALIFY)");
+        // Which 2 of them is not defined; each is one of the five rows QUALIFY keeps, and none comes twice.
+        final List<String> kept = List.of(rowsInAnyOrder(result).split(" ;; "));
+        assertTrue(List.of("1|Alice|1", "2|Bob|2", "3|Charlie|3", "4|David|4", "5|Eve|5").containsAll(kept), kept.toString());
+        assertEquals(2, new HashSet<>(kept).size(), kept.toString());
     }
 
     @Test
@@ -248,6 +298,7 @@ public class QualifyTest extends BaseDatabaseTest {
             QUALIFY overall_rank <= 4
             """);
 
-        assertEquals(4, result.getRowCount(), "Should return top 4 employees overall");
+        assertRows(result,
+            "1|Alice|1|1", "2|Bob|2|2", "3|Charlie|3|3", "4|David|4|1");
     }
 }

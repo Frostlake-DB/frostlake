@@ -54,7 +54,7 @@
     {
       "name": "select-into-more-than-one-row-still-errors",
       "steps": [
-        {"sql": "DECLARE\n    v STRING;\nBEGIN\n    CREATE OR REPLACE TABLE two_rows(x STRING);\n    INSERT INTO two_rows VALUES ('a'), ('b');\n    SELECT x INTO :v FROM two_rows;\n    RETURN :v;\nEND", "expect": {"error": {}}}
+        {"sql": "DECLARE\n    v STRING;\nBEGIN\n    CREATE OR REPLACE TABLE two_rows(x STRING);\n    INSERT INTO two_rows VALUES ('a'), ('b');\n    SELECT x INTO :v FROM two_rows;\n    RETURN :v;\nEND", "expect": {"error": {"messageContains": "A SELECT INTO statement expects exactly 1 returned row, but got 2"}}}
       ]
     },
     {

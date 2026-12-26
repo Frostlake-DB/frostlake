@@ -21,8 +21,10 @@ import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.functions.table.QueryRunner;
 import dev.frostlake.functions.table.TagReferencesFunction;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Pipe;
 import dev.frostlake.metastore.model.Task;
+import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.task.TaskGraphConfig;
@@ -50,6 +52,8 @@ public class SystemFunctionEvaluator {
     private final StorageEngine storageEngine;
     private final TransactionManager transactionManager;
     private final SessionDirectory sessionDirectory;
+    // What decides whose session, transaction or query a function may end; installed with the engine's security.
+    private SecurityManager security;
     // What runs a query a function compiles of its own; installed by the executor once it can run one.
     private QueryRunner queryRunner;
 
@@ -64,6 +68,15 @@ public class SystemFunctionEvaluator {
         this.transactionManager = transactionManager;
         this.sessionDirectory = sessionDirectory;
         this.sight = sight;
+    }
+
+    /**
+     * Installs what decides whose session, transaction or query a function may end.
+     *
+     * @param manager the engine's security
+     */
+    public void setSecurityManager(final SecurityManager manager) {
+        this.security = manager;
     }
 
     /**
@@ -126,13 +139,13 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$ABORT_TRANSACTION":
                 return abortTransaction(args);
             case "SYSTEM$ABORT_SESSION":
-                return SessionAbort.abort(args.isEmpty() ? null : args.get(0), sessionDirectory);
+                return SessionAbort.abort(args.isEmpty() ? null : args.get(0), sessionDirectory, security);
             case "SYSTEM$CANCEL_QUERY":
                 return cancelQuery(args.isEmpty() ? null : args.get(0));
             case "SYSTEM$CANCEL_ALL_QUERIES":
                 return "Query cancelled.";
             case "SYSTEM$REFERENCE":
-                return ObjectReferenceTokens.create(catalog, args);
+                return ObjectReferenceTokens.create(catalog, args, security);
             case "SYSTEM$STREAM_GET_TABLE_TIMESTAMP":
                 return ChangeTimes.streamTableTimestamp(catalog, storageEngine, sight,
                     args.isEmpty() ? null : args.get(0));
@@ -146,11 +159,7 @@ public class SystemFunctionEvaluator {
                 TaskOnlyFunctions.requireTask("SYSTEM$GET_PREDECESSOR_RETURN_VALUE");
                 final Task current = TaskScheduler.currentTask();
                 if (current != null && !current.getPredecessors().isEmpty() && catalog != null) {
-                    String predName = current.getPredecessors().get(0);
-                    final int dot = predName.lastIndexOf('.');
-                    if (dot >= 0) {
-                        predName = predName.substring(dot + 1);
-                    }
+                    final String predName = QualifiedName.parse(current.getPredecessors().get(0)).last();
                     try {
                         final Task predecessor = catalog.getDatabase(catalog.getCurrentDatabase())
                             .getSchema(catalog.getCurrentSchema()).getTask(predName);
@@ -177,6 +186,10 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$GET_TASK_GRAPH_CONFIG":
                 return TaskGraphConfig.readInTask(args);
             case "SYSTEM$PIPE_STATUS": {
+                if (!args.isEmpty() && args.get(0) == null) {
+                    // A NULL names no pipe: it is refused as a constant that is no text.
+                    requireText(null);
+                }
                 final String pipeName = args.isEmpty() || args.get(0) == null ? "" : args.get(0).toString().replaceAll("^'|'$", "");
                 // Reflect the pipe's actual state (RUNNING/PAUSED); getPipe throws on an unknown pipe, matching Snowflake.
                 if (catalog != null && !pipeName.isEmpty()) {
@@ -197,13 +210,13 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$PIPE_FORCE_RESUME":
                 return forcePipeResume(args);
             case "SYSTEM$EXTERNAL_TABLE_PIPE_STATUS":
-                return "{\"executionState\": \"RUNNING\", \"pendingFileCount\": 0}";
+                return IntegrationChecks.externalTablePipeStatus(catalog, args.get(0));
             case "SYSTEM$AUTO_REFRESH_STATUS":
                 return AutoRefreshStatus.answer(catalog, args.isEmpty() ? null : args.get(0));
             case "SYSTEM$QUERY_REFERENCE":
                 return UUID.randomUUID().toString();
             case "SYSTEM$GENERATE_SCIM_ACCESS_TOKEN":
-                return "{\"token\": \"" + UUID.randomUUID() + "\", \"expires_at\": null}";
+                return IntegrationChecks.generateScimAccessToken(catalog, args.get(0));
             case "SYSTEM$GET_TAG":
                 return TagReferencesFunction.systemGetTag(catalog, args, sight);
             case "SYSTEM$GET_TAG_ALLOWED_VALUES":
@@ -212,9 +225,11 @@ public class SystemFunctionEvaluator {
             case "SYSTEM$GET_TAG_ON_CURRENT_TABLE":
                 return null;
             case "SYSTEM$VALIDATE_STORAGE_INTEGRATION":
+                return IntegrationChecks.validateStorageIntegration(catalog, args);
             case "SYSTEM$VERIFY_EXTERNAL_VOLUME":
+                return IntegrationChecks.verifyExternalVolume(catalog, args.get(0));
             case "SYSTEM$VERIFY_CATALOG_INTEGRATION":
-                return "{\"status\": \"OK\"}";
+                return IntegrationChecks.verifyCatalogIntegration(catalog, args.get(0));
             default:
                 throw new RuntimeException("Unsupported system function: " + funcName);
         }
@@ -259,15 +274,16 @@ public class SystemFunctionEvaluator {
      */
     private Object abortTransaction(final List<Object> args) {
         return TransactionAbort.answer(TransactionAbort.byValue(args.isEmpty() ? null : args.get(0)),
-            transactionManager, false);
+            transactionManager, security, false);
     }
 
     /**
      * SYSTEM$CANCEL_QUERY: the running statement its query ID names is canceled, from any session, and the answer names
      * it, {@code query [<id>] terminated.}; an ID that names no running statement answers that it is not executing,
-     * and a text that is no UUID that it is invalid (live-verified).
+     * and a text that is no UUID that it is invalid (live-verified). A statement the session may not cancel answers as
+     * one that is not executing.
      */
-    private static String cancelQuery(final Object id) {
+    private String cancelQuery(final Object id) {
         if (id == null) {
             return null;
         }
@@ -277,7 +293,7 @@ public class SystemFunctionEvaluator {
         } catch (final IllegalArgumentException notAUuid) {
             return "invalid UUID";
         }
-        return StatementCancellation.cancelRunning(text) ? "query [" + text + "] terminated."
+        return StatementCancellation.cancelRunning(text, security) ? "query [" + text + "] terminated."
             : "Identified SQL statement is not currently executing.";
     }
 }

@@ -55,4 +55,36 @@ public class GetbitTest extends BaseDatabaseTest {
         assertNull(scalar("SELECT GETBIT(NULL, 0)"));
         assertNull(scalar("SELECT GETBIT(11, NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [GETBIT(1)], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [GETBIT(1, 2, 3)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1, 2, 3)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'GETBIT': (BOOLEAN, NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(TRUE, 1)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT('a', 1)"));
+    }
+
+    /** A place before the first is out of range as one past the last is, named as it is read. */
+    @Test
+    public void aPlaceBelowZeroIsOutOfRange() {
+        assertEquals("Bit index -1 out of range; Should be between 0 and 127",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1, -1)"));
+        assertEquals("Bit index -3 out of range; Should be between 0 and 127",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1, -2.5)"));
+        assertEquals("Bit index 128 out of range; Should be between 0 and 127",
+            StatementAnswers.refusalOf(engine, "SELECT GETBIT(1, 128)"));
+        assertEquals(0L, num("SELECT GETBIT(1, 127)"));
+    }
 }

@@ -83,23 +83,29 @@ public class HigherOrderFunctionTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void indexCarryingLambdasAreRejected() {
-        // TRANSFORM and FILTER take a ONE-parameter lambda; the index-carrying form is not
-        // Snowflake syntax (live: "Invalid argument types for function 'FILTER':
-        // (ARRAY, FUNCTION(VARIANT,ANY))"). REDUCE's two-parameter lambda stays valid.
-        assertThrows(RuntimeException.class, new Executable() {
+    public void transformTakesAnIndexAndFilterDoesNot() {
+        // TRANSFORM takes the element and optionally its index, counted from 0; FILTER one parameter only (live:
+        // "Invalid argument types for function 'FILTER': (ARRAY, FUNCTION(VARIANT,ANY))").
+        assertEquals("[0,1,2]", arr("SELECT TRANSFORM([10, 20, 30], (x, i) -> i)"));
+        assertEquals("[0,20]", arr("SELECT TRANSFORM([10, 20], (x INT, i INT) -> x * i)"));
+        final RuntimeException filter = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 arr("SELECT FILTER([10, 20, 30], (x, i) -> i > 0)");
             }
         });
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'FILTER': "
+            + "(ARRAY, FUNCTION(VARIANT,ANY))", filter.getMessage());
+        final RuntimeException three = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
-                arr("SELECT TRANSFORM([10, 20], (x, i) -> x + i)");
+                arr("SELECT TRANSFORM([10, 20], (x, i VARCHAR) -> i)");
             }
         });
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function "
+            + "'TRANSFORM': (ARRAY, FUNCTION(VARIANT,VARCHAR(134217728)))", three.getMessage());
     }
+
 
     @Test
     public void nullArrayYieldsNull() {

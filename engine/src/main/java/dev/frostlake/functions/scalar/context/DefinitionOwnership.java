@@ -40,6 +40,18 @@ public interface DefinitionOwnership {
     boolean sees(String objectType, String objectName, String owner);
 
     /**
+     * Whether the session's roles own an object or hold a privilege on it, MANAGE GRANTS aside.
+     *
+     * @param objectType the object's kind as privileges record it
+     * @param objectName the object's name in full
+     * @param owner      the object's owner role, or null when none is recorded
+     * @return whether they hold one, or privileges are not checked
+     */
+    default boolean holds(final String objectType, final String objectName, final String owner) {
+        return true;
+    }
+
+    /**
      * The first container of a schema's object the session may neither use nor see, which an object it does not see is
      * refused as: the database, then the schema (documented).
      *

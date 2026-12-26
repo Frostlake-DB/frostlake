@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -27,14 +29,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Where a correlated membership stands decides how it is judged. A HAVING holding no aggregate, EXISTS or scalar
- * subquery of its own is moved to the WHERE, so a positive IN conjunct of it is a semi-join that drops a GROUP BY
- * removing duplicates, as in a WHERE. And a QUALIFY with no window function is reported ahead of any correlated
- * subquery live cannot evaluate, whichever clause holds that. Every cell is live-verified.
+ * A correlated membership in a HAVING is computed for each group, whether the HAVING holds an aggregate, an EXISTS or a
+ * scalar subquery of its own or none: a positive IN over a subquery grouping by the outer row keeps the rows whose
+ * value the subquery answers. A QUALIFY with no window function is reported ahead of any correlated subquery, whichever
+ * clause holds that. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedHavingQualifyPlacementTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     private static final String NO_WINDOW = "found QUALIFY clause but no window function.";
 
@@ -77,22 +78,24 @@ public class CorrelatedHavingQualifyPlacementTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aHavingLeftInPlaceRefusesTheGroupingOverTheOuterRow() {
-        final String[][] cells = {
-            {"SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v) AND COUNT(*) > 0"
-                + " ORDER BY v", "40"},
-            {"SELECT v FROM q GROUP BY v HAVING MAX(v) IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v", "45"},
-            {"SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v)"
-                + " AND (SELECT COUNT(*) FROM g) > 0 ORDER BY v", "40"},
-            {"SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v)"
-                + " AND EXISTS (SELECT 1 FROM g WHERE g.id > 0) ORDER BY v", "40"},
-            {"SELECT v FROM q GROUP BY v HAVING v NOT IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v", "44"},
-            {"SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v) OR v = 2 ORDER BY v", "40"},
-            {"SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v - 49 FROM g GROUP BY g.v, q.v) ORDER BY v", "40"},
-        };
-        for (final String[] cell : cells) {
-            assertRefused(cell[0], UNSUPPORTED + cell[1]);
-        }
+    public void aHavingLeftInPlaceAnswersTheGroupingOverTheOuterRow() {
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v) AND COUNT(*) > 0"
+                + " ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT v FROM q GROUP BY v HAVING MAX(v) IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v)"
+                + " AND (SELECT COUNT(*) FROM g) > 0 ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v)"
+                + " AND EXISTS (SELECT 1 FROM g WHERE g.id > 0) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q GROUP BY v HAVING v NOT IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "2",
+            "SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v FROM g GROUP BY g.v, q.v) OR v = 2 ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1",
+            "SELECT v FROM q GROUP BY v HAVING v IN (SELECT g.v - 49 FROM g GROUP BY g.v, q.v) ORDER BY v");
     }
 
     @Test
@@ -107,12 +110,14 @@ public class CorrelatedHavingQualifyPlacementTest extends BaseDatabaseTest {
         // The position is the QUALIFY keyword's.
         assertRefused("SELECT v FROM q QUALIFY v IN (SELECT g.v FROM g GROUP BY g.v, q.v) ORDER BY v",
             "error line 1 at position 16");
-        // A name inside the subquery still speaks first, and with a window present the correlation does.
+        // A name inside the subquery still speaks first, and with a window present the subquery is computed.
         assertRefused("SELECT v FROM q WHERE EXISTS (SELECT nope FROM g) QUALIFY v > 0 ORDER BY v",
             "invalid identifier 'NOPE'");
-        assertRefused("SELECT v FROM q QUALIFY v IN (SELECT g.v FROM g GROUP BY g.v, q.v)"
-            + " AND ROW_NUMBER() OVER (ORDER BY v) > 0 ORDER BY v", UNSUPPORTED + "30");
-        assertRefused("SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE g.id = q.v + 4 LIMIT 1)"
-            + " QUALIFY v > 0 AND COUNT(*) OVER () > 0 ORDER BY v", UNSUPPORTED + "22");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT v FROM q QUALIFY v IN (SELECT g.v FROM g GROUP BY g.v, q.v)"
+            + " AND ROW_NUMBER() OVER (ORDER BY v) > 0 ORDER BY v");
+        EngineOnlyAnswers.assertAnswer(engine, "1 ;; 2",
+            "SELECT v FROM q WHERE EXISTS (SELECT 1 FROM g WHERE g.id = q.v + 4 LIMIT 1)"
+            + " QUALIFY v > 0 AND COUNT(*) OVER () > 0 ORDER BY v");
     }
 }

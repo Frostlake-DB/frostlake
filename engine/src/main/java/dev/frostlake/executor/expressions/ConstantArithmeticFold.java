@@ -16,15 +16,18 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.executor.ExpressionEvaluator;
+import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.RelationShapeOnly;
+import dev.frostlake.executor.SelectItemAccessors;
 import dev.frostlake.executor.UnfoldedBody;
+import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.values.ValueRange;
 
 import java.math.BigDecimal;
 import java.math.RoundingMode;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -45,6 +48,13 @@ import java.util.Map;
  * value), under IS [NOT] NULL (a constant tree is never NULL unless a NULL leaf makes it NULL), or as an operand of
  * a comparison of two constants (the comparison folds). A branch a constant condition never takes, and a COALESCE,
  * NVL or IFNULL argument after the first one that is not the NULL literal, is not folded (all live-verified).
+ *
+ * <p>A select item's scalar subquery that reads no relation and filters nothing is folded with the item: its own
+ * item's trees are refused while the statement compiles, whether or not a row reaches the select list, as
+ * {@code SELECT (SELECT <product>) WHERE 1 = 0} and {@code SELECT (SELECT <product>) FROM t WHERE 1 = 0} are, and
+ * a tree around it folds through it: {@code 1 + (SELECT <product>)} is refused naming the sum, and
+ * {@code (SELECT <product>) - (SELECT <product>)} answers 0, in a WHERE too. Such a
+ * subquery alone in a WHERE, an ORDER BY or an EXISTS is left to the row that computes it (live-verified).
  */
 final class ConstantArithmeticFold {
 
@@ -59,11 +69,17 @@ final class ConstantArithmeticFold {
 
     private final ExpressionEvaluatorVisitor visitor;
     /** Each fold node read so far to its folded tree, or to {@link #ABANDONED} where it folds to none. */
-    private final Map<Expression, FoldedArithmetic> trees = new IdentityHashMap<Expression, FoldedArithmetic>();
+    private final Map<Expression, FoldedArithmetic> trees = new LazyIdentityMap<Expression, FoldedArithmetic>();
+    /** As {@link #trees}, for a select item's nodes, which fold through its relation-less scalar subqueries. */
+    private final Map<Expression, FoldedArithmetic> itemTrees = new LazyIdentityMap<Expression, FoldedArithmetic>();
+    /** The trees folded through a subquery whose type does not hold their value: only a comparison reads them. */
+    private final Map<Expression, FoldedArithmetic> unfitting = new LazyIdentityMap<Expression, FoldedArithmetic>();
     /** The roots read so far whose parent consumes the exact value instead of converting it. */
-    private final Map<Expression, Boolean> unconverted = new IdentityHashMap<Expression, Boolean>();
+    private final Map<Expression, Boolean> unconverted = new LazyIdentityMap<Expression, Boolean>();
     /** The comparisons judged so far, by their left operand: what a comparison folds to is the same for every row. */
-    private final Map<Expression, Boolean> judgedComparisons = new IdentityHashMap<Expression, Boolean>();
+    private final Map<Expression, Boolean> judgedComparisons = new LazyIdentityMap<Expression, Boolean>();
+    /** Whether the expression being judged is a select item, whose relation-less scalar subqueries fold with it. */
+    private boolean selectItem;
 
     ConstantArithmeticFold(final ExpressionEvaluatorVisitor visitor) {
         this.visitor = visitor;
@@ -87,16 +103,67 @@ final class ConstantArithmeticFold {
      * @return the folded tree, or null where the node is no constant tree or is left to the row
      */
     FoldedArithmetic of(final Expression expr) {
-        FoldedArithmetic tree = trees.get(expr);
+        if (!selectItem) {
+            // A select item's tree folded through its subqueries is the tree its rows compute too.
+            final FoldedArithmetic item = itemTrees.get(expr);
+            if (item != null && item != ABANDONED) {
+                return item;
+            }
+        }
+        final Map<Expression, FoldedArithmetic> read = selectItem ? itemTrees : trees;
+        FoldedArithmetic tree = read.get(expr);
         if (tree == null) {
             try {
                 tree = compute(expr);
             } catch (final RuntimeException unknown) {
                 tree = null;
             }
-            trees.put(expr, tree == null ? ABANDONED : tree);
+            if (tree == null && !selectItem) {
+                tree = throughSubqueries(expr);
+            }
+            read.put(expr, tree == null ? ABANDONED : tree);
         }
         return tree == ABANDONED ? null : tree;
+    }
+
+    /**
+     * The tree a node outside the select list folds to through its relation-less scalar subqueries, where its type
+     * holds the value; null where it folds to none, or to one the row that computes it is left to refuse.
+     */
+    private FoldedArithmetic throughSubqueries(final Expression expr) {
+        if (!foldsSubquery(expr)) {
+            return null;
+        }
+        selectItem = true;
+        FoldedArithmetic tree = null;
+        try {
+            tree = compute(expr);
+            if (tree != null) {
+                tree.requireFits();
+            }
+            return tree;
+        } catch (final RuntimeException leftToTheRow) {
+            if (tree != null) {
+                unfitting.put(expr, tree);
+            }
+            return null;
+        } finally {
+            selectItem = false;
+        }
+    }
+
+    /** Whether a tree has a scalar subquery among its operands, and none that reads a column. */
+    private boolean foldsSubquery(final Expression expr) {
+        if (expr instanceof SubqueryExpression) {
+            final Expression item = relationlessItem((SubqueryExpression) expr);
+            return item != null && !readsColumn(item);
+        }
+        if (expr instanceof BinaryOperationExpression) {
+            final BinaryOperationExpression operation = (BinaryOperationExpression) expr;
+            return foldsSubquery(operation.getLeft()) || foldsSubquery(operation.getRight());
+        }
+        return expr instanceof UnaryOperationExpression
+            && foldsSubquery(((UnaryOperationExpression) expr).getOperand());
     }
 
     /** Whether a root's value is converted to its own type, as every root is but those a parent consumes. */
@@ -120,10 +187,20 @@ final class ConstantArithmeticFold {
         if (unconverted.containsKey(left) || judgedComparisons.put(left, Boolean.TRUE) != null) {
             return;
         }
-        if (isConstant(left) && isConstant(right)) {
-            markUnconverted(left);
-            markUnconverted(right);
+        final boolean leftFolds = isConstant(left) || unfitting.containsKey(left);
+        if (leftFolds && (isConstant(right) || unfitting.containsKey(right))) {
+            readExactly(left);
+            readExactly(right);
         }
+    }
+
+    /** A comparison's operand is consumed unconverted, so its tree is read whether or not its type holds the value. */
+    private void readExactly(final Expression operand) {
+        final FoldedArithmetic tree = unfitting.get(operand);
+        if (tree != null) {
+            trees.put(operand, tree);
+        }
+        markUnconverted(operand);
     }
 
     /**
@@ -140,8 +217,30 @@ final class ConstantArithmeticFold {
         }
     }
 
+    /**
+     * As {@link #judgeRoots}, for a select item: the trees of a scalar subquery it holds that reads no relation and
+     * filters nothing are judged with it.
+     *
+     * @param expr the select item to judge
+     */
+    void judgeItemRoots(final Expression expr) {
+        final boolean enclosing = selectItem;
+        selectItem = true;
+        try {
+            judgeRoots(expr);
+        } finally {
+            selectItem = enclosing;
+        }
+    }
+
     private void judge(final Expression expr) {
         if (expr == null) {
+            return;
+        }
+        if (expr instanceof SubqueryExpression) {
+            if (selectItem) {
+                judgeRelationlessSubquery((SubqueryExpression) expr);
+            }
             return;
         }
         if (isFoldNode(expr)) {
@@ -162,7 +261,7 @@ final class ConstantArithmeticFold {
             return;
         }
         if (expr instanceof CastExpression) {
-            judgeUnconverted(((CastExpression) expr).getExpression());
+            judgeConversion(expr, ((CastExpression) expr).getExpression());
             return;
         }
         if (expr instanceof IsNullExpression) {
@@ -209,6 +308,50 @@ final class ConstantArithmeticFold {
         }
     }
 
+    /** The select item of a scalar subquery that reads no relation and filters nothing, judged as the item's own. */
+    private void judgeRelationlessSubquery(final SubqueryExpression subquery) {
+        final Expression item = relationlessItem(subquery);
+        if (item != null) {
+            judge(item);
+        }
+    }
+
+    /**
+     * The one select item of a scalar subquery that reads no relation and filters nothing, parsed; null for any
+     * other subquery.
+     */
+    private Expression relationlessItem(final SubqueryExpression subquery) {
+        if (subquery.isExistence() || subquery.isLateral() || visitor.getQueryExecutor() == null) {
+            return null;
+        }
+        final FrostlakeParser.SelectStatementContext statement =
+            visitor.getQueryExecutor().subqueryStatement(subquery.getSubquery());
+        if (!SelectItemAccessors.readsNoRelation(statement)) {
+            return null;
+        }
+        final List<FrostlakeParser.SelectItemContext> items =
+            statement.selectOperand(0).selectClause().selectList().selectItem();
+        if (items.size() != 1 || SelectItemAccessors.getItemExpression(items.get(0)) == null) {
+            return null;
+        }
+        try {
+            return ExpressionEvaluator.parse(
+                ParseTreeText.getOriginalText(SelectItemAccessors.getItemExpression(items.get(0))));
+        } catch (final RuntimeException unparsed) {
+            return null;
+        }
+    }
+
+    /**
+     * The folded tree a select item's relation-less scalar subquery stands for as an operand of a tree around it:
+     * its item's own tree, so {@code 1 + (SELECT <product>)} folds as one sum and is refused naming the sum; null
+     * where its item is no folded tree.
+     */
+    private FoldedArithmetic subqueryTree(final SubqueryExpression subquery) {
+        final Expression item = relationlessItem(subquery);
+        return item != null && isFoldNode(item) ? of(item) : null;
+    }
+
     private void judgeAll(final List<Expression> expressions) {
         if (expressions == null) {
             return;
@@ -216,6 +359,39 @@ final class ConstantArithmeticFold {
         for (final Expression each : expressions) {
             judge(each);
         }
+    }
+
+    /**
+     * Judges the operand of a conversion: a cast, or TO_NUMBER with a precision and a scale. A folded tree is
+     * consumed unconverted by a conversion to a FLOAT, a text or any other type, and by one to a NUMBER that holds
+     * its exact value; beside a NUMBER too narrow for that value the tree is converted to its own type first:
+     * {@code (<1e34 at scale 6>)::NUMBER(35,0)} and {@code ::FLOAT} fold, {@code ::NUMBER(34,0)} and
+     * {@code ::NUMBER(38,6)} are refused as the product alone is (live-verified).
+     */
+    private void judgeConversion(final Expression conversion, final Expression operand) {
+        if (isFoldNode(operand)) {
+            final FoldedArithmetic tree = of(operand);
+            if (tree != null && !tree.isNull() && !holds(conversion, tree)) {
+                judge(operand);
+                return;
+            }
+        }
+        judgeUnconverted(operand);
+    }
+
+    /** Whether a conversion's type holds a folded tree's exact value: any type but a NUMBER too narrow for it. */
+    private boolean holds(final Expression conversion, final FoldedArithmetic tree) {
+        final DataType target;
+        try {
+            target = visitor.typeInferencer().infer(conversion);
+        } catch (final RuntimeException untyped) {
+            return true;
+        }
+        if (!(target instanceof NumericType) || !NumericType.isExactNumber(target)) {
+            return true;
+        }
+        final NumericType number = (NumericType) target;
+        return tree.exact().setScale(number.getScale(), RoundingMode.HALF_UP).precision() <= number.getPrecision();
     }
 
     /** Judges an operand whose value, where it is a folded tree, its parent consumes unconverted. */
@@ -246,6 +422,16 @@ final class ConstantArithmeticFold {
         final List<Expression> arguments = call.getArguments();
         final String name = call.getFunctionName() == null || call.getNameExpression() != null ? ""
             : call.getFunctionName().toUpperCase(Locale.ROOT);
+        if ("SYSTEM$TYPEOF".equals(name)) {
+            // The type of its argument is all it reads: SYSTEM$TYPEOF(<product past its type>) is that type.
+            return;
+        }
+        if (("TO_NUMBER".equals(name) || "TO_DECIMAL".equals(name) || "TO_NUMERIC".equals(name))
+                && arguments.size() == 3) {
+            judgeConversion(call, arguments.get(0));
+            judgeAll(arguments.subList(1, arguments.size()));
+            return;
+        }
         if ("IFF".equals(name) && arguments.size() == 3) {
             final Boolean taken = constantTruth(arguments.get(0));
             if (taken == null) {
@@ -334,6 +520,9 @@ final class ConstantArithmeticFold {
     }
 
     private FoldedArithmetic operand(final Expression expr) {
+        if (selectItem && expr instanceof SubqueryExpression) {
+            return subqueryTree((SubqueryExpression) expr);
+        }
         return isFoldNode(expr) ? of(expr) : leaf(expr);
     }
 
@@ -375,9 +564,17 @@ final class ConstantArithmeticFold {
         return exact.precision() > FOLDED_DIGITS ? null : new FoldedArithmetic(exact, scale, false);
     }
 
-    /** Whether a sum's operand reaches the sum's scale: a constant leaf only within 38 digits. */
+    /**
+     * Whether a sum's operand reaches the sum's scale: a constant leaf only within 38 digits, and a folded tree of a
+     * smaller scale only where its value rescaled stays within them — {@code (1e37::NUMBER(38,0) + 0) +
+     * 1::NUMBER(38,6)} leaves the outer sum to the row, which refuses the rescale of 1e37, while a tree already at
+     * the sum's scale needs no rescale at all.
+     */
     private static boolean rescales(final FoldedArithmetic operand, final int scale) {
-        return !operand.isLeaf() || operand.exact().setScale(scale, RoundingMode.HALF_UP).precision() <= FOLDED_DIGITS;
+        if (!operand.isLeaf() && operand.declaredScale() >= scale) {
+            return true;
+        }
+        return operand.exact().setScale(scale, RoundingMode.HALF_UP).precision() <= FOLDED_DIGITS;
     }
 
     /**

@@ -72,10 +72,10 @@ public class WalCheckpointTest {
         e1.execute("CREATE TABLE t (id INTEGER, v VARCHAR)");
         e1.execute("INSERT INTO t VALUES (1, 'a')");
         e1.execute("INSERT INTO t VALUES (2, 'b')");
-        final long beforeCheckpoint = Files.size(walFile);
+        final long beforeCheckpoint = Files.size(WriteAheadLog.fileOf(walFile));
 
         e1.checkpoint();   // snapshot the 2 rows, then truncate the log down to the marker
-        final long afterCheckpoint = Files.size(walFile);
+        final long afterCheckpoint = Files.size(WriteAheadLog.fileOf(walFile));
         assertTrue(afterCheckpoint < beforeCheckpoint, "a checkpoint must truncate the write-ahead log");
         assertTrue(Files.isDirectory(dir.resolve("wal-checkpoints")), "checkpoint snapshot directory must exist");
 

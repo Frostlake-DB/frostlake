@@ -27,6 +27,7 @@ import java.util.HashMap;
 import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The state of the window computation a thread is running (see {@link WindowFunctionEvaluator}): one per thread, as
@@ -48,6 +49,15 @@ final class WindowComputationState {
      * an alias reads the value the projection shows. Null where the items are computed again.
      */
     WhereAliasValues aliasValues;
+    /**
+     * The aliases whose items draw anew each time they are computed, themselves or through an alias they read: a
+     * row's value of one is computed once and read by its name. Null before they are asked for.
+     */
+    Set<String> drawnAliases;
+    /** The drawn aliases each expression evaluated over a row reads, by its text. */
+    final Map<String, List<String>> drawnReads = new HashMap<>();
+    /** What the batch evaluates its rows with, or null before the first. */
+    WindowRowEvaluator rowEvaluator;
 
     /** The outer row a correlated query's windows are computed for, which an item may read beside them; or null. */
     Map<String, Object> outerRow;

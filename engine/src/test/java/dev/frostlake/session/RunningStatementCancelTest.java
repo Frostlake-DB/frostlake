@@ -132,7 +132,7 @@ public class RunningStatementCancelTest {
         try {
             final SessionContext runner = engine.createSession();
             final SessionContext other = engine.createSession();
-            say(engine, runner, BACKSTOP);
+            assertEquals("Statement executed successfully.", say(engine, runner, BACKSTOP));
             final long session = Long.parseLong(say(engine, runner, "SELECT CURRENT_SESSION()"));
             final String[] answered = new String[1];
             final Thread thread = start(new Runnable() {
@@ -162,7 +162,7 @@ public class RunningStatementCancelTest {
         try {
             final SessionContext runner = engine.createSession();
             final SessionContext other = engine.createSession();
-            say(engine, runner, BACKSTOP);
+            assertEquals("Statement executed successfully.", say(engine, runner, BACKSTOP));
             final long session = Long.parseLong(say(engine, runner, "SELECT CURRENT_SESSION()"));
             final String[] answered = new String[1];
             final Thread thread = start(new Runnable() {
@@ -199,7 +199,7 @@ public class RunningStatementCancelTest {
         final Connection runner = DriverManager.getConnection("jdbc:frostlake:direct:" + name);
         final Connection other = DriverManager.getConnection("jdbc:frostlake:direct:" + name);
         try {
-            say(runner, BACKSTOP);
+            assertEquals("count 0", say(runner, BACKSTOP));
             final long session = Long.parseLong(say(runner, "SELECT CURRENT_SESSION()"));
             final String[] answered = new String[1];
             final Thread thread = start(new Runnable() {
@@ -236,7 +236,7 @@ public class RunningStatementCancelTest {
         final Connection runner = DriverManager.getConnection("jdbc:frostlake:direct:" + name);
         final Connection other = DriverManager.getConnection("jdbc:frostlake:direct:" + name);
         try {
-            say(runner, BACKSTOP);
+            assertEquals("count 0", say(runner, BACKSTOP));
             final long session = Long.parseLong(say(runner, "SELECT CURRENT_SESSION()"));
             final String[] answered = new String[1];
             final Thread thread = start(new Runnable() {

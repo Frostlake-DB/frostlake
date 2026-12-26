@@ -120,18 +120,18 @@ public class MinusSetOperatorTest extends BaseDatabaseTest {
 
     @Test
     public void minusRefusedAsTableAndColumnName() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 13 unexpected 'minus'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE minus (i INT)");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 21 unexpected 'minus'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE tminus (minus INT)");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -171,5 +171,24 @@ public class MinusSetOperatorTest extends BaseDatabaseTest {
         final ResultSet result = engine.executeQuery("SELECT 1 AS except EXCEPT SELECT 2");
         assertEquals(1, result.getRows().size());
         assertEquals(1L, ((Number) result.getRows().get(0).getValue(0)).longValue());
+    }
+
+    /** With no row to take away the left side's rows are still answered once each, a row of NULLs too. */
+    @Test
+    public void anEmptyRightSideStillFoldsTheLeftSidesDuplicates() {
+        engine.execute("INSERT INTO set1 VALUES (NULL, NULL), (NULL, NULL)");
+        for (final String operator : new String[] {"MINUS", "EXCEPT"}) {
+            final ResultSet result = engine.executeQuery("SELECT id, value FROM set1 " + operator
+                + " SELECT id, value FROM set2 WHERE id > 99 ORDER BY id");
+            assertEquals(5, result.getRows().size(), operator);
+            assertEquals(3L, result.getRows().get(2).getValue(0), operator);
+            assertEquals(4L, result.getRows().get(3).getValue(0), operator);
+            assertEquals("null", String.valueOf(result.getRows().get(4).getValue(0)), operator);
+            final ResultSet values = engine.executeQuery("SELECT column1 FROM VALUES (1), (1), (2) " + operator
+                + " SELECT 1 WHERE FALSE ORDER BY 1");
+            assertEquals(2, values.getRows().size(), operator);
+            assertEquals(1L, ((Number) values.getRows().get(0).getValue(0)).longValue(), operator);
+            assertEquals(2L, ((Number) values.getRows().get(1).getValue(0)).longValue(), operator);
+        }
     }
 }

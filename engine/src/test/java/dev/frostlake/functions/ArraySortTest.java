@@ -87,4 +87,25 @@ public class ArraySortTest extends BaseDatabaseTest {
     public void nullInputIsNull() {
         assertNull(scalar("SELECT ARRAY_SORT(NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ARRAY_SORT()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_SORT()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ARRAY_SORT(ARRAY_CONSTRUCT(1), TRUE, TRUE, 1)] expected 3, got 4",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_SORT([1], TRUE, TRUE, 1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_SORT': (NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_SORT(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_SORT': (OBJECT)",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_SORT({'a':1})"));
+    }
 }

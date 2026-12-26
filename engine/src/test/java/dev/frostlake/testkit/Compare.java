@@ -19,21 +19,23 @@ package dev.frostlake.testkit;
 import java.math.BigDecimal;
 import java.math.MathContext;
 import java.util.ArrayList;
-import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
 /**
- * Checks one step's {@code expect} block against a backend's {@link ExecResult}. Values compare after
- * normalization — numbers to 10 significant digits, booleans case-insensitively, NULL and the empty
- * string alike — so equivalent spellings from different transports ({@code 2} and {@code 2.000000},
- * {@code true} and {@code TRUE}) compare equal.
+ * Checks one step's {@code expect} block against a backend's {@link ExecResult}. A cell compares as text, exactly:
+ * a NUMBER with its scale, a text with its spaces and its case, and NULL apart from both the empty string and the
+ * word {@code null}. A column's name compares exactly too, its case being the account's. Two kinds of column have no
+ * one spelling across the transports (see {@link CellKind}): a BOOLEAN compares whatever its case, and a FLOAT as a
+ * number, to the digits the expectation spells but at least {@value #FLOAT_DIGITS} of them, and to no more than that
+ * where the transport rounds.
  */
 final class Compare {
 
-    private static final char CELL_SEPARATOR = (char) 0x1f;
+    /** The digits a FLOAT is held to when its expectation spells fewer. */
+    static final int FLOAT_DIGITS = 10;
 
     private Compare() {
     }
@@ -51,26 +53,33 @@ final class Compare {
         if (expect == null) {
             return outcome;
         }
+        final boolean everyDigit = capabilities.contains(Capability.FLOAT_DIGITS);
+        final List<List<String>> got = result.getRows();
         if (expect.containsKey("value")) {
             final String value = asString(expect.get("value"));
-            final String actual = firstCell(result.getRows());
-            if (!norm(value).equals(norm(actual))) {
-                return Outcome.failure("value [" + actual + "] != expected [" + value + "]");
+            if (got == null || got.isEmpty() || got.get(0).isEmpty()) {
+                return Outcome.failure("no row to read a value from, expected " + show(value));
+            }
+            final String actual = got.get(0).get(0);
+            if (!sameCell(value, actual, result.getKind(0), everyDigit)) {
+                return Outcome.failure("value " + show(actual) + " != expected " + show(value));
             }
         }
         final List<Object> rows = Json.getArr(expect, "rows");
         if (rows != null) {
-            final String diff = gridDiff(expectedGrid(rows), result.getRows(),
-                Boolean.TRUE.equals(Json.getBool(expect, "ordered")));
+            final String diff = gridDiff(expectedGrid(rows), result,
+                Boolean.TRUE.equals(Json.getBool(expect, "ordered")), everyDigit);
             if (diff != null) {
                 return Outcome.failure(diff);
             }
         }
         final Integer rowCount = Json.getInt(expect, "rowCount");
         if (rowCount != null) {
-            final int got = result.getRows() == null ? 0 : result.getRows().size();
-            if (got != rowCount) {
-                return Outcome.failure("rowCount " + got + " != expected " + rowCount);
+            if (got == null) {
+                return Outcome.failure("no result set, expected one of rowCount " + rowCount);
+            }
+            if (got.size() != rowCount) {
+                return Outcome.failure("rowCount " + got.size() + " != expected " + rowCount);
             }
         }
         final List<Object> columns = Json.getArr(expect, "columns");
@@ -165,18 +174,11 @@ final class Compare {
         for (final Object row : rows) {
             final List<String> cells = new ArrayList<>();
             for (final Object cell : Json.arr(row)) {
-                cells.add(cell == null ? null : asString(cell));
+                cells.add(asString(cell));
             }
             grid.add(cells);
         }
         return grid;
-    }
-
-    private static String firstCell(final List<List<String>> rows) {
-        if (rows == null || rows.isEmpty() || rows.get(0).isEmpty()) {
-            return null;
-        }
-        return rows.get(0).get(0);
     }
 
     private static String columnMismatch(final List<Object> expected, final List<String> actual) {
@@ -185,71 +187,108 @@ final class Compare {
             return "column count " + got.size() + " != expected " + expected.size() + " " + got;
         }
         for (int i = 0; i < expected.size(); i++) {
-            if (!asString(expected.get(i)).equalsIgnoreCase(got.get(i))) {
+            if (!asString(expected.get(i)).equals(got.get(i))) {
                 return "column[" + i + "] [" + got.get(i) + "] != expected [" + expected.get(i) + "]";
             }
         }
         return null;
     }
 
-    private static String gridDiff(final List<List<String>> want, final List<List<String>> got,
-                                   final boolean ordered) {
-        final List<String> expected = canon(want);
-        final List<String> actual = canon(got == null ? new ArrayList<List<String>>() : got);
-        if (!ordered) {
-            Collections.sort(expected);
-            Collections.sort(actual);
+    private static String gridDiff(final List<List<String>> want, final ExecResult result, final boolean ordered,
+                                   final boolean everyDigit) {
+        final List<List<String>> got = result.getRows();
+        if (got == null) {
+            return "no result set, expected rows " + show(want);
         }
-        if (expected.equals(actual)) {
-            return null;
+        boolean same = want.size() == got.size();
+        final List<List<String>> left = new ArrayList<>(got);
+        for (int i = 0; same && i < want.size(); i++) {
+            // An unordered row takes the first row left that it matches; an ordered one only the row at its place.
+            int match = 0;
+            while (match < left.size() && !sameRow(want.get(i), left.get(match), result, everyDigit)) {
+                match = ordered ? left.size() : match + 1;
+            }
+            same = match < left.size();
+            if (same) {
+                left.remove(match);
+            }
         }
-        return "rows differ: expected " + expected + " got " + actual;
+        return same ? null : "rows differ" + (ordered ? " (in order)" : "") + ": expected " + show(want) + " got "
+            + show(got);
     }
 
-    private static List<String> canon(final List<List<String>> grid) {
-        final List<String> out = new ArrayList<>();
-        for (final List<String> row : grid) {
-            final StringBuilder line = new StringBuilder();
-            for (final String cell : row) {
-                line.append(norm(cell)).append(CELL_SEPARATOR);
-            }
-            out.add(line.toString());
+    private static boolean sameRow(final List<String> want, final List<String> got, final ExecResult result,
+                                   final boolean everyDigit) {
+        if (want.size() != got.size()) {
+            return false;
         }
-        return out;
+        for (int i = 0; i < want.size(); i++) {
+            if (!sameCell(want.get(i), got.get(i), result.getKind(i), everyDigit)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
-     * The shared value normalization, applied to both sides before they compare.
+     * Whether a cell is the expected one.
      *
-     * @param raw a cell or an expected value
-     * @return its canonical spelling
+     * @param want the expected cell, null for SQL NULL
+     * @param got the cell the transport handed over, null for SQL NULL
+     * @param kind how the cell's column compares
+     * @param everyDigit whether the transport carries every digit of a FLOAT
+     * @return true when they agree
      */
-    static String norm(final String raw) {
-        if (raw == null) {
-            return "NULL";
+    static boolean sameCell(final String want, final String got, final CellKind kind, final boolean everyDigit) {
+        if (want == null || got == null) {
+            return want == null && got == null;
         }
-        final String value = raw.trim();
-        if (value.isEmpty() || value.equalsIgnoreCase("null")) {
-            return "NULL";
+        if (want.equals(got)) {
+            return true;
         }
-        if (value.equalsIgnoreCase("true")) {
-            return "TRUE";
-        }
-        if (value.equalsIgnoreCase("false")) {
-            return "FALSE";
-        }
-        try {
-            final BigDecimal number = new BigDecimal(value);
-            if (number.compareTo(BigDecimal.ZERO) == 0) {
-                return "0";
-            }
-            return number.round(new MathContext(10)).stripTrailingZeros().toPlainString();
-        } catch (final NumberFormatException notANumber) {
-            return value;
+        switch (kind) {
+            case BOOLEAN:
+                return want.equalsIgnoreCase(got);
+            case FLOAT:
+                return sameFloat(want, got, everyDigit);
+            default:
+                return false;
         }
     }
 
+    private static boolean sameFloat(final String want, final String got, final boolean everyDigit) {
+        final BigDecimal expected;
+        final BigDecimal actual;
+        try {
+            expected = new BigDecimal(want);
+            actual = new BigDecimal(got);
+        } catch (final NumberFormatException notFinite) {
+            // NaN, inf and -inf have one spelling, which the caller has compared.
+            return false;
+        }
+        final int digits = everyDigit ? Math.max(FLOAT_DIGITS, expected.precision()) : FLOAT_DIGITS;
+        final MathContext held = new MathContext(digits);
+        return expected.round(held).compareTo(actual.round(held)) == 0;
+    }
+
+    private static String show(final String cell) {
+        return cell == null ? "NULL" : "[" + cell + "]";
+    }
+
+    private static String show(final List<List<String>> grid) {
+        final StringBuilder text = new StringBuilder("(");
+        for (final List<String> row : grid) {
+            text.append(text.length() == 1 ? "" : ", ");
+            for (final String cell : row) {
+                text.append(show(cell));
+            }
+        }
+        return text.append(')').toString();
+    }
+
+    /** A value's text; a JSON number is the text it is spelled as, scale included. */
     private static String asString(final Object value) {
-        return value instanceof BigDecimal ? ((BigDecimal) value).toPlainString() : String.valueOf(value);
+        return value == null ? null : value instanceof BigDecimal ? ((BigDecimal) value).toPlainString()
+            : String.valueOf(value);
     }
 }

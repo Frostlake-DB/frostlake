@@ -187,12 +187,12 @@ public class WorkflowTriageFixesTest extends BaseDatabaseTest {
     public void tableFunctionCallsAndUnknownNamesAreUnaffected() {
         assertEquals(3L, ((Number) q("SELECT COUNT(*) FROM TABLE(GENERATOR(ROWCOUNT => 3))")
             .getRows().get(0).getValue(0)).longValue());
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nObject 'NO_SUCH_RELATION' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT * FROM TABLE('NO_SUCH_RELATION')");
             }
-        });
+        }).getMessage());
     }
 
     // ---- CALL must not fail while restoring the caller's context; USE DATABASE moves the schema ----
@@ -259,12 +259,12 @@ public class WorkflowTriageFixesTest extends BaseDatabaseTest {
     @Test
     public void nonNumericStringAndNullKeepTheirBehaviour() {
         assertEquals(Boolean.TRUE.toString(), scalar("SELECT (-CAST(NULL AS VARCHAR)) IS NULL"));
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value 'abc' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT -'abc'");
             }
-        });
+        }).getMessage());
         // Concatenation is || — unaffected.
         assertEquals("ab", scalar("SELECT 'a' || 'b'"));
         assertEquals("2024-01-06", scalar("SELECT DATE '2024-01-01' + 5"));
@@ -293,12 +293,12 @@ public class WorkflowTriageFixesTest extends BaseDatabaseTest {
     @Test
     public void castToObjectPassesObjectsAndRejectsScalars() {
         assertEquals("{\"k\":1}", scalar("SELECT OBJECT_CONSTRUCT('k',1)::OBJECT"));
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ninvalid type [CAST('x' AS OBJECT)] for parameter 'TO_OBJECT'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT 'x'::OBJECT");
             }
-        });
+        }).getMessage());
     }
 
     // ---- a set operation's ORDER BY resolves against the produced result-column names ----
@@ -321,13 +321,13 @@ public class WorkflowTriageFixesTest extends BaseDatabaseTest {
     @Test
     public void orderByAnAbsentNameStillFails() {
         engine.execute("CREATE TABLE ca (region_id VARCHAR)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 1 at position 77\ninvalid identifier 'NOPE'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT a.region_id FROM ca a UNION ALL "
                     + "SELECT b.region_id FROM ca b ORDER BY nope");
             }
-        });
+        }).getMessage());
     }
 
     // ---- INSERT OVERWRITE must read its source BEFORE replacing the table ----
@@ -520,12 +520,12 @@ public class WorkflowTriageFixesTest extends BaseDatabaseTest {
 
     @Test
     public void parseJsonStillRejectsGenuinelyInvalidText() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Error parsing JSON: missing colon, pos 6", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT PARSE_JSON('{not json')");
             }
-        });
+        }).getMessage());
         assertEquals(Boolean.TRUE.toString(), scalar("SELECT TRY_PARSE_JSON('{not json') IS NULL"));
         // Existing leniency and well-formed input are unchanged.
         assertEquals("{\"a\":[1,2],\"b\":null}", scalar("SELECT PARSE_JSON('{\"a\":[1,2],\"b\":null}')"));

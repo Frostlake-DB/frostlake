@@ -5,7 +5,11 @@
   "tests": [
     {"name": "alter-session-unset", "steps": [
       {"sql": "ALTER SESSION SET QUERY_TAG = 'x'"},
+      {"sql": "SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "x"}},
       {"sql": "ALTER SESSION UNSET QUERY_TAG"},
+      {"sql": "SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": ""}},
       {"sql": "ALTER SESSION UNSET QUERY_TAG, TIMEZONE"}
     ]},
     {"name": "update-with-table-alias", "steps": [
@@ -25,7 +29,7 @@
     {"name": "numeric-type-and-cast", "steps": [
       {"sql": "CREATE TABLE nt (a NUMERIC(18,5))"},
       {"sql": "INSERT INTO nt VALUES (1.5)"},
-      {"sql": "SELECT a FROM nt", "expect": {"value": "1.5"}},
+      {"sql": "SELECT a FROM nt", "expect": {"value": "1.50000"}},
       {"sql": "SELECT 7::NUMERIC(38,0)", "expect": {"value": "7"}}
     ]},
     {"name": "pivot-over-subquery", "steps": [
@@ -44,7 +48,7 @@
       {"sql": "CREATE TABLE rw (cluster INT, identity INT, changes INT, stream INT, network INT, numeric INT)"},
       {"sql": "INSERT INTO rw VALUES (2, 3, 4, 5, 6, 7)"},
       {"sql": "SELECT stream FROM rw", "expect": {"value": "5"}},
-      {"sql": "CREATE TABLE rw_start (start INT)", "expect": {"error": {}}},
+      {"sql": "CREATE TABLE rw_start (start INT)", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE TABLE rw_q (\"START\" INT)"}
     ]},
     {"name": "next-as-column-name-and-alias", "steps": [

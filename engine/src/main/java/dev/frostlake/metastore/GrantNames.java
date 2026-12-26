@@ -70,6 +70,16 @@ public final class GrantNames {
         "TAG", "STREAMLIT", "NOTEBOOK", "MODEL", "SERVICE", "IMAGE_REPOSITORY", "CORTEX_SEARCH_SERVICE",
         "SEMANTIC_VIEW", "CONTACT", "DATASET", "GIT_REPOSITORY"));
 
+    /**
+     * Whether a kind of object lives inside a schema.
+     *
+     * @param objectType the kind as privileges record it
+     * @return whether it does
+     */
+    public static boolean isSchemaLevel(final String objectType) {
+        return SCHEMA_LEVEL.contains(objectType);
+    }
+
     /** The kinds recorded under a name inside a database: the schema-level ones and schemas. */
     private static final Set<String> MEMBERS = withAll(SCHEMA_LEVEL, "SCHEMA");
 
@@ -148,7 +158,7 @@ public final class GrantNames {
     /**
      * A recorded name as SHOW GRANTS spells it: each part quoted where it has to be, {@code DB.S."t"} for a table
      * created as {@code "t"}, and a routine's signature kept as it is after its name, {@code DB.S."a"()}
-     * (live-verified).
+     * (live-verified). An object of the account has one part, {@code "my.wh"}.
      *
      * @param objectType the object's kind, as grants record it
      * @param recorded   the name the grant is recorded under
@@ -159,6 +169,10 @@ public final class GrantNames {
             return recorded;
         }
         final String kind = kindOf(objectType);
+        if (!MEMBERS.contains(kind) && !"DATABASE_ROLE".equals(kind)) {
+            // An object of the account, a database among them, has a name of one part, a dot in it included.
+            return SqlIdentifiers.spellCanonical(recorded);
+        }
         final int signature = "FUNCTION".equals(kind) || "PROCEDURE".equals(kind) ? signatureStart(recorded) : -1;
         return signature < 0 ? SqlIdentifiers.spellAlreadyCanonicalPath(recorded)
             : SqlIdentifiers.spellAlreadyCanonicalPath(recorded.substring(0, signature)) + recorded.substring(signature);
@@ -177,6 +191,19 @@ public final class GrantNames {
      */
     public static boolean present(final Catalog catalog, final String objectType, final String recorded) {
         final String kind = kindOf(objectType);
+        // An account-level object that was dropped holds nothing any more.
+        if ("WAREHOUSE".equals(kind)) {
+            return catalog.hasWarehouseExact(recorded);
+        }
+        if ("USER".equals(kind)) {
+            return catalog.hasUserExact(recorded);
+        }
+        if ("EXTERNAL_VOLUME".equals(kind)) {
+            return catalog.getExternalVolumes().find(recorded) != null;
+        }
+        if ("COMPUTE_POOL".equals(kind)) {
+            return catalog.hasComputePoolExact(recorded);
+        }
         final boolean routine = "FUNCTION".equals(kind) || "PROCEDURE".equals(kind);
         if (!routine && !RELATIONS.contains(kind) && !"SEQUENCE".equals(kind) && !"SCHEMA".equals(kind)
                 && !"DATABASE".equals(kind) && !POLICIES.contains(kind)) {
@@ -605,12 +632,13 @@ public final class GrantNames {
         }
     }
 
-    /** Every account role and every database role: everything that holds privileges besides users. */
+    /** Every account role, database role and share: everything that holds privileges besides users. */
     private static List<Role> roles(final Catalog catalog) {
         final List<Role> roles = new ArrayList<>(catalog.getAllRoles());
         for (final Database database : catalog.getAllDatabases()) {
             roles.addAll(database.getDatabaseRoles());
         }
+        roles.addAll(catalog.shareGrantees());
         return roles;
     }
 

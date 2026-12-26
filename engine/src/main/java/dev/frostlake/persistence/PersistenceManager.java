@@ -16,9 +16,12 @@
 
 package dev.frostlake.persistence;
 
+import dev.frostlake.PeriodicJob;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.StatementSession;
+import dev.frostlake.metastore.model.Database;
 import dev.frostlake.security.StoredSecretCipher;
 import dev.frostlake.storage.StorageEngine;
 import org.slf4j.Logger;
@@ -28,6 +31,7 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
+import java.util.Map;
 import java.util.concurrent.Executors;
 import java.util.concurrent.ScheduledExecutorService;
 import java.util.concurrent.ThreadFactory;
@@ -103,7 +107,7 @@ public class PersistenceManager {
 
         running = true;
         final int interval = config.getSaveIntervalSeconds();
-        scheduler.scheduleAtFixedRate(new Runnable() {
+        scheduler.scheduleAtFixedRate(new PeriodicJob("The auto-save", new Runnable() {
             @Override
             public void run() {
                 // Skip the interval entirely while no statement has run since the last save — an
@@ -113,23 +117,32 @@ public class PersistenceManager {
                 if (!running || !dirtySinceAutoSave.getAndSet(false)) {
                     return;
                 }
-                guard.runAlone(new Runnable() {
-                    @Override
-                    public void run() {
-                        if (!running) {
-                            return;
+                // A save that does not come to its end, whatever ended it, is owed to the next interval.
+                boolean over = false;
+                try {
+                    guard.runAlone(new Runnable() {
+                        @Override
+                        public void run() {
+                            if (!running) {
+                                return;
+                            }
+                            try {
+                                saveCatalog(catalog, storageEngine);
+                                logger.debug("Auto-save completed");
+                            } catch (final Exception e) {
+                                dirtySinceAutoSave.set(true);
+                                logger.error("Auto-save failed", e);
+                            }
                         }
-                        try {
-                            saveCatalog(catalog, storageEngine);
-                            logger.debug("Auto-save completed");
-                        } catch (final Exception e) {
-                            dirtySinceAutoSave.set(true);
-                            logger.error("Auto-save failed", e);
-                        }
+                    });
+                    over = true;
+                } finally {
+                    if (!over) {
+                        dirtySinceAutoSave.set(true);
                     }
-                });
+                }
             }
-        }, interval, interval, TimeUnit.SECONDS);
+        }), interval, interval, TimeUnit.SECONDS);
 
         logger.info("Auto-save enabled with interval: {} seconds", interval);
     }
@@ -159,9 +172,72 @@ public class PersistenceManager {
             throws IOException {
         final Path tablesDir = dir.resolve("tables");
         Files.createDirectories(tablesDir);
-        CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine, cipher);
+        // Written as no session's: a statement of one session may be what writes it as it ends, and a schema
+        // lists to a session only its own temporary objects, where the snapshot holds every session's.
+        final Long session = StatementSession.current();
+        StatementSession.unbind();
+        try {
+            CatalogSnapshotWriter.writeCatalogTo(dir.resolve("catalog.dat"), tablesDir, catalog, storageEngine,
+                cipher);
+        } finally {
+            StatementSession.bind(session);
+        }
         // The snapshot's own directory is a new name in its parent, durable once the parent is.
         DurableFiles.syncDirectory(dir.toAbsolutePath().getParent());
+    }
+
+    /**
+     * The checkpoints of a write-ahead log.
+     *
+     * @param directory where they lie
+     * @return what writes and reads them
+     */
+    public CheckpointStore checkpoints(final Path directory) {
+        return new CheckpointStore(directory, cipher, new S3PathResolver(config));
+    }
+
+    /**
+     * Writes a write-ahead log's checkpoint: the rows that are new since the last one, and where all of them lie (see
+     * {@link CheckpointStore#write}). The log names it only after this returns.
+     *
+     * @param checkpoints   the log's checkpoints
+     * @param ref           the checkpoint's name
+     * @param sequence      its number
+     * @param catalog       the catalog
+     * @param storageEngine the tables' rows
+     * @throws IOException when it cannot be written
+     */
+    public void writeCheckpoint(final CheckpointStore checkpoints, final String ref, final long sequence,
+                                final Catalog catalog, final StorageEngine storageEngine) throws IOException {
+        // Written as no session's, as checkpointTo's is.
+        final Long session = StatementSession.current();
+        StatementSession.unbind();
+        try {
+            checkpoints.write(ref, sequence, catalog, storageEngine);
+        } finally {
+            StatementSession.bind(session);
+        }
+    }
+
+    /**
+     * Restores a write-ahead log's checkpoint, in this version's form or a former one's.
+     *
+     * @param checkpoints   the log's checkpoints
+     * @param dir           the checkpoint's directory
+     * @param sequence      its number
+     * @param catalog       the catalog
+     * @param storageEngine takes the rows
+     * @throws IOException            when it cannot be read
+     * @throws ClassNotFoundException when it holds what this version does not know
+     */
+    public void restoreCheckpoint(final CheckpointStore checkpoints, final Path dir, final long sequence,
+                                  final Catalog catalog, final StorageEngine storageEngine)
+            throws IOException, ClassNotFoundException {
+        if (CheckpointFiles.isFormer(dir)) {
+            restoreFrom(dir, catalog, storageEngine);
+        } else {
+            checkpoints.restore(dir.getFileName().toString(), sequence, catalog, storageEngine);
+        }
     }
 
     /**
@@ -178,6 +254,68 @@ public class PersistenceManager {
                            final Catalog catalog, final StorageEngine storageEngine)
             throws IOException, ClassNotFoundException {
         CatalogSnapshotReader.applySnapshot(snapshot, tableData, new S3PathResolver(config), catalog, storageEngine);
+    }
+
+    /**
+     * Takes what a copy of one database is made of, while the caller holds the engine still (see
+     * {@link DatabaseCopyTaker#look}): references, in time that does not grow with the tables' rows.
+     *
+     * @param catalog       the catalog
+     * @param storageEngine the storage
+     * @param databaseName  the database's stored name
+     * @return what was taken, for {@link #copyOf}
+     */
+    public DatabaseCopyLook lookAtDatabase(final Catalog catalog, final StorageEngine storageEngine,
+                                           final String databaseName) {
+        return DatabaseCopyTaker.look(catalog, storageEngine, databaseName);
+    }
+
+    /**
+     * Makes the copy of a database from what {@link #lookAtDatabase} took, holding nothing of the engine.
+     *
+     * @param look what was taken
+     * @param run  what tells this run of the engine from another
+     * @return the copy
+     * @throws DanglingReferencesException when something in the database refers to what the copy cannot hold
+     */
+    public DatabaseCopy copyOf(final DatabaseCopyLook look, final String run) {
+        return DatabaseCopyTaker.finish(look, config.getOrganizationName(), config.getAccountName(), run);
+    }
+
+    /**
+     * Builds a secondary database's content from a copy of its primary, beside the database that stands (see
+     * {@link DatabaseCopyApplier#build}); the caller need hold nothing of the engine.
+     *
+     * @param copy          the copy
+     * @param replicaName   the secondary database's stored name
+     * @param catalog       the catalog
+     * @param storageEngine the storage
+     * @param remembered    the identities the secondary's objects took at earlier refreshes, by the primary's
+     * @param owner         the role that owns the secondary database, and what a refresh brings into it
+     * @return the content, for {@link #swapReplica}
+     */
+    public BuiltReplica buildReplica(final DatabaseCopy copy, final String replicaName, final Catalog catalog,
+                                     final StorageEngine storageEngine, final Map<String, String> remembered,
+                                     final String owner) {
+        try {
+            return DatabaseCopyApplier.build(copy, replicaName, catalog, storageEngine, new S3PathResolver(config),
+                remembered, owner);
+        } catch (final IOException | ClassNotFoundException unreadable) {
+            throw new IllegalStateException("The copy of database " + copy.sourceDatabase() + " cannot be applied: "
+                + unreadable.getMessage(), unreadable);
+        }
+    }
+
+    /**
+     * Replaces a secondary database's content by a built one, while the caller holds the engine alone (see
+     * {@link DatabaseCopyApplier#swap}).
+     *
+     * @param replica       the secondary database
+     * @param built         the content
+     * @param storageEngine the storage
+     */
+    public void swapReplica(final Database replica, final BuiltReplica built, final StorageEngine storageEngine) {
+        DatabaseCopyApplier.swap(replica, built, storageEngine);
     }
 
     /**
@@ -200,8 +338,15 @@ public class PersistenceManager {
             return;
         }
         final Path generation = generations.begin();
-        CatalogSnapshotWriter.writeCatalogTo(SnapshotGenerations.catalogOf(generation),
-            SnapshotGenerations.tablesOf(generation), catalog, storageEngine, cipher);
+        // Written as no session's, as a checkpoint's snapshot is (see checkpointTo).
+        final Long session = StatementSession.current();
+        StatementSession.unbind();
+        try {
+            CatalogSnapshotWriter.writeCatalogTo(SnapshotGenerations.catalogOf(generation),
+                SnapshotGenerations.tablesOf(generation), catalog, storageEngine, cipher);
+        } finally {
+            StatementSession.bind(session);
+        }
         generations.commit(generation);
     }
 

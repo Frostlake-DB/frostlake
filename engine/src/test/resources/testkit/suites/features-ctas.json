@@ -17,7 +17,7 @@
       "steps": [
         {"sql": "CREATE TABLE keepme (id INTEGER)"},
         {"sql": "INSERT INTO keepme VALUES (42)"},
-        {"sql": "CREATE OR REPLACE TABLE keepme AS SELECT id FROM no_such_source", "expect": {"error": {}}},
+        {"sql": "CREATE OR REPLACE TABLE keepme AS SELECT id FROM no_such_source", "expect": {"error": {"messageContains": "NO_SUCH_SOURCE' does not exist or not authorized"}}},
         {"sql": "SELECT id FROM keepme", "expect": {"value": "42"}}
       ]
     },

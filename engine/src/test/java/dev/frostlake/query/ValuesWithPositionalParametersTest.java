@@ -211,6 +211,7 @@ public class ValuesWithPositionalParametersTest extends BaseDatabaseTest {
 
         assertEquals(1, result.getRowCount());
         assertEquals(3, result.getColumnCount());
+        assertEquals("1|2|3", rowsInAnyOrder(result));
     }
 
     @Test
@@ -242,6 +243,7 @@ public class ValuesWithPositionalParametersTest extends BaseDatabaseTest {
 
         assertEquals(2, result.getRowCount());
         assertEquals(2, result.getColumnCount());
+        assertEquals("1|2 ;; 2|1", rowsInAnyOrder(result));
     }
 
     @Test
@@ -260,6 +262,7 @@ public class ValuesWithPositionalParametersTest extends BaseDatabaseTest {
 
         assertEquals(2, result.getRowCount());
         assertEquals(2, result.getColumnCount());
+        assertEquals("Alice|100 ;; Bob|200", rowsInAnyOrder(result));
     }
 
     @Test

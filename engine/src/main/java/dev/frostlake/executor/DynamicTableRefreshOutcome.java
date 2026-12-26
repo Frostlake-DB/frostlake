@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.metastore.model.DynamicTable;
+
 /**
  * What ALTER DYNAMIC TABLE … REFRESH tells of the refresh: what the table's own rows did, and how many dynamic tables
  * the refresh refreshed — the table and every one it reads, none when the table had nothing new (live-verified).
@@ -24,14 +26,27 @@ public final class DynamicTableRefreshOutcome {
 
     private final long[] changed;
     private final int refreshedCount;
+    private final DynamicTable refreshed;
 
     /**
      * @param changed        the rows inserted, copied and deleted, or null when nothing changed
      * @param refreshedCount the dynamic tables refreshed
+     * @param refreshed      the table the statement refreshed: the one it was sent for, or the one that has its name
+     *                       by the time the refresh holds the engine again
      */
-    DynamicTableRefreshOutcome(final long[] changed, final int refreshedCount) {
+    DynamicTableRefreshOutcome(final long[] changed, final int refreshedCount, final DynamicTable refreshed) {
         this.changed = changed;
         this.refreshedCount = refreshedCount;
+        this.refreshed = refreshed;
+    }
+
+    /**
+     * The table the statement refreshed.
+     *
+     * @return the table
+     */
+    public DynamicTable getRefreshed() {
+        return refreshed;
     }
 
     /**

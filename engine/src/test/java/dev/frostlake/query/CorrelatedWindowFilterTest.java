@@ -16,15 +16,20 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * Window functions in a correlated subquery or a LATERAL body (live-verified): a window over rows a filter picks by the
- * outer row is refused as "Unsupported subquery type cannot be evaluated" where something reads its values — a
- * QUALIFY, an IN's or a scalar subquery's item, a LATERAL body's ORDER BY or a column the query reads — while an
- * EXISTS item, an unread derived or lateral column and a filter reading no outer name leave it answered. A QUALIFY
- * and a window item read the outer row as the WHERE does, and a nested query's ORDER BY may hold a window.
+ * Window functions in a correlated subquery or a LATERAL body: a window over rows a filter picks by the outer row is
+ * computed for each outer row in a subquery - under a QUALIFY, as an IN's or a scalar subquery's item, under EXISTS -
+ * and refused as {@code Unsupported subquery type cannot be evaluated} in a LATERAL body whose window values something
+ * reads; a window whose own PARTITION BY or ORDER BY reads the outer row is refused as containing a correlation. An
+ * unread derived or lateral column and a filter reading no outer name leave a LATERAL body answered, a QUALIFY and a
+ * window item read the outer row as the WHERE does, and a nested query's ORDER BY may hold a window. The cells asserted
+ * as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -61,74 +66,62 @@ public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i QUALIFY ROW_NUMBER() OVER (PARTITION BY o.k "
                 + "ORDER BY val) = 1) ORDER BY id",
                 "REFUSED SQL compilation error: | Window function [ROW_NUMBER() OVER (PARTITION BY O.K ORDER "
                 + "BY I.VAL ASC NULLS LAST)] contains a correlation."},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY ROW_NUMBER() OVER"
                 + " (ORDER BY val) = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 27"},
+                "1 ;; 3 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k > o.k QUALIFY SUM(val) OVER () > 0)"
                 + " ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND i.val IN (SELECT MAX(val)"
                 + " OVER () FROM i)) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM (SELECT k, ROW_NUMBER() OVER (ORDER BY val) r "
                 + "FROM i WHERE i.k = o.k) d WHERE d.r = 2) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE id > 9 AND EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY "
                 + "ROW_NUMBER() OVER (ORDER BY val) = 2) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY COUNT(*) OVER () = 2)"
                 + " ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i HAVING COUNT(*) = o.id) ORDER BY id",
                 "5"},
             {"SELECT id FROM o WHERE o.id IN (SELECT ROW_NUMBER() OVER (ORDER BY val) FROM i WHERE i.k = "
                 + "o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.id IN (SELECT LAG(val) OVER (ORDER BY val) FROM i WHERE i.k = o.k) "
                 + "ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) = "
                 + "o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i WHERE i.val > o.id QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT RANK() OVER (PARTITION BY o.k ORDER BY val) FROM i) "
                 + "ORDER BY id",
                 "REFUSED SQL compilation error: | Window function [RANK() OVER (PARTITION BY O.K ORDER BY "
                 + "I.VAL ASC NULLS LAST)] contains a correlation."},
             {"SELECT id, (SELECT MAX(r) FROM (SELECT ROW_NUMBER() OVER (ORDER BY val) r FROM i WHERE i.k ="
                 + " o.k)) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|1 ;; 2|2 ;; 3|null ;; 4|2 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(r) FROM (SELECT ROW_NUMBER() OVER (ORDER BY val) + o.id r FROM i)) "
                 + "FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|6 ;; 2|7 ;; 3|8 ;; 4|9 ;; 5|10", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(r) FROM (SELECT ROW_NUMBER() OVER (PARTITION BY o.k ORDER BY val) r "
                 + "FROM i)) FROM o ORDER BY id",
                 "REFUSED SQL compilation error: | Window function [ROW_NUMBER() OVER (PARTITION BY O.K ORDER "
                 + "BY I.VAL ASC NULLS LAST)] contains a correlation."},
             {"SELECT id, (SELECT MAX(val) OVER () FROM i WHERE i.k = o.k LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|10 ;; 2|21 ;; 3|null ;; 4|21 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(r) FROM (SELECT SUM(val) OVER (ORDER BY val) r FROM i WHERE i.k = "
                 + "o.k)) FROM o WHERE id > 9 ORDER BY id",
                 ""},
@@ -137,8 +130,7 @@ public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | [I.VAL] is not a valid group by expression"},
             {"SELECT id FROM o WHERE id = (SELECT MAX(r) FROM (SELECT ROW_NUMBER() OVER (ORDER BY val) r "
                 + "FROM i WHERE i.k = o.k)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT o.id, x.r FROM o, LATERAL (SELECT ROW_NUMBER() OVER (ORDER BY val) r FROM i WHERE i.k"
                 + " = o.k) x ORDER BY o.id, x.r",
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
@@ -204,34 +196,28 @@ public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT id FROM o WHERE EXISTS (SELECT ROW_NUMBER() OVER (ORDER BY val) r FROM i WHERE i.k = "
                 + "o.k QUALIFY r = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(val) FROM (SELECT val, ROW_NUMBER() OVER (ORDER BY val) r FROM i "
                 + "WHERE i.k = o.k) WHERE r = 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|10 ;; 2|20 ;; 3|null ;; 4|20 ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(val) FROM (SELECT val FROM i WHERE i.k = o.k QUALIFY ROW_NUMBER() "
                 + "OVER (ORDER BY val) = 1)) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|10 ;; 2|20 ;; 3|null ;; 4|20 ;; 5|null", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i JOIN one ON one.k = i.k AND one.k = o.k "
                 + "QUALIFY ROW_NUMBER() OVER (ORDER BY i.val) = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.id > 100 QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = 1) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.id IN (SELECT ROW_NUMBER() OVER (ORDER BY val) + o.k FROM i) ORDER "
                 + "BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM e WHERE e.k = o.k QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = 1) ORDER BY id",
                 ""},
             {"SELECT id, (SELECT COUNT(*) FROM (SELECT k FROM i WHERE i.k = o.k QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = 1)) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|1 ;; 2|1 ;; 3|0 ;; 4|1 ;; 5|0", ENGINE_ONLY},
             {"SELECT COUNT(*) FROM o, LATERAL (SELECT ROW_NUMBER() OVER (ORDER BY val) r FROM i WHERE i.k "
                 + "= o.k) x",
                 "5"},
@@ -253,40 +239,31 @@ public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k = 2 QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY ROW_NUMBER() OVER "
                 + "(ORDER BY val) = 1) OR id = 5 ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1 ;; 2 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id, EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY ROW_NUMBER() OVER (ORDER BY val) "
                 + "= 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 11"},
+                "1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY FIRST_VALUE(val) OVER"
                 + " (ORDER BY val) = 10) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY LAG(val) OVER (ORDER "
                 + "BY val) IS NULL) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY RANK() OVER "
                 + "(PARTITION BY i.k ORDER BY val) = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = ANY (SELECT ROW_NUMBER() OVER (ORDER BY val) FROM i WHERE i.k ="
                 + " o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE id = 1 AND EXISTS (SELECT 1 FROM i WHERE i.k = o.k QUALIFY "
                 + "ROW_NUMBER() OVER (ORDER BY val) = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "1", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(r) FROM (SELECT ROW_NUMBER() OVER (ORDER BY val) r FROM i WHERE i.k ="
                 + " o.k)) FROM o WHERE id = 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|1", ENGINE_ONLY},
             {"SELECT o.id, x.r FROM o, LATERAL (SELECT ROW_NUMBER() OVER (ORDER BY val) r FROM i WHERE i.k"
                 + " = o.k) x WHERE o.id = 1",
                 "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
@@ -333,38 +310,31 @@ public class CorrelatedWindowFilterTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) <= "
                 + "o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id, o.k IN (SELECT k FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) = o.id) FROM o "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 19"},
+                "1|true ;; 2|true ;; 3|false ;; 4|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) > "
                 + "o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT val FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) = "
                 + "o.id) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.id IN (SELECT k FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) = "
                 + "o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT k + 0 FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) "
                 + "= o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k NOT IN (SELECT k FROM i QUALIFY ROW_NUMBER() OVER (ORDER BY val) "
                 + "= o.id) ORDER BY id",
                 "5"},
             {"SELECT id FROM o WHERE o.id IN (SELECT val + o.k FROM i) ORDER BY id",
                 ""},
             {"SELECT id FROM o WHERE o.id IN (SELECT SUM(val) OVER () - 70 + o.k FROM i) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 32"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i QUALIFY SUM(val) OVER () > o.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
         });
     }
 

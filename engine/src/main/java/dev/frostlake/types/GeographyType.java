@@ -22,6 +22,7 @@ package dev.frostlake.types;
  * GEOGRAPHY output format.
  */
 public class GeographyType extends DataType {
+    private static final long serialVersionUID = 1558656555864325760L;
 
     public static final GeographyType GEOGRAPHY = new GeographyType();
 

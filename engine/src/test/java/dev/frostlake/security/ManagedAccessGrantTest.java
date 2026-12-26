@@ -35,6 +35,13 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ManagedAccessGrantTest {
 
+    /** The refusal of a table the active role holds no privilege on, which it does not know to be there. */
+    private static final String HIDDEN = "SQL compilation error:\nObject 'DB.M.T' does not exist or not authorized. Your "
+        + "primary role RX or one of your secondary roles must have at least one privilege granted on TABLE DB.M.T.";
+
+    /** The refusal of a grant on the managed schema's table by a role that is not the schema's owner. */
+    private static final String MANAGED_TABLE = "Grant not executed: Insufficient privileges.";
+
     private DatabaseEngine engine;
 
     @BeforeEach
@@ -82,13 +89,21 @@ public class ManagedAccessGrantTest {
         engine.setCurrentRole(role);
     }
 
-    private void refused(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+    /** The refusal of a future grant in a schema by the role OWN, which does not decide every grant. */
+    private String needsManageGrants(final String schema) {
+        return "SQL access control error:\nInsufficient privileges to operate on SCHEMA '" + schema + "'. Your primary"
+            + " role OWN or one of your secondary roles must have MANAGE GRANTS granted on ACCOUNT "
+            + engine.getCatalog().getAccountLocator() + ".";
+    }
+
+    /** Asserts that {@code sql} is refused with exactly {@code expected}. */
+    private void refused(final String expected, final String sql) {
+        assertEquals(expected, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(sql);
             }
-        }, sql);
+        }, sql).getMessage(), sql);
     }
 
     private String status(final String sql) {
@@ -99,19 +114,21 @@ public class ManagedAccessGrantTest {
     @Test
     public void anObjectOwnerGrantsNothingInAManagedSchema() {
         as("uo", "own");
-        refused("GRANT SELECT ON TABLE db.m.t TO ROLE rx");
-        refused("GRANT ALL ON TABLE db.m.t TO ROLE rx");
-        refused("GRANT SELECT ON ALL TABLES IN SCHEMA db.m TO ROLE rx");
-        refused("GRANT SELECT ON FUTURE TABLES IN SCHEMA db.m TO ROLE rx");
+        refused(MANAGED_TABLE, "GRANT SELECT ON TABLE db.m.t TO ROLE rx");
+        refused(MANAGED_TABLE, "GRANT ALL ON TABLE db.m.t TO ROLE rx");
+        refused(MANAGED_TABLE, "GRANT SELECT ON ALL TABLES IN SCHEMA db.m TO ROLE rx");
+        refused(needsManageGrants("M"),
+            "GRANT SELECT ON FUTURE TABLES IN SCHEMA db.m TO ROLE rx");
         as("ux", "rx");
-        refused("SELECT COUNT(*) FROM db.m.t");
+        refused(HIDDEN, "SELECT COUNT(*) FROM db.m.t");
     }
 
     @Test
     public void anObjectOwnerStillGrantsInAStandardSchema() {
         as("uo", "own");
         engine.execute("GRANT SELECT ON TABLE db.s.t TO ROLE rx");
-        refused("GRANT SELECT ON FUTURE TABLES IN SCHEMA db.s TO ROLE rx");
+        refused(needsManageGrants("S"),
+            "GRANT SELECT ON FUTURE TABLES IN SCHEMA db.s TO ROLE rx");
         as("ux", "rx");
         assertEquals(1, engine.executeQuery("SELECT COUNT(*) FROM db.s.t").getRowCount());
     }
@@ -130,6 +147,6 @@ public class ManagedAccessGrantTest {
         assertEquals("Statement executed successfully. 1 objects affected.",
             status("REVOKE SELECT ON TABLE db.m.t FROM ROLE rx"));
         as("ux", "rx");
-        refused("SELECT COUNT(*) FROM db.m.t");
+        refused(HIDDEN, "SELECT COUNT(*) FROM db.m.t");
     }
 }

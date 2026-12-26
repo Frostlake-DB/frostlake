@@ -23,6 +23,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.ExecutionResult;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.storage.Row;
+import dev.frostlake.storage.TableStorage;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -150,6 +152,39 @@ public class SnapshotGenerationTest {
         } finally {
             Files.delete(inTheWay);
             reopened.shutdown();
+            engine.shutdown();
+        }
+    }
+
+    @Test
+    public void aSaveThatFailsAfterItsFirstFilesLeavesTheOneBeforeItCurrent() throws IOException {
+        firstSave();
+        final DatabaseEngine engine = new DatabaseEngine(config);
+        engine.execute("INSERT INTO GEN_DB.PUBLIC.A VALUES (100)");
+        engine.execute("INSERT INTO GEN_DB.PUBLIC.B VALUES (200)");
+        // A value no table file holds: the save is begun, and fails where it reaches this row.
+        final TableStorage unwritable = engine.getStorageEngine().getTableStorage("GEN_DB.PUBLIC.B");
+        unwritable.insert(new Row(new Object()));
+        final PersistenceManager manager = new PersistenceManager(config);
+        try {
+            assertThrows(IOException.class, new Executable() {
+                @Override
+                public void execute() throws IOException {
+                    manager.saveCatalog(engine.getCatalog(), engine.getStorageEngine());
+                }
+            });
+            assertTrue(Files.isDirectory(dataDir.resolve("gen-000002")), "the save was begun");
+            assertEquals("gen-000001", current());
+            assertTrue(Files.isRegularFile(dataDir.resolve("gen-000001").resolve("catalog.dat")));
+            final DatabaseEngine reopened = new DatabaseEngine(config);
+            try {
+                assertEquals(3, sum(reopened, "A"), "the save before the failed one is what loads");
+                assertEquals(3, sum(reopened, "B"));
+            } finally {
+                reopened.shutdown();
+            }
+        } finally {
+            engine.execute("TRUNCATE TABLE GEN_DB.PUBLIC.B");
             engine.shutdown();
         }
     }

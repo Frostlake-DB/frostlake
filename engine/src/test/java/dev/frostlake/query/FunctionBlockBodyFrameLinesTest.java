@@ -27,9 +27,9 @@ public class FunctionBlockBodyFrameLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theFrameReadsOn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position 7 "
@@ -169,25 +169,32 @@ public class FunctionBlockBodyFrameLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void subqueriesInTheBody() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 60 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 71 unexpected 'a'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN (SELECT a a a FROM t); END");
         assertAnswer(
             "REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position 7 "
                 + "unexpected 'RETURN'. | syntax error line 1 at position 15 unexpected 'SELECT'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS $$BEGIN RETURN (SELECT a a a FROM t); END$$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 60 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 76 unexpected 'WHERE'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN (SELECT a FROM t WHERE); END");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 60 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 72 unexpected ')'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN (SELECT 1 x y); END");
         assertAnswer(
             "REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position 7 "
                 + "unexpected 'RETURN'. | syntax error line 1 at position 15 unexpected 'SELECT'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS $$BEGIN RETURN (SELECT 1 x y); END$$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 60 unexpected 'SELECT'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN (SELECT FROM t); END");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 62 unexpected ';'.",
@@ -199,7 +206,9 @@ public class FunctionBlockBodyFrameLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 61 unexpected ';'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN (1; END");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 62 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 73 unexpected 'a'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN LET y := (SELECT a a a FROM t); RETURN y; END");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 61 unexpected 'x'. | syntax error "
@@ -209,19 +218,25 @@ public class FunctionBlockBodyFrameLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 77 unexpected 'x'. | syntax error "
                 + "line 1 at position 80 unexpected 'END'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN (SELECT a FROM t) x; END");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 61 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 74 unexpected 'FROM'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN ((SELECT a a a FROM t)); END");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 64 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 83 unexpected ')'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN ABS((SELECT a a a FROM t)); END");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 70 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 81 unexpected 'a'.",
             "CREATE OR REPLACE FUNCTION f() RETURNS INT AS BEGIN RETURN 1; RETURN (SELECT a a a FROM t); END");
     }
 
     @Test
     public void operatorsAndLaterBrackets() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position 7 "

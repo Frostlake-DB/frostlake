@@ -25,6 +25,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class MathFunctionsTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @Override
     protected void setupTest() {
         // Create test table with numeric data
@@ -176,24 +187,14 @@ public class MathFunctionsTest extends BaseDatabaseTest {
 
     @Test
     public void testLnNegativeThrowsError() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT LN(value) as ln_val FROM test_numbers WHERE id = 2");
-                
-            }
-        });
+        assertEquals("Invalid floating point operation: log(e,-5.7)",
+            refusal("SELECT LN(value) as ln_val FROM test_numbers WHERE id = 2"));
     }
 
     @Test
     public void testLnZeroThrowsError() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT LN(value) as ln_val FROM test_numbers WHERE id = 3");
-                
-            }
-        });
+        assertEquals("Invalid floating point operation: log(e,0)",
+            refusal("SELECT LN(value) as ln_val FROM test_numbers WHERE id = 3"));
     }
 
     // LOG Tests

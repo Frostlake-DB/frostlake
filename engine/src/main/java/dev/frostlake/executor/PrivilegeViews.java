@@ -99,7 +99,7 @@ final class PrivilegeViews {
      */
     List<Row> objectPrivileges(final String databaseName) {
         final List<Row> rows = new ArrayList<>();
-        for (final Database each : catalog.getAllDatabases()) {
+        for (final Database each : catalog.readAllDatabases()) {
             addObjectRows(rows, executor.grantedObject("DATABASE", new String[] {each.getName()}, null, null),
                 null, null, each.getName(), "DATABASE");
         }

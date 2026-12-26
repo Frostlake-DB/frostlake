@@ -21,6 +21,7 @@ import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Assertions;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -224,31 +225,30 @@ public class QueryHistoryQueryIdTest extends BaseDatabaseTest {
 
         engine.getExecutor().getQueryHistoryTracker().clear();
 
-        // Execute a failing query
-        try {
-            engine.executeQuery("SELECT * FROM table_that_does_not_exist");
-        } catch (final Exception e) {
-            // Expected to fail
-        }
+        assertEquals(hinted("SQL compilation error:\nObject 'TABLE_THAT_DOES_NOT_EXIST' does not exist or not"
+            + " authorized."), Assertions.assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery("SELECT * FROM table_that_does_not_exist");
+            }
+        }).getMessage());
 
-        // The failed query should still have gotten a query ID from the cache
+        // The failed statement is the last one, so it is what LAST_QUERY_ID() names.
         final ResultSet lastQueryIdResult = engine.executeQuery("SELECT LAST_QUERY_ID() as qid");
         final String lastQueryId = (String) lastQueryIdResult.getRows().get(0).getValues().get(0);
 
-        // Check history
         final ResultSet history = engine.executeQuery("""
             SELECT query_id, execution_status
             FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
             WHERE execution_status = 'FAILED_WITH_ERROR'
             AND query_text LIKE '%table_that_does_not_exist%'
+            ORDER BY start_time DESC
             LIMIT 1
             """);
 
-        if (history.getRowCount() > 0) {
-            final String historyQueryId = (String) history.getRows().get(0).getValues().get(0);
-            assertNotNull(historyQueryId, "Failed query should have a query ID");
-            logger.info("Failed query has query ID: {}", historyQueryId);
-        }
+        assertEquals(1, history.getRowCount(), "the failed statement is recorded");
+        assertEquals(lastQueryId, history.getRows().get(0).getValue(0), "history and LAST_QUERY_ID() name one id");
+        assertEquals("FAILED_WITH_ERROR", history.getRows().get(0).getValue(1));
     }
 
     private void assertTrue(final boolean condition) {

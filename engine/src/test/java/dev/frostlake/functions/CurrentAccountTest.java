@@ -191,4 +191,20 @@ public class CurrentAccountTest extends BaseDatabaseTest {
         logger.info("Upper case account id: {}", rs.getRows().get(0).getValue(0));
         customEngine.shutdown();
     }
+
+    /** The function takes no argument: one is one too many, a NULL as any other, and what it answers is never NULL. */
+    @Test
+    public void anArgumentIsOneTooMany() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_ACCOUNT(1)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_ACCOUNT(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_ACCOUNT(null)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_ACCOUNT(NULL)"));
+        assertEquals(
+            "[false]",
+            StatementAnswers.firstRowOf(engine, "SELECT CURRENT_ACCOUNT() IS NULL").toString());
+    }
 }

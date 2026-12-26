@@ -46,7 +46,7 @@
         <dependency>
             <groupId>tools.jackson.core</groupId>
             <artifactId>jackson-databind</artifactId>
-            <version>3.3.0</version>
+            <version>3.3.1</version>
             <scope>compile</scope>
         </dependency>
 
@@ -98,7 +98,7 @@
         <dependency>
             <groupId>net.snowflake</groupId>
             <artifactId>snowflake-jdbc</artifactId>
-            <version>4.4.1</version>
+            <version>4.4.2</version>
             <scope>test</scope>
         </dependency>
 
@@ -164,6 +164,11 @@
                     -->
                     <argLine>-Dpolyglot.engine.WarnInterpreterOnly=false --add-opens=java.base/java.nio=ALL-UNNAMED</argLine>
                     <excludedGroups>${perf.excludedGroups}</excludedGroups>
+                    <!-- The tests' log is kept to a size (see CappedTestLogProvider). -->
+                    <systemPropertyVariables>
+                        <slf4j.provider>dev.frostlake.CappedTestLogProvider</slf4j.provider>
+                        <slf4j.internal.verbosity>WARN</slf4j.internal.verbosity>
+                    </systemPropertyVariables>
                 </configuration>
             </plugin>
             <!-- Publish a test-jar so the perf-tests module can reuse BaseDatabaseTest and other

@@ -30,11 +30,11 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
 
     @Test
     public void aReturnThatDoesNotCompile() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -43,7 +43,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED SQL compilation error: error line 1 at position 4 | Invalid argument types for function '+': "
                 + "(VARCHAR(1), BOOLEAN)",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -52,7 +52,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED SQL compilation error: error line 1 at position 4 | Invalid argument types for function '+': "
                 + "(VARCHAR(1), BOOLEAN)",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -61,7 +61,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED SQL compilation error: error line 1 at position 0 | too many arguments for function [UPPER(1,"
                 + " 2)] expected 1, got 2",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -70,7 +70,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED SQL compilation error: error line 1 at position 0 | too many arguments for function [UPPER(1,"
                 + " 2)] expected 1, got 2",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -78,7 +78,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 13 | invalid identifier 'NOSUCH'",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -86,7 +86,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : Division by zero",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -95,7 +95,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : Numeric value 'x' "
                 + "is not recognized",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -108,11 +108,11 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
 
     @Test
     public void branchesLaterLinesAndCallers() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -122,7 +122,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED SQL compilation error: error line 1 at position 4 | Invalid argument types for function '+': "
                 + "(VARCHAR(1), BOOLEAN)",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -131,7 +131,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 25 : Numeric value 'a' "
                 + "is not recognized",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "REFUSED Unsupported expression for Snowscript UDF: NOSUCHFN(1)",
@@ -139,7 +139,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
         assertAnswer(
             "REFUSED SQL compilation error: | Unknown function F.",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -148,7 +148,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED SQL compilation error: error line 1 at position 4 | Invalid argument types for function '+': "
                 + "(VARCHAR(1), BOOLEAN)",
             "SELECT f()");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -157,7 +157,7 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
             "REFUSED SQL compilation error: error line 1 at position 4 | Invalid argument types for function '+': "
                 + "(VARCHAR(1), BOOLEAN)",
             "SELECT 1, f() FROM t");
-        answer(
+        engine.execute(
             "DROP FUNCTION IF EXISTS f()");
         assertAnswer(
             "Function F successfully created.",
@@ -170,9 +170,9 @@ public class FunctionBodyCompileRefusalAtCallTest extends MeasuredCellsTestSuppo
 
     @Test
     public void otherStatementsAndCallers() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "Function F successfully created.",

@@ -30,29 +30,29 @@ public class RoutineDeclaredWidthSpellingTest extends MeasuredCellsTestSupport {
     @Test
     public void aWidthWrittenOutIsKept() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_a() RETURNS VARCHAR(16777216) AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_b() RETURNS VARCHAR AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_c() RETURNS BINARY(8388608) AS $$TO_BINARY('41', 'HEX')$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_d() RETURNS BINARY AS $$TO_BINARY('41', 'HEX')$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_e(x VARCHAR(16777216)) RETURNS VARCHAR AS $$x$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_f(x VARCHAR) RETURNS VARCHAR(134217728) AS $$x$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_g(x BINARY(8388608)) RETURNS NUMBER AS $$1$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rw_h(x VARCHAR(10)) RETURNS VARCHAR(10) AS $$x$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE rw_p() RETURNS VARCHAR(16777216) LANGUAGE SQL AS $$BEGIN RETURN 'a'; "
                     + "END$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE rw_q(x VARCHAR(16777216)) RETURNS VARCHAR LANGUAGE SQL AS $$BEGIN "
                     + "RETURN x; END$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE rw_r() RETURNS BINARY(8388608) LANGUAGE SQL AS $$BEGIN RETURN "
                     + "TO_BINARY('41', 'HEX'); END$$");
             assertAnswer(
@@ -204,27 +204,27 @@ public class RoutineDeclaredWidthSpellingTest extends MeasuredCellsTestSupport {
                 "signature|(X VARCHAR) ;; returns|VARCHAR ;; language|SQL ;; body|x",
                 "DESCRIBE FUNCTION rw_e(VARCHAR(16777216))");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_a()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_b()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_c()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_d()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_e(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_f(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_g(BINARY)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rw_h(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS rw_p()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS rw_q(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS rw_r()");
         }
     }
@@ -232,30 +232,30 @@ public class RoutineDeclaredWidthSpellingTest extends MeasuredCellsTestSupport {
     @Test
     public void otherSpellingsOfTextAndBinary() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_a() RETURNS STRING AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_b() RETURNS TEXT AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_c() RETURNS STRING(16777216) AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_d() RETURNS VARBINARY AS $$TO_BINARY('41', 'HEX')$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_e() RETURNS BINARY(100) AS $$TO_BINARY('41', 'HEX')$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_f() RETURNS CHAR AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_g() RETURNS VARCHAR(16777216) NOT NULL AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_h(x BINARY, y STRING, z TEXT(16777216), w BINARY(100)) RETURNS "
                     + "NUMBER AS $$1$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_i() RETURNS VARCHAR(134217728) AS $$'a'$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION rv_j() RETURNS BINARY(67108864) AS $$TO_BINARY('41', 'HEX')$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE rv_p() RETURNS STRING LANGUAGE SQL AS $$BEGIN RETURN 'a'; END$$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE PROCEDURE rv_q(x BINARY(8388608), y VARCHAR) RETURNS BINARY LANGUAGE SQL AS "
                     + "$$BEGIN RETURN x; END$$");
             assertAnswer(
@@ -384,29 +384,29 @@ public class RoutineDeclaredWidthSpellingTest extends MeasuredCellsTestSupport {
                 "SELECT data_type, character_maximum_length, argument_signature FROM "
                     + "information_schema.procedures WHERE procedure_name = 'RV_Q'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_a()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_b()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_c()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_d()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_e()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_f()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_g()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_h(BINARY, VARCHAR, VARCHAR, BINARY)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_i()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS rv_j()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS rv_p()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS rv_q(BINARY, VARCHAR)");
         }
     }

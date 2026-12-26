@@ -16,7 +16,6 @@
 
 package dev.frostlake.functions.scalar;
 
-import java.time.DateTimeException;
 import java.time.LocalDate;
 import java.time.LocalDateTime;
 import java.time.LocalTime;
@@ -332,12 +331,9 @@ public final class AutoTemporalParser {
         return scaled;
     }
 
+    /** The time the four fields name, or null when they name none: asked of the numbers, never by a refusal. */
     private static LocalTime timeOf(final int hour, final int minute, final int second, final int nano) {
-        try {
-            return LocalTime.of(hour, minute, second, nano);
-        } catch (final DateTimeException outOfRange) {
-            return null;
-        }
+        return CalendarRanges.isTime(hour, minute, second, nano) ? LocalTime.of(hour, minute, second, nano) : null;
     }
 
     /**
@@ -415,11 +411,8 @@ public final class AutoTemporalParser {
         if (second < 0 || pos[0] != s.length()) {
             return null;
         }
-        try {
-            return LocalDateTime.of(date, LocalTime.of(hour, minute, second));
-        } catch (final DateTimeException outOfRange) {
-            return null;
-        }
+        final LocalTime time = timeOf(hour, minute, second, 0);
+        return time == null ? null : LocalDateTime.of(date, time);
     }
 
     /**
@@ -484,11 +477,7 @@ public final class AutoTemporalParser {
         }
         if (pos[0] >= s.length() || s.charAt(pos[0]) != ':') {
             // An hour alone: YYYY-MM-DD HH24 (documented).
-            try {
-                return LocalTime.of(hour, 0);
-            } catch (final DateTimeException outOfRange) {
-                return null;
-            }
+            return timeOf(hour, 0, 0, 0);
         }
         pos[0]++;
         final int minute = scanDigitRun(s, pos);
@@ -509,11 +498,7 @@ public final class AutoTemporalParser {
                 return null;
             }
         }
-        try {
-            return LocalTime.of(hour, minute, second, nano);
-        } catch (final DateTimeException outOfRange) {
-            return null;
-        }
+        return timeOf(hour, minute, second, nano);
     }
 
     /**
@@ -625,12 +610,9 @@ public final class AutoTemporalParser {
         return -1;
     }
 
+    /** The date the three fields name, or null when they name none: asked of the numbers, never by a refusal. */
     private static LocalDate dateOf(final int year, final int month, final int day) {
-        try {
-            return LocalDate.of(year, month, day);
-        } catch (final DateTimeException outOfRange) {
-            return null;
-        }
+        return CalendarRanges.isDate(year, month, day) ? LocalDate.of(year, month, day) : null;
     }
 
     private static boolean isDigit(final char c) {

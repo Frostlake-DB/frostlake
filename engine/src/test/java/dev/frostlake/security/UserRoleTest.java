@@ -151,12 +151,14 @@ public class UserRoleTest extends BaseDatabaseTest {
         // account: GRANT SELECT ON DATABASE fails "Invalid object type 'DATABASE' for
         // privilege 'SELECT'" (as do SELECT on SCHEMA / WAREHOUSE and INSERT on DATABASE), while USAGE
         // ON DATABASE is exactly how a database is shared.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("GRANT SELECT ON DATABASE priv_test_db TO ROLE data_reader");
-            }
-        });
+        assertEquals("SQL compilation error:\n"
+            + "Invalid object type 'DATABASE' for privilege 'SELECT'.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("GRANT SELECT ON DATABASE priv_test_db TO ROLE data_reader");
+                }
+            }).getMessage());
         engine.execute("GRANT USAGE ON DATABASE priv_test_db TO ROLE data_reader");
 
         final ResultSet grants = engine.executeQuery("SHOW GRANTS TO ROLE data_reader");

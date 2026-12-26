@@ -32,7 +32,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aBodyIsHeldToItsRuntimeVersionsJava() {
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE FUNCTION jsw11(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "HANDLER = 'H.f' AS $$ class H { public static String f(int x) { return switch (x) { case 1 -> "
                 + "\"one\"; default -> \"many\"; }; } } $$");
@@ -47,7 +48,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "one",
             "SELECT jsw17(1)");
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE FUNCTION jpt11(x VARCHAR) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "HANDLER = 'H.f' AS $$ class H { public static String f(String x) { Object o = x; if (o instanceof "
                 + "String s) { return s.strip(); } return \"?\"; } } $$");
@@ -62,7 +64,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "a",
             "SELECT jpt17(' a ')");
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE FUNCTION jtb11(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "HANDLER = 'H.f' AS $$ class H { public static String f(int x) { return \"\"\"\n   block\"\"\"; } "
                 + "} $$");
@@ -93,7 +96,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "var1",
             "SELECT jva17(1)");
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE FUNCTION jrc11(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "HANDLER = 'H.f' AS $$ class H { record P(int a) { } public static String f(int x) { return "
                 + "String.valueOf(new P(x).a()); } } $$");
@@ -108,7 +112,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1",
             "SELECT jrc17(1)");
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE FUNCTION jse11(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "HANDLER = 'H.f' AS $$ class H { sealed interface S permits A { } record A(int a) implements S { } "
                 + "public static String f(int x) { S s = new A(x); return s.toString(); } } $$");
@@ -123,7 +128,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "A[a=1]",
             "SELECT jse17(1)");
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE FUNCTION jsp11(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "HANDLER = 'H.f' AS $$ class H { public static String f(int x) { Object o = x; return switch (o) { "
                 + "case Integer i when i > 0 -> \"pos\"; default -> \"other\"; }; } } $$");
@@ -198,7 +204,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theDefaultLevelAndTheVersionsARoutineMayName() {
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE FUNCTION jsw0(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ class "
                 + "H { public static String f(int x) { return switch (x) { case 1 -> \"one\"; default -> \"many\"; "
                 + "}; } } $$");
@@ -253,7 +260,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE FUNCTION jver11(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                 + "HANDLER = 'H.f' AS $$ class H { public static String f(int x) { return "
                 + "String.valueOf(Runtime.version().feature()); } } $$");
-        answer(
+        assertEngineAnswer(
+            String.valueOf(Runtime.version().feature()),
             "SELECT jver11(1)");
         assertAnswer(
             "Function JVER17 successfully created.",
@@ -268,7 +276,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
             "Function JVER0 successfully created.",
             "CREATE OR REPLACE FUNCTION jver0(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ class "
                 + "H { public static String f(int x) { return String.valueOf(Runtime.version().feature()); } } $$");
-        answer(
+        assertEngineAnswer(
+            String.valueOf(Runtime.version().feature()),
             "SELECT jver0(1)");
         assertAnswer(
             "REFUSED SQL compilation error: | Function 'TEST_DB.TEST_SCHEMA.JSW0' does not exist or not "
@@ -279,7 +288,8 @@ public class JavaRuntimeVersionLevelTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aProcedureIsHeldToItsLevelToo() {
-        answer(
+        assertRefusedHolding(
+            "Error while compiling source: /InlineCode.java:1: ",
             "CREATE OR REPLACE PROCEDURE jpsw11() RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' PACKAGES = "
                 + "('com.snowflake:snowpark:latest') HANDLER = 'H.run' AS $$ import "
                 + "com.snowflake.snowpark_java.Session; class H { public String run(Session s) { int x = 1; return "

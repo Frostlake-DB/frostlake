@@ -10,7 +10,7 @@
       {"sql": "SELECT TO_OBJECT(NULL)", "expect": {"rows": [[null]]}}
     ]},
     {"name": "a-non-object-input-throws", "steps": [
-      {"sql": "SELECT TO_OBJECT(5)", "expect": {"error": {}}}
+      {"sql": "SELECT TO_OBJECT(5)", "expect": {"error": {"messageContains": "invalid type [TO_OBJECT(5)] for parameter 'TO_OBJECT'"}}}
     ]}
   ]
 }

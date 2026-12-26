@@ -115,9 +115,15 @@ public class PolicyAttachPrivilegeModelTest {
         asSystem();
         assertEquals("EU|secret", rows("SELECT * FROM d1.s1.t"));
         as("gov");
-        // Anything else asks MODIFY as before.
+        // Anything else finds no table the role knows, and one it knows asks MODIFY.
+        assertEquals("SQL compilation error:\nTable 'D1.S1.T' does not exist or not authorized. Your primary role GOV "
+            + "must have at least one privilege granted on TABLE D1.S1.T.",
+            refusal("ALTER TABLE d1.s1.t ADD COLUMN c INT"));
+        asSystem();
+        engine.execute("GRANT REFERENCES ON TABLE d1.s1.t TO ROLE gov");
+        as("gov");
         assertEquals("SQL access control error:\nInsufficient privileges to operate on table 'T'.",
-            refusal("ALTER TABLE d1.s1.t SET COMMENT = 'x'"));
+            refusal("ALTER TABLE d1.s1.t ADD COLUMN c INT"));
     }
 
     @Test

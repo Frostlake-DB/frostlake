@@ -22,6 +22,7 @@ import dev.frostlake.executor.SessionOutputFormats;
 import dev.frostlake.executor.SessionTimestampMapping;
 import dev.frostlake.executor.SessionWeek;
 import dev.frostlake.executor.SessionZone;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.executor.expressions.IntervalUnit;
 import dev.frostlake.executor.expressions.RawOverflowKind;
 import dev.frostlake.executor.expressions.RawRangeOverflow;
@@ -45,10 +46,11 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
-import java.time.format.DateTimeFormatter;
 import java.time.temporal.IsoFields;
 import java.time.temporal.TemporalAccessor;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 
@@ -494,8 +496,10 @@ public final class SharedFunctionHelpers {
         if (Double.isInfinite(d)) {
             return d > 0 ? "inf" : "-inf";
         }
+        // A subnormal's digits are those of its exact value, 4.940656458e-324, not its shortest text's (live-verified).
+        final Number shown = d != 0 && Math.abs(d) < Double.MIN_NORMAL ? new BigDecimal(d) : Double.valueOf(d);
         final String formatted =
-            String.format(Locale.ROOT, "%." + significantDigitsFor(decimalExponentOf(d)) + "g", d);
+            String.format(Locale.ROOT, "%." + significantDigitsFor(decimalExponentOf(d)) + "g", shown);
         final int expAt = formatted.indexOf('e');
         String mantissa = expAt < 0 ? formatted : formatted.substring(0, expAt);
         final String exponent = expAt < 0 ? "" : formatted.substring(expAt);
@@ -559,19 +563,107 @@ public final class SharedFunctionHelpers {
         final String s = v.toString().trim();
         final String sessionFormat = SessionInputFormats.date();
         if (sessionFormat != null) return LocalDate.from(sessionFormatted(s, sessionFormat, "Date"));
+        final LocalDate read = autoDate(s);
+        if (read != null) return read;
+        // Live names the TYPE it could not read the text as — "Date '...' is not recognized" —
+        // where java.time's own message says "Text '...' could not be parsed".
+        throw new RuntimeException("Date '" + s + "' is not recognized");
+    }
+
+    /**
+     * The DATE a text spells in one of the AUTO forms, or null when it spells none: a signed year, the ISO date, a
+     * string of digits as an epoch, every form {@link AutoTemporalParser} scans, then the date of an ISO timestamp. No
+     * reading is tried by catching another's refusal, so a text costs the scans it takes and nothing more.
+     *
+     * @param s the text, trimmed
+     * @return the date, or null
+     */
+    private static LocalDate autoDate(final String s) {
         if (AutoTemporalParser.startsSigned(s)) {
             final LocalDate signed = AutoTemporalParser.parseSignedDate(s);
             if (signed != null) return signed;
         } else {
-            try { return LocalDate.parse(s); } catch (final Exception ignored) {}
+            final LocalDate iso = IsoTemporalText.date(s);
+            if (iso != null) return iso;
         }
         final LocalDateTime epoch = digitEpochAtUtc(s);
         if (epoch != null) return epoch.toLocalDate();
         final LocalDate scanned = AutoTemporalParser.parseDate(s);
         if (scanned != null) return scanned;
-        // Live names the TYPE it could not read the text as — "Date '...' is not recognized" —
-        // where java.time's own message says "Text '...' could not be parsed".
-        throw new RuntimeException("Date '" + s + "' is not recognized");
+        // The ISO timestamp takes a point with no digits after it, '2026-01-01T12:34:56.', and so does its date.
+        final LocalDateTime iso = AutoTemporalParser.startsSigned(s) ? null : IsoTemporalText.dateTime(s);
+        return iso == null ? null : iso.toLocalDate();
+    }
+
+    /**
+     * Whether a text is one no reading of a DATE takes, so that its conversion can only be refused: asked by the
+     * conversions that answer NULL for such a text, ahead of the refusal they would otherwise catch. False under a
+     * session input format, which reads by its own rules.
+     *
+     * @param text the text as written
+     * @return whether the conversion to a DATE refuses it
+     */
+    public static boolean isUnreadableDateText(final String text) {
+        return SessionInputFormats.date() == null && autoDate(text.trim()) == null;
+    }
+
+    /**
+     * {@link #isUnreadableDateText} for a TIME.
+     *
+     * @param text the text as written
+     * @return whether the conversion to a TIME refuses it
+     */
+    public static boolean isUnreadableTimeText(final String text) {
+        return SessionInputFormats.time() == null && autoTime(text.trim()) == null;
+    }
+
+    /**
+     * {@link #isUnreadableDateText} for a timestamp. The zoned flavours take fewer texts than a TIMESTAMP_NTZ does,
+     * so the flavour is asked for.
+     *
+     * @param text  the text as written
+     * @param zoned whether the target is a TIMESTAMP_LTZ or a TIMESTAMP_TZ
+     * @return whether the conversion to that timestamp refuses it
+     */
+    public static boolean isUnreadableTimestampText(final String text, final boolean zoned) {
+        if (SessionInputFormats.timestamp() != null) {
+            return false;
+        }
+        final String s = text.trim();
+        if (zoned) {
+            return digitEpochAtUtc(s) == null && AutoTemporalParser.parseDateTime(s, new int[1]) == null;
+        }
+        return autoTimestamp(s, false) == null;
+    }
+
+    /**
+     * {@link #isUnreadableDateText} for the type a cast names, as {@link #toTemporalValue} reads it: false for a
+     * type that is no date, time or timestamp.
+     *
+     * @param baseTypeUpper the type's name, upper case and without its parameters
+     * @param text          the text as written
+     * @return whether the conversion to that type refuses it
+     */
+    public static boolean isUnreadableTemporalText(final String baseTypeUpper, final String text) {
+        switch (baseTypeUpper) {
+            case "DATE":
+                return isUnreadableDateText(text);
+            case "TIME":
+                return isUnreadableTimeText(text);
+            case "TIMESTAMP_LTZ":
+            case "TIMESTAMPLTZ":
+            case "TIMESTAMP_TZ":
+            case "TIMESTAMPTZ":
+                return isUnreadableTimestampText(text, true);
+            case "TIMESTAMP":
+                return isUnreadableTimestampText(text, SessionTimestampMapping.isZoned());
+            case "TIMESTAMP_NTZ":
+            case "TIMESTAMPNTZ":
+            case "DATETIME":
+                return isUnreadableTimestampText(text, false);
+            default:
+                return false;
+        }
     }
 
     /**
@@ -587,7 +679,8 @@ public final class SharedFunctionHelpers {
         }
         final VariantValue held = (VariantValue) v;
         if (held.node().isObject() || held.node().isArray()) {
-            throw new RuntimeException("Failed to cast variant value " + held.text() + " to " + target);
+            throw new RuntimeException("Failed to cast variant value " + VariantJsonText.castEchoOf(held) + " to "
+                + target);
         }
     }
 
@@ -657,10 +750,27 @@ public final class SharedFunctionHelpers {
             }
             return LocalDateTime.from(read);
         }
+        final LocalDateTime read = autoTimestamp(s, targetCarriesZone);
+        if (read != null) return read;
+        throw new RuntimeException("Timestamp '" + s + "' is not recognized");
+    }
+
+    /**
+     * The wall clock a text spells in one of the AUTO forms, or null when it spells none: the ISO timestamp, a
+     * string of digits as an epoch, then every form {@link AutoTemporalParser} scans, an offset it reads moving the
+     * instant when the target carries a zone. No reading is tried by catching another's refusal, so the texts of a
+     * column written with a space or an offset cost one scan each.
+     *
+     * @param s                 the text, trimmed
+     * @param targetCarriesZone whether an offset the text gives moves the instant to UTC
+     * @return the wall clock, or null
+     */
+    private static LocalDateTime autoTimestamp(final String s, final boolean targetCarriesZone) {
         // A signed year is a DATE's alone: '-0044-03-15' is no timestamp (live-verified), only an epoch may be signed.
         final boolean signed = AutoTemporalParser.startsSigned(s);
         if (!signed) {
-            try { return LocalDateTime.parse(s); } catch (final Exception ignored) {}
+            final LocalDateTime iso = IsoTemporalText.dateTime(s);
+            if (iso != null) return iso;
         }
         final LocalDateTime epoch = digitEpochAtUtc(s);
         if (epoch != null) return epoch;
@@ -673,9 +783,10 @@ public final class SharedFunctionHelpers {
                 ? scanned.minusMinutes(offset[0]) : scanned;
         }
         if (!signed) {
-            try { return LocalDate.parse(s).atStartOfDay(); } catch (final Exception ignored) {}
+            final LocalDate date = IsoTemporalText.date(s);
+            if (date != null) return date.atStartOfDay();
         }
-        throw new RuntimeException("Timestamp '" + s + "' is not recognized");
+        return null;
     }
 
     /**
@@ -871,15 +982,27 @@ public final class SharedFunctionHelpers {
         final String s = v.toString().trim();
         final String sessionFormat = SessionInputFormats.time();
         if (sessionFormat != null) return LocalTime.from(sessionFormatted(s, sessionFormat, "Time"));
-        final LocalTime epoch = integerStringTime(s);
-        if (epoch != null) return epoch;
-        try { return LocalTime.parse(s); } catch (final Exception ignored) {}
-        try { return LocalTime.parse(s, DateTimeFormatter.ofPattern("HH:mm")); } catch (final Exception ignored) {}
-        final LocalTime auto = AutoTemporalParser.parseTime(s);
-        if (auto != null) return auto;
+        final LocalTime read = autoTime(s);
+        if (read != null) return read;
         // Live names the TYPE it could not read the text as, exactly as the DATE and TIMESTAMP
         // readers do: 'abc'::TIME and TO_TIME('abc') are both "Time 'abc' is not recognized".
         throw new RuntimeException("Time '" + s + "' is not recognized");
+    }
+
+    /**
+     * The TIME a text spells in one of the AUTO forms, or null when it spells none: a string of digits as an epoch,
+     * the ISO time, then every form {@link AutoTemporalParser} scans; {@code 24:00} is none of them. No reading is
+     * tried by catching another's refusal.
+     *
+     * @param s the text, trimmed
+     * @return the time, or null
+     */
+    private static LocalTime autoTime(final String s) {
+        final LocalTime epoch = integerStringTime(s);
+        if (epoch != null) return epoch;
+        final LocalTime iso = IsoTemporalText.time(s);
+        if (iso != null) return iso;
+        return AutoTemporalParser.parseTime(s);
     }
 
     /**
@@ -1563,4 +1686,23 @@ public final class SharedFunctionHelpers {
         return afterPlural != null ? afterPlural.name() : singular;
     }
 
+    /**
+     * The parts of a text between a delimiter's places, the empty ones at its end too. A text may have millions of
+     * them, so a statement canceled or stopped meanwhile ends there.
+     *
+     * @param text      the text
+     * @param delimiter the delimiter, not empty
+     * @return the parts, the text itself where the delimiter is not in it
+     */
+    public static List<String> splitAt(final String text, final String delimiter) {
+        final List<String> parts = new ArrayList<>();
+        int from = 0;
+        for (int at = text.indexOf(delimiter); at >= 0; at = text.indexOf(delimiter, from)) {
+            StatementCancellation.tick();
+            parts.add(text.substring(from, at));
+            from = at + delimiter.length();
+        }
+        parts.add(text.substring(from));
+        return parts;
+    }
 }

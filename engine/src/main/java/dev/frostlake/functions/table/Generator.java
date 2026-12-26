@@ -90,7 +90,8 @@ public class Generator extends TableFunction {
             if (rowCount != null) {
                 // Generate specified number of rows
                 for (long i = 0; i < rowCount.longValue(); i++) {
-                    rows.add(new Row(new ArrayList<>()));
+                    StatementCancellation.tick();
+                    rows.add(QueryMemory.chargeShared(new Row(new ArrayList<>())));
                 }
             }
             return new ResultSet(columns, rows);
@@ -100,7 +101,7 @@ public class Generator extends TableFunction {
         long generated = 0;
         while ((rowCount == null || generated < rowCount.longValue()) && generated < MAX_ROWS
                 && System.currentTimeMillis() < endTime) {
-            rows.add(QueryMemory.charged(new Row(new ArrayList<>())));
+            rows.add(QueryMemory.chargeShared(new Row(new ArrayList<>())));
             generated++;
 
             // Add small sleep to prevent infinite loop in very short time limits; the statement's timeout or

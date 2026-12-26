@@ -207,4 +207,24 @@ public class StreamLockWaitTest extends BaseDatabaseTest {
         say("B", "BEGIN");
         assertEquals("1", say("B", "BEGIN LET rs RESULTSET := (SELECT COUNT(*) AS n FROM s4); RETURN TABLE(rs); END"));
     }
+
+    @Test
+    public void aReadThroughAViewInATransactionWaitsAsOneOfTheStreamDoes() {
+        say("A", "CREATE OR REPLACE VIEW v4 AS SELECT id FROM s4");
+        say("A", "CREATE OR REPLACE VIEW w4 AS SELECT id FROM v4");
+        say("A", "BEGIN");
+        assertEquals("1", say("A", "SELECT id FROM s4"));
+        say("B", "ALTER SESSION SET LOCK_TIMEOUT = 1");
+        say("B", "BEGIN");
+        assertEquals(LOCKED + "limited to 1 seconds.", say("B", "SELECT id FROM v4"));
+        assertEquals(LOCKED + "limited to 1 seconds.", say("B", "SELECT id FROM w4"));
+        say("A", "COMMIT");
+        // And it holds the stream against the others.
+        assertEquals("1", say("B", "SELECT id FROM w4"));
+        say("A", "ALTER SESSION SET LOCK_TIMEOUT = 1");
+        assertEquals(LOCKED + "limited to 1 seconds.", say("A", "INSERT INTO sink4 SELECT id FROM s4"));
+        say("B", "COMMIT");
+        say("A", "DROP VIEW IF EXISTS w4");
+        say("A", "DROP VIEW IF EXISTS v4");
+    }
 }

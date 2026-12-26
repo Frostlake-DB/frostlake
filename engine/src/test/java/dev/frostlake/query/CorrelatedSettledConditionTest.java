@@ -15,17 +15,20 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A condition the relations' statistics settle is folded to its answer wherever it stands, so the outer name
- * inside it correlates nothing: a disjunct that never holds, a conjunct that always does, the element of an
- * IN list the subject never equals, the condition of an IFF or a CASE, a comparison in the select list. Over
- * tt.id holding 1 and 2 and fz.id holding 5 and 7, {@code tt.id = fz.id OR tt.id = 1} reads tt alone. A
- * condition the statistics leave open, or the outer row read beside it, keeps the refusal. Every cell is
- * live-verified.
+ * A correlated subquery is computed for each outer row whether or not the relations' values settle the condition that
+ * reads the outer name: a disjunct that never holds, a conjunct that always does, the element of an IN list the subject
+ * never equals, the condition of an IFF or a CASE, a comparison in the select list. Over tt.id holding 1 and 2 and
+ * fz.id holding 5 and 7, {@code tt.id = fz.id OR tt.id = 1} keeps the row of tt.id 1 for every outer row. A value's
+ * subquery answering several rows for one fails, {@code SUBQUERY EXECUTION ERROR: Produced more than one row}. The
+ * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSettledConditionTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -105,26 +108,27 @@ public class CorrelatedSettledConditionTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT MAX(value) FROM tt WHERE tt.id IN (fz.id, 1)) AS x FROM fz ORDER BY id",
                 "5|A ;; 7|A"},
             {"SELECT id, (SELECT value FROM tt WHERE tt.id < fz.id OR tt.id = 1) AS x FROM fz ORDER BY id",
-                "REFUSED Single-row subquery returns more than one row."},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = fz.id OR tt.id = 1 OR tt.id = 2) AS x FROM fz "
                 + "ORDER BY id",
-                "REFUSED Single-row subquery returns more than one row."},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
         });
     }
 
     @Test
-    public void aConditionLeftOpenKeepsTheRefusal() {
+    public void aConditionLeftOpenIsAnswered() {
         assertCells(new String[][] {
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = fz.id OR tt.value = fz.id::VARCHAR) AS x FROM fz "
                 + "ORDER BY id",
-                unsupportedAt(12)},
+                "5|null ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id OR g.id = 5) AS x FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|50 ;; 7|50", ENGINE_ONLY},
             {"SELECT id, (SELECT value || fz.id FROM tt WHERE tt.id = fz.id OR tt.id = 1) AS x FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|A5 ;; 7|A7", ENGINE_ONLY},
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = 1 AND fz.id > 5) AS x FROM fz ORDER BY id",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id IN (fz.id, 5)) AS x FROM fz ORDER BY id", unsupportedAt(12)},
+                "5|null ;; 7|A", ENGINE_ONLY},
+            {"SELECT id, (SELECT v FROM g WHERE g.id IN (fz.id, 5)) AS x FROM fz ORDER BY id",
+                "5|50 ;; 7|50", ENGINE_ONLY},
         });
     }
 }

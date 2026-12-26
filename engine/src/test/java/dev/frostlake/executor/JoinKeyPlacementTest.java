@@ -25,8 +25,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * An equality between a column of each side keys a join's hash path wherever the column sits: in a relation an
  * earlier join merged into the left side, written bare or qualified, and on either side of a self-join, each alias
- * reading its own copy of the table. A bare USING key does not key a later join, since it reads the first non-NULL
- * of its copies rather than one column. The answers are live's; how the join ran is the embedded engine's own plan.
+ * reading its own copy of the table. A bare USING key keys a later join by its value, the first non-NULL of its
+ * copies, rather than by one column. The answers are live's; how the join ran is the embedded engine's own plan.
  */
 public class JoinKeyPlacementTest extends BaseDatabaseTest {
 
@@ -72,7 +72,7 @@ public class JoinKeyPlacementTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aBareUsingKeyDoesNotKeyALaterJoin() {
+    public void aBareUsingKeyKeysALaterJoinByItsValue() {
         engine.execute("CREATE TABLE ua (k INT)");
         engine.execute("INSERT INTO ua VALUES (1), (2)");
         engine.execute("CREATE TABLE ub (k INT)");
@@ -80,9 +80,9 @@ public class JoinKeyPlacementTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE uc (ck INT)");
         engine.execute("INSERT INTO uc VALUES (1), (2), (3)");
         assertEquals("2", count("SELECT COUNT(*) FROM ua RIGHT JOIN ub USING (k) JOIN uc ON k = uc.ck",
-            "INNER JOIN[joined x UC ON k = uc.ck]"));
+            "INNER JOIN[joined x UC ON k = uc.ck | HASH K=CK]"));
         assertEquals("3", count("SELECT COUNT(*) FROM ua FULL JOIN ub USING (k) JOIN uc ON k = uc.ck",
-            "INNER JOIN[joined x UC ON k = uc.ck]"));
+            "INNER JOIN[joined x UC ON k = uc.ck | HASH K=CK]"));
     }
     @Test
     public void aNullSafeEqualityKeysTheJoin() {

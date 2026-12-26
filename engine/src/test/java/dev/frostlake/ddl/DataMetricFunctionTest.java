@@ -39,22 +39,34 @@ public class DataMetricFunctionTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE dm_t (id NUMBER, txt VARCHAR, d DATE)");
     }
 
+    /** One line per metric attached to the table: its name, the columns it reads and the cell asked for. */
+    private String attached(final String column) {
+        return rowsInAnyOrder(engine.executeQuery("SELECT METRIC_NAME, REF_ARGUMENTS, " + column
+            + " FROM TABLE(INFORMATION_SCHEMA.DATA_METRIC_FUNCTION_REFERENCES("
+            + "REF_ENTITY_NAME => 'dm_t', REF_ENTITY_DOMAIN => 'TABLE'))"));
+    }
+
     @Test
     public void aColumnMetricAttachesToItsColumn() {
         engine.execute("ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (id)");
         engine.execute("ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (txt)");
+        assertEquals("NULL_COUNT|[{\"domain\":\"COLUMN\",\"name\":\"ID\"}]|DM_T ;;"
+            + " NULL_COUNT|[{\"domain\":\"COLUMN\",\"name\":\"TXT\"}]|DM_T",
+            attached("REF_ENTITY_NAME"));
     }
 
     /** The table-level metrics take no column at all. */
     @Test
     public void aTableMetricTakesNoColumns() {
         engine.execute("ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.ROW_COUNT ON ()");
+        assertEquals("ROW_COUNT|[]|DM_T", attached("REF_ENTITY_NAME"));
     }
 
     @Test
     public void attachingTheSameMetricTwiceIsSilent() {
         engine.execute("ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (id)");
         engine.execute("ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (id)");
+        assertEquals("NULL_COUNT|[{\"domain\":\"COLUMN\",\"name\":\"ID\"}]|DM_T", attached("REF_ENTITY_NAME"));
     }
 
     @Test
@@ -98,10 +110,14 @@ public class DataMetricFunctionTest extends BaseDatabaseTest {
     @Test
     public void anAttachmentMayBeSuspendedAndResumed() {
         engine.execute("ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (id)");
+        final String before = attached("SCHEDULE_STATUS");
         engine.execute("ALTER TABLE dm_t MODIFY DATA METRIC FUNCTION"
             + " SNOWFLAKE.CORE.NULL_COUNT ON (id) SUSPEND");
+        assertEquals("NULL_COUNT|[{\"domain\":\"COLUMN\",\"name\":\"ID\"}]|SUSPENDED_BY_USER_ACTION",
+            attached("SCHEDULE_STATUS"));
         engine.execute("ALTER TABLE dm_t MODIFY DATA METRIC FUNCTION"
             + " SNOWFLAKE.CORE.NULL_COUNT ON (id) RESUME");
+        assertEquals(before, attached("SCHEDULE_STATUS"));
     }
 
     @Test
@@ -124,7 +140,10 @@ public class DataMetricFunctionTest extends BaseDatabaseTest {
     public void theScheduleAndTheMetricsLiveTogether() {
         engine.execute("ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.ROW_COUNT ON ()");
         engine.execute("ALTER TABLE dm_t SET DATA_METRIC_SCHEDULE = '60 MINUTE'");
+        // The listing tells a schedule in minutes as its cron form.
+        assertEquals("ROW_COUNT|[]|0 */1 * * * UTC", attached("SCHEDULE"));
         engine.execute("ALTER TABLE dm_t UNSET DATA_METRIC_SCHEDULE");
+        assertEquals("ROW_COUNT|[]|null", attached("SCHEDULE"));
     }
 
     /** Neither METRIC nor DATA is reserved. */

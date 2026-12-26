@@ -17,7 +17,7 @@
       {"sql": "CREATE TABLE scores (student VARCHAR, score INT)"},
       {"sql": "INSERT INTO scores VALUES ('Alice', 90), ('Alice', 85), ('Alice', 95), ('Bob', 70), ('Bob', 75), ('Charlie', 95), ('Charlie', 98)"},
       {"sql": "SELECT student, AVG(score) as avg_score FROM scores GROUP BY student HAVING AVG(score) >= 90 ORDER BY student",
-       "expect": {"rowCount": 2, "rows": [["Alice", "90"], ["Charlie", "96.500000"]], "ordered": true}}
+       "expect": {"rowCount": 2, "rows": [["Alice", "90.000000"], ["Charlie", "96.500000"]], "ordered": true}}
     ]},
     {"name": "having-with-alias", "steps": [
       {"sql": "CREATE TABLE transactions (acct_id VARCHAR, amount INT)"},

@@ -31,6 +31,13 @@ public enum Privilege {
     CREATE_WAREHOUSE,
     // The rest of what SYSADMIN and SECURITYADMIN hold on the account from the start (live-verified).
     CREATE_COMPUTE_POOL,
+    // The other creations ACCOUNTADMIN may pass on (documented).
+    CREATE_EXTERNAL_VOLUME,
+    CREATE_FAILOVER_GROUP,
+    CREATE_REPLICATION_GROUP,
+    CREATE_SHARE,
+    // What a share is granted on a database its secure views read beside its own.
+    REFERENCE_USAGE,
     APPLY_FEATURE_POLICY,
     APPLY_MAINTENANCE_POLICY,
     APPLY_MULTI_PARTY_APPROVAL_POLICY,
@@ -53,13 +60,20 @@ public enum Privilege {
     IMPERSONATE,
     MODIFY_PROGRAMMATIC_AUTHENTICATION_METHODS,
     APPLY_PROJECTION_POLICY,
+    // Applies every privacy policy of the account: what its administrators hold; no GRANT takes it.
+    APPLY_PRIVACY_POLICY,
+    // Adds every storage lifecycle policy of the account to a table, and drops it (documented).
+    APPLY_STORAGE_LIFECYCLE_POLICY,
     APPLY_TAG,
     EXECUTE_TASK,
     EXECUTE_MANAGED_TASK,
     EXECUTE_ALERT,
     EXECUTE_MANAGED_ALERT,
     IMPORT_SHARE,
+    IMPORT_LISTING,
     MANAGE_GRANTS,
+    // Attaches tables to an interactive warehouse and detaches them (documented).
+    MANAGE_ATTACHED_TABLES,
     MANAGE_CALLER_GRANTS,
     MONITOR_EXECUTION,
     MONITOR_USAGE,

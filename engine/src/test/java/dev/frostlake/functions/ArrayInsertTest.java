@@ -49,4 +49,25 @@ public class ArrayInsertTest extends BaseDatabaseTest {
     public void nullArrayIsNull() {
         assertNull(scalar("SELECT ARRAY_INSERT(NULL, 0, 9)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ARRAY_INSERT(ARRAY_CONSTRUCT(1), 0)], expected 3, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_INSERT([1], 0)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ARRAY_INSERT(ARRAY_CONSTRUCT(1), 0, 2, 3)] expected 3, got 4",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_INSERT([1], 0, 2, 3)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_INSERT': (NUMBER(1,0), NUMBER(1,0), NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_INSERT(1, 0, 2)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_INSERT': (ARRAY, BOOLEAN, NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_INSERT([1], TRUE, 2)"));
+    }
 }

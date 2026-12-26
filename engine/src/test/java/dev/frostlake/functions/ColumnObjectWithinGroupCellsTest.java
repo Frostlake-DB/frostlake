@@ -403,6 +403,15 @@ public class ColumnObjectWithinGroupCellsTest extends MeasuredCellsTestSupport {
             {"SELECT LISTAGG(DISTINCT x, '|') WITHIN GROUP (ORDER BY y NOT IN (1, 2)) FROM la",
                 "REFUSED SQL compilation error: | [CAST(NOT(LA.Y IN (1, 2)) AS BOOLEAN)] is not a valid order"
                 + " by expression"},
+            {"SELECT LISTAGG(DISTINCT x, '|') WITHIN GROUP (ORDER BY b AND y > 1) FROM la",
+                "REFUSED SQL compilation error: | [CAST((CAST(LA.B AS BOOLEAN)) AND (LA.Y > 1) AS BOOLEAN)] is not a "
+                + "valid order by expression"},
+            {"SELECT LISTAGG(DISTINCT x, '|') WITHIN GROUP (ORDER BY y LIKE '1%') FROM la",
+                "REFUSED SQL compilation error: | [CAST((CAST(LA.Y AS VARCHAR(134217728))) LIKE '1%' AS BOOLEAN)] is "
+                + "not a valid order by expression"},
+            {"SELECT LISTAGG(DISTINCT x, '|') WITHIN GROUP (ORDER BY y > 1 OR b) FROM la",
+                "REFUSED SQL compilation error: | [CAST((LA.Y > 1) OR (CAST(LA.B AS BOOLEAN)) AS BOOLEAN)] is not a "
+                + "valid order by expression", ENGINE_ONLY},
             {"SELECT LISTAGG(DISTINCT x, '|') WITHIN GROUP (ORDER BY y > 1 AND g = 1) FROM la",
                 "REFUSED SQL compilation error: | [CAST((LA.Y > 1) AND (LA.G = 1) AS BOOLEAN)] is not a valid"
                 + " order by expression"},

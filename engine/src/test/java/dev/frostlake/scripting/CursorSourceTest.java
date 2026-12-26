@@ -30,7 +30,7 @@ public class CursorSourceTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNameThatIsNoResultSet() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 21 | invalid identifier 'NOSUCH_RS'",
@@ -91,7 +91,7 @@ public class CursorSourceTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theWordShowAndOtherStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 21 | invalid identifier 'SHOW'",
@@ -110,7 +110,7 @@ public class CursorSourceTest extends MeasuredCellsTestSupport {
     @Test
     public void inAProcedureAndAcrossBlocks() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t1 (a INT)");
             assertAnswer(
                 "Function PC1 successfully created.",
@@ -145,9 +145,9 @@ public class CursorSourceTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 47 | invalid identifier 'NOSUCH_RS'",
                 "DECLARE x INT DEFAULT nosuch_var; c CURSOR FOR nosuch_rs; BEGIN RETURN 1; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pc1()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pc2()");
         }
     }

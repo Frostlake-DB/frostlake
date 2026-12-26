@@ -31,9 +31,9 @@ public class CalledFunctionSecretsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCallIsRefusedBeforeARowIsRead() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE SECRET nf_sec TYPE = GENERIC_STRING SECRET_STRING = 'v'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE nf_t (a NUMBER)");
         assertAnswer(
             "Function NF_SJ successfully created.",
@@ -133,9 +133,9 @@ public class CalledFunctionSecretsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void everyStatementThatCompilesACall() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE SECRET nf_sec TYPE = GENERIC_STRING SECRET_STRING = 'v'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE nf_t (a NUMBER)");
         assertAnswer(
             "Function NF_SE successfully created.",

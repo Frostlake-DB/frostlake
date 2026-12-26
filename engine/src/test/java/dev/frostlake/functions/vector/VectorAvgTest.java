@@ -73,7 +73,9 @@ public class VectorAvgTest extends BaseVectorFunctionTest {
 
     @Test
     public void nonVectorArgumentIsRejected() {
-        assertRejected("SELECT VECTOR_AVG(1)");
-        assertRejected("SELECT VECTOR_AVG(id) FROM avg_rows");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_AVG': (NUMBER(1,0))",
+            "SELECT VECTOR_AVG(1)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_AVG': (NUMBER(38,0))",
+            "SELECT VECTOR_AVG(id) FROM avg_rows");
     }
 }

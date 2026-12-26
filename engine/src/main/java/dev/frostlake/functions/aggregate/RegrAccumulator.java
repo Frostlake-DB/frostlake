@@ -219,29 +219,4 @@ public class RegrAccumulator implements AggregateFunction.Accumulator, PairStati
                 return null;
         }
     }
-
-    @Override
-    public void reset() {
-        decfloatPairs.reset();
-        moments.reset();
-        exactMomentsX.reset();
-        exactMomentsY.reset();
-        scaleX = 0;
-        scaleY = 0;
-        exactProducts = BigDecimal.ZERO;
-        productsExact = true;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final RegrAccumulator o = (RegrAccumulator) other;
-        decfloatPairs.merge(o.decfloatPairs);
-        moments.merge(o.moments);
-        exactMomentsX.merge(o.exactMomentsX);
-        exactMomentsY.merge(o.exactMomentsY);
-        scaleX = Math.max(scaleX, o.scaleX);
-        scaleY = Math.max(scaleY, o.scaleY);
-        exactProducts = exactProducts.add(o.exactProducts);
-        productsExact = productsExact && o.productsExact;
-    }
 }

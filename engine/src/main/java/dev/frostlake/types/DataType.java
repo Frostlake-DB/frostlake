@@ -19,6 +19,7 @@ package dev.frostlake.types;
 import java.io.Serializable;
 
 public abstract class DataType implements Serializable {
+    private static final long serialVersionUID = 7197214341136921325L;
 
     private final String name;
     private final TypeCategory category;

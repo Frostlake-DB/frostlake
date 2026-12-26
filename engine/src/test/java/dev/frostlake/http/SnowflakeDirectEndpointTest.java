@@ -46,6 +46,7 @@ import tools.jackson.databind.node.ObjectNode;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotSame;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assumptions.assumeFalse;
@@ -135,10 +136,12 @@ public class SnowflakeDirectEndpointTest {
     @Test
     public void anEngineRegisteredAnewUnderTheNameGetsANewEndpoint() {
         final String name = directName();
+        DatabaseDriver.directEngine(name);
         final SnowflakeDirectEndpoint first = keep(SnowflakeDirectEndpoint.direct(name));
         final String token = login(first);
         final DatabaseEngine replaced = DatabaseDriver.unregisterDirectEngine(name);
         replaced.shutdown();
+        DatabaseDriver.directEngine(name);
 
         final SnowflakeDirectEndpoint second = keep(SnowflakeDirectEndpoint.direct(name));
 
@@ -152,6 +155,7 @@ public class SnowflakeDirectEndpointTest {
     @Test
     public void closingEndsTheSessionsAndLeavesTheEngineRunning() throws SQLException {
         final String name = directName();
+        DatabaseDriver.directEngine(name);
         final SnowflakeDirectEndpoint endpoint = SnowflakeDirectEndpoint.direct(name);
         final String token = login(endpoint);
         run(endpoint, token, "CREATE DATABASE kept_db");
@@ -165,6 +169,48 @@ public class SnowflakeDirectEndpointTest {
         assertNotSame(endpoint, next);
         assertEquals("0", run(next, login(next), "SELECT COUNT(*) FROM kept_db.PUBLIC.kept").path("rowset").path(0).path(0)
             .asString());
+    }
+
+    @Test
+    public void aNameNoEngineIsRegisteredUnderIsRefusedAndCreatesNone() {
+        final String name = directName();
+        final String known = directName();
+        DatabaseDriver.directEngine(known);
+        final SnowflakeDirectEndpoint endpoint = SnowflakeDirectEndpoint.direct(name);
+
+        final ObjectNode body = MAPPER.createObjectNode();
+        body.putObject("data").put("LOGIN_NAME", "frostlake");
+        final JsonNode refused = post(endpoint, "/session/v1/login-request", null, body);
+
+        assertFalse(refused.path("success").asBoolean());
+        assertEquals("390100", refused.path("code").asString());
+        assertEquals("08001", refused.path("data").path("sqlState").asString());
+        final String message = refused.path("message").asString();
+        assertTrue(message.startsWith("No Frostlake engine is registered under the name '" + name + "'"), message);
+        assertTrue(message.contains(known), message);
+        assertNull(endpoint.getEngine());
+        assertNull(DatabaseDriver.findDirectEngine(name), "no engine is created for the name");
+        assertFalse(DatabaseDriver.directEngineNames().contains(name));
+        endpoint.close();
+    }
+
+    @Test
+    public void anEngineUnregisteredLeavesItsNameRefused() {
+        final String name = directName();
+        DatabaseDriver.directEngine(name);
+        final SnowflakeDirectEndpoint first = keep(SnowflakeDirectEndpoint.direct(name));
+        final String token = login(first);
+        DatabaseDriver.unregisterDirectEngine(name).shutdown();
+
+        final SnowflakeDirectEndpoint after = SnowflakeDirectEndpoint.direct(name);
+
+        assertNotSame(first, after);
+        assertNull(after.getEngine());
+        assertEquals("390100", post(after, "/queries/v1/query-request", token, statement("SELECT 1"))
+            .path("code").asString());
+        assertEquals(EXPIRED, post(first, "/queries/v1/query-request", token, statement("SELECT 1"))
+            .path("code").asString());
+        assertNull(DatabaseDriver.findDirectEngine(name));
     }
 
     @Test

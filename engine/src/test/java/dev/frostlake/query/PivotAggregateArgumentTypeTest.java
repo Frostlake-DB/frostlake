@@ -31,9 +31,9 @@ public class PivotAggregateArgumentTypeTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
     public void flags() {
-        answer("CREATE OR REPLACE TABLE flags1459 (student VARCHAR, subject VARCHAR, ok BOOLEAN, score INT,"
+        engine.execute("CREATE OR REPLACE TABLE flags1459 (student VARCHAR, subject VARCHAR, ok BOOLEAN, score INT,"
             + " arr ARRAY)");
-        answer("INSERT INTO flags1459 SELECT 'Alice', 'Math', TRUE, 90, ARRAY_CONSTRUCT(1, 2)"
+        engine.execute("INSERT INTO flags1459 SELECT 'Alice', 'Math', TRUE, 90, ARRAY_CONSTRUCT(1, 2)"
             + " UNION ALL SELECT 'Alice', 'Art', FALSE, 70, ARRAY_CONSTRUCT(3)"
             + " UNION ALL SELECT 'Bob', 'Math', TRUE, 60, ARRAY_CONSTRUCT(4)"
             + " UNION ALL SELECT 'Bob', 'Math', FALSE, 80, ARRAY_CONSTRUCT(5)");

@@ -28,7 +28,7 @@ public class MinAccumulator implements AggregateFunction.Accumulator {
     @SuppressWarnings("unchecked")
     public void accumulate(final Object value) {
         if (value != null && value instanceof Comparable) {
-            if (min == null || ValueComparisons.compareForExtreme(value, min) < 0) {
+            if (min == null || ValueComparisons.compareForRowExtreme(value, min) < 0) {
                 min = (Comparable) value;
             }
         }
@@ -37,16 +37,4 @@ public class MinAccumulator implements AggregateFunction.Accumulator {
     @Override
     /** The value kept; a folded FLOAT in a VARIANT leaves the aggregate as a computed double (live-verified). */
     public Object getResult() { return FloatOriginNode.withoutOrigin(min); }
-
-    @Override
-    public void reset() { min = null; }
-
-    @Override
-    @SuppressWarnings("unchecked")
-    public void merge(final AggregateFunction.Accumulator other) {
-        final Comparable otherMin = ((MinAccumulator) other).min;
-        if (otherMin != null && (min == null || ValueComparisons.compareForExtreme(otherMin, min) < 0)) {
-            min = otherMin;
-        }
-    }
 }

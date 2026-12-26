@@ -17,12 +17,15 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseJdbcTest;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class DropFunctionWithParametersTest extends BaseJdbcTest {
     private static final Logger logger = LoggerFactory.getLogger(DropFunctionWithParametersTest.class);
@@ -34,22 +37,26 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE FUNCTION add_one(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'SELECT x + 1'");
 
         // Snowflake requires the signature — the bare form is a syntax error.
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP FUNCTION add_one");
                 
             }
         });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 21 unexpected '<EOF>'.", refused.getMessage());
+        assertEquals(1003, refused.getErrorCode());
 
         statement.execute("DROP FUNCTION add_one(INTEGER)");
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused2 = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT add_one(5)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function ADD_ONE.", refused2.getMessage());
+        assertEquals(2139, refused2.getErrorCode());
     }
 
     @Test
@@ -62,13 +69,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP FUNCTION multiply(INTEGER, INTEGER)");
 
         // Verify function is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT multiply(3, 4)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function MULTIPLY.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -81,13 +90,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP FUNCTION get_constant()");
 
         // Verify function is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT get_constant()");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function GET_CONSTANT.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -97,13 +108,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE FUNCTION calc_func(x INTEGER, y INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x + y'");
 
         // Try to drop with wrong parameter types - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP FUNCTION calc_func(VARCHAR, VARCHAR)");
                 
             }
         });
+        assertTrue(refused.getMessage().startsWith("SQL compilation error:\nFunction 'TEST_DB.PUBLIC.CALC_FUNC' does not exist or not authorized."), refused.getMessage());
+        assertEquals(2003, refused.getErrorCode());
     }
 
     @Test
@@ -113,13 +126,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE FUNCTION sum_func(x INTEGER, y INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'x + y'");
 
         // Try to drop with wrong number of parameters - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP FUNCTION sum_func(INTEGER)");
                 
             }
         });
+        assertTrue(refused.getMessage().startsWith("SQL compilation error:\nFunction 'TEST_DB.PUBLIC.SUM_FUNC' does not exist or not authorized."), refused.getMessage());
+        assertEquals(2003, refused.getErrorCode());
     }
 
     @Test
@@ -132,13 +147,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP FUNCTION greet(VARCHAR)");
 
         // Verify function is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT greet('Alice')");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function GREET.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -148,10 +165,18 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("CREATE FUNCTION test_func(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'SELECT x'");
 
         // Drop with IF EXISTS and parameters
-        statement.execute("DROP FUNCTION IF EXISTS test_func(INTEGER)");
+        assertEquals("TEST_FUNC successfully dropped.", dropMessage("DROP FUNCTION IF EXISTS test_func(INTEGER)"));
 
         // Try to drop again with IF EXISTS - should not fail
-        statement.execute("DROP FUNCTION IF EXISTS test_func(INTEGER)");
+        assertEquals("Drop statement executed successfully (TEST_FUNC already dropped).",
+            dropMessage("DROP FUNCTION IF EXISTS test_func(INTEGER)"));
+    }
+
+    private String dropMessage(final String sql) throws SQLException {
+        try (ResultSet rs = statement.executeQuery(sql)) {
+            assertTrue(rs.next());
+            return rs.getString(1);
+        }
     }
 
     @Test
@@ -164,13 +189,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP FUNCTION format_data(INTEGER, VARCHAR, INTEGER)");
 
         // Verify function is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT format_data(1, 'test', 1)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown function FORMAT_DATA.", refused.getMessage());
+        assertEquals(2139, refused.getErrorCode());
     }
 
     @Test
@@ -184,13 +211,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         statement.execute("DROP FUNCTION test_schema.compute(INTEGER)");
 
         // Verify function is dropped
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT test_schema.compute(5)");
                 
             }
         });
+        assertEquals("SQL compilation error:\nUnknown user-defined function TEST_SCHEMA.COMPUTE.", refused.getMessage());
+        assertEquals(2141, refused.getErrorCode());
     }
 
     @Test
@@ -198,13 +227,15 @@ public class DropFunctionWithParametersTest extends BaseJdbcTest {
         logger.info("Testing DROP FUNCTION for non-existent function with parameters");
 
         // Try to drop non-existent function - should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP FUNCTION non_existent(INTEGER, VARCHAR)");
                 
             }
         });
+        assertTrue(refused.getMessage().startsWith("SQL compilation error:\nFunction 'TEST_DB.PUBLIC.NON_EXISTENT' does not exist or not authorized."), refused.getMessage());
+        assertEquals(2003, refused.getErrorCode());
 
         // With IF EXISTS - should not fail
         statement.execute("DROP FUNCTION IF EXISTS non_existent(INTEGER, VARCHAR)");

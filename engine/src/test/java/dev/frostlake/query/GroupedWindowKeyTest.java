@@ -107,17 +107,22 @@ public class GroupedWindowKeyTest extends BaseDatabaseTest {
     /** Everything the grouping DOES leave available still reads. */
     @Test
     public void everyGroupedFormStillReads() {
-        assertEquals(2, rowCount("SELECT a, ROW_NUMBER() OVER (ORDER BY a) r FROM g GROUP BY a"));
+        assertEquals("1|1 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT a, ROW_NUMBER() OVER (ORDER BY a) r FROM g GROUP BY a")));
         assertEquals(2, rowCount("SELECT a, SUM(b) s, ROW_NUMBER() OVER (ORDER BY s) r FROM g GROUP BY a"));
-        assertEquals(2, rowCount("SELECT a, ROW_NUMBER() OVER (ORDER BY MAX(c)) r FROM g GROUP BY a"));
-        assertEquals(2, rowCount("SELECT a, LAG(a) OVER (ORDER BY a) r FROM g GROUP BY a"));
-        assertEquals(2, rowCount("SELECT a, ROW_NUMBER() OVER (ORDER BY a + 1) r FROM g GROUP BY a"));
+        assertEquals("1|1 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT a, ROW_NUMBER() OVER (ORDER BY MAX(c)) r FROM g GROUP BY a")));
+        assertEquals("1|null ;; 2|1",
+            rowsInAnyOrder(engine.executeQuery("SELECT a, LAG(a) OVER (ORDER BY a) r FROM g GROUP BY a")));
+        assertEquals("1|1 ;; 2|2",
+            rowsInAnyOrder(engine.executeQuery("SELECT a, ROW_NUMBER() OVER (ORDER BY a + 1) r FROM g GROUP BY a")));
         assertEquals(2, rowCount("SELECT a, ROW_NUMBER() OVER (ORDER BY 1) r FROM g GROUP BY a"));
     }
 
     /** An aggregate NESTED in a window argument reads it from the rows behind the grouping. */
     @Test
     public void anAggregateNestedInAWindowArgumentReads() {
-        assertEquals(2, rowCount("SELECT a, LAG(MAX(c)) OVER (ORDER BY a) r FROM g GROUP BY a"));
+        assertEquals("1|null ;; 2|200",
+            rowsInAnyOrder(engine.executeQuery("SELECT a, LAG(MAX(c)) OVER (ORDER BY a) r FROM g GROUP BY a")));
     }
 }

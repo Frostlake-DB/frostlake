@@ -28,7 +28,7 @@ public class BracedStarLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCommaAndAModifierInsideTheBraces() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected 'REPLACE'. | syntax "
@@ -163,7 +163,7 @@ public class BracedStarLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void wordsBracesAndPlacesAroundThem() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected 'x'. | syntax error "
@@ -294,7 +294,7 @@ public class BracedStarLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatStandsAfterTheComma() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 17 unexpected ','. | syntax error "
@@ -414,7 +414,7 @@ public class BracedStarLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterTheBracesAndInOtherPlaces() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected 'x'. | syntax error "

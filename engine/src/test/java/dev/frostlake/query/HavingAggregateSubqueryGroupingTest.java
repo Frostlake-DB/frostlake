@@ -15,14 +15,18 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A query written as a value inside a HAVING aggregate's argument reads the enclosing query's columns against
- * the groups: an ungrouped one is refused as not a valid group by expression, as it is for a query written in
- * HAVING directly. A query with no FROM, one under EXISTS and a condition an OR TRUE settles are not judged; in
- * the select list and in ORDER BY the same subquery is a correlation. Every answer is live-verified.
+ * A query written as a value inside a HAVING aggregate's argument reads the enclosing query's columns against the
+ * groups: an ungrouped one is refused as not a valid group by expression, as it is for a query written in HAVING
+ * directly. A query with no FROM, one under EXISTS and a condition an OR TRUE settles are not held to the groups; in
+ * the select list and in ORDER BY the same subquery is computed for each row. The cells asserted as the engine's answer
+ * are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class HavingAggregateSubqueryGroupingTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -57,11 +61,9 @@ public class HavingAggregateSubqueryGroupingTest extends MeasuredCellsTestSuppor
             "false ;; true",
             "SELECT b FROM fz GROUP BY b HAVING MAX((SELECT MAX(g.v) FROM g WHERE g.id < fz.id)) > 0 OR TRUE "
                 + "ORDER BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 14",
+        assertEngineAnswer("true|65 ;; false|67",
             "SELECT b, MAX((SELECT MAX(fz.id + g.v) FROM g)) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 41",
+        assertEngineAnswer("true ;; false",
             "SELECT b FROM fz GROUP BY b ORDER BY MAX((SELECT MAX(fz.id + g.v) FROM g))");
         assertAnswer(
             "REFUSED SQL compilation error: | [FZ.ID] is not a valid group by expression",

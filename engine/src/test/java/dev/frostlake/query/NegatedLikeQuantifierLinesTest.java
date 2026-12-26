@@ -28,7 +28,7 @@ public class NegatedLikeQuantifierLinesTest extends MeasuredCellsTestSupport {
     @Test
     public void theQuantifierAndTheListAfterIt() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'ANY'. | syntax "
@@ -54,10 +54,12 @@ public class NegatedLikeQuantifierLinesTest extends MeasuredCellsTestSupport {
                     + "error line 1 at position 25 unexpected ''x''. | syntax error line 1 at position 33 unexpected "
                     + "')'.",
                 "SELECT 'a' NOT LIKE ANY ('x', 'y') AS c");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected ''2020-01-02 "
+                    + "03:04:05''.",
                 "SELECT TIMESTAMP_NTZ '2020-01-02 03:04:05'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu(INT)");
         }
     }
@@ -65,7 +67,7 @@ public class NegatedLikeQuantifierLinesTest extends MeasuredCellsTestSupport {
     @Test
     public void otherListsAndOtherClauses() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'ANY'. | syntax "
@@ -147,11 +149,11 @@ public class NegatedLikeQuantifierLinesTest extends MeasuredCellsTestSupport {
                     + "')'.",
                 "SELECT 'a' NOT LIKE ANY ('x', 'y') FROM nb_t WHERE 'b' NOT LIKE ALL ('p', 'q')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu2(INT)");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS nb_v");
         }
     }

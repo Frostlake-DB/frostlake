@@ -8,7 +8,7 @@
       "steps": [
         {"sql": "CREATE TABLE products (id INTEGER, name VARCHAR)"},
         {"sql": "INSERT INTO products VALUES (1, 'Apple')"},
-        {"sql": "CREATE VIEW product_view AS SELECT id, name FROM products COMMENT = 'Products view'", "expect": {"error": {}}},
+        {"sql": "CREATE VIEW product_view AS SELECT id, name FROM products COMMENT = 'Products view'", "expect": {"error": {"messageContains": "syntax error"}}},
         {"sql": "CREATE VIEW product_view COMMENT = 'Products view' AS SELECT id, name FROM products"},
         {"sql": "SHOW VIEWS LIKE 'product_view'", "expect": {"rowCount": 1}}
       ]
@@ -36,7 +36,7 @@
       "steps": [
         {"sql": "CREATE TABLE items (id INTEGER, description VARCHAR)"},
         {"sql": "INSERT INTO items VALUES (1, 'Widget')"},
-        {"sql": "CREATE VIEW item_view COMMENT = 'Comment before AS' AS SELECT id, description FROM items COMMENT = 'Comment after SELECT'", "expect": {"error": {}}}
+        {"sql": "CREATE VIEW item_view COMMENT = 'Comment before AS' AS SELECT id, description FROM items COMMENT = 'Comment after SELECT'", "expect": {"error": {"messageContains": "syntax error"}}}
       ]
     },
     {
@@ -64,7 +64,10 @@
       "steps": [
         {"sql": "CREATE TABLE inventory (item VARCHAR, qty INTEGER)"},
         {"sql": "INSERT INTO inventory VALUES ('Widget', 100)"},
-        {"sql": "CREATE MATERIALIZED VIEW inv_mv COMMENT = 'Inventory snapshot' AS SELECT item, qty FROM inventory"}
+        {"sql": "CREATE MATERIALIZED VIEW inv_mv COMMENT = 'Inventory snapshot' AS SELECT item, qty FROM inventory"},
+        {"sql": "SELECT item, qty FROM inv_mv", "expect": {"rows": [["Widget", "100"]]}},
+        {"sql": "SHOW MATERIALIZED VIEWS LIKE 'INV_MV' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+        {"sql": "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["INV_MV", "Inventory snapshot"]]}}
       ]
     },
     {
@@ -72,7 +75,7 @@
       "steps": [
         {"sql": "CREATE TABLE sales (product VARCHAR, amount INTEGER)"},
         {"sql": "INSERT INTO sales VALUES ('Gadget', 500)"},
-        {"sql": "CREATE MATERIALIZED VIEW sales_mv AS SELECT product, amount FROM sales COMMENT = 'Sales snapshot'", "expect": {"error": {}}},
+        {"sql": "CREATE MATERIALIZED VIEW sales_mv AS SELECT product, amount FROM sales COMMENT = 'Sales snapshot'", "expect": {"error": {"messageContains": "syntax error"}}},
         {"sql": "CREATE MATERIALIZED VIEW sales_mv COMMENT = 'Sales snapshot' AS SELECT product, amount FROM sales"}
       ]
     },
@@ -81,7 +84,10 @@
       "steps": [
         {"sql": "CREATE TABLE metrics (metric_name VARCHAR, metric_value INTEGER)"},
         {"sql": "INSERT INTO metrics VALUES ('cpu_usage', 75)"},
-        {"sql": "CREATE MATERIALIZED VIEW metrics_mv (name, value) COMMENT = 'Metrics view' AS SELECT metric_name, metric_value FROM metrics"}
+        {"sql": "CREATE MATERIALIZED VIEW metrics_mv (name, value) COMMENT = 'Metrics view' AS SELECT metric_name, metric_value FROM metrics"},
+        {"sql": "SELECT name, value FROM metrics_mv", "expect": {"rows": [["cpu_usage", "75"]]}},
+        {"sql": "SHOW MATERIALIZED VIEWS LIKE 'METRICS_MV' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+        {"sql": "SELECT \"name\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["METRICS_MV", "Metrics view"]]}}
       ]
     },
     {

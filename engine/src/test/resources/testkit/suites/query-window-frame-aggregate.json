@@ -13,7 +13,7 @@
       {"sql": "CREATE TABLE wf (g VARCHAR, i INTEGER, x INTEGER)"},
       {"sql": "INSERT INTO wf VALUES ('a',1,10),('a',2,20),('a',3,30),('b',1,5),('b',2,7)"},
       {"sql": "SELECT g, i, AVG(x) OVER (PARTITION BY g ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS a, COUNT(x) OVER (PARTITION BY g ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS c FROM wf ORDER BY g, i",
-       "expect": {"rows": [["a",1,10,1],["a",2,15,2],["a",3,25,2],["b",1,5,1],["b",2,6,2]], "ordered": true}}
+       "expect": {"rows": [["a",1,"10.000",1],["a",2,"15.000",2],["a",3,"25.000",2],["b",1,"5.000",1],["b",2,"6.000",2]], "ordered": true}}
     ]},
     {"name": "min-and-max-over-a-sliding-rows-frame", "steps": [
       {"sql": "CREATE TABLE wf (g VARCHAR, i INTEGER, x INTEGER)"},

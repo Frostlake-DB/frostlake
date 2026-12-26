@@ -26,11 +26,11 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void valuesOverAnEmptyStage() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE ust");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FILE FORMAT ff TYPE = CSV");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE st_t (a VARCHAR)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 64 unexpected 'FIELD_DELIMITER'.",
@@ -57,9 +57,12 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
                 + "\"=\"](FORMAT_NAME, 'ff')] for table function. Table function argument is required to be a "
                 + "constant.",
             "SELECT $1 FROM @ust (FILE_FORMAT => (FORMAT_NAME = 'ff'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 49 unexpected '=>'. | syntax error line "
+                + "1 at position 57 unexpected ')'.",
             "SELECT $1 FROM @ust (FILE_FORMAT => (FORMAT_NAME => 'ff'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 37 unexpected ')'.",
             "SELECT $1 FROM @ust (FILE_FORMAT => ())");
         assertAnswer(
             "",
@@ -95,7 +98,9 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "",
             "SELECT $1 FROM @ust (FILE_FORMAT => IDENTIFIER('ff'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | File format '\"ff\"' does not exist or not authorized. Your primary "
+                + "role <ROLE> must have at least one privilege granted on FILE FORMAT \"ff\".",
             "SELECT $1 FROM @ust (FILE_FORMAT => \"ff\")");
         assertAnswer(
             "",
@@ -185,7 +190,8 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected ')'.",
             "SELECT $1 FROM @ust (FILE_FORMAT => )");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 39 unexpected 'PATTERN'.",
             "SELECT $1 FROM @ust (FILE_FORMAT => ff PATTERN => '.*')");
         assertAnswer(
             "",
@@ -208,9 +214,11 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "",
             "SELECT $1 FROM @ust (FILE_FORMAT => ff) t");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Invalid argument [FILE_FORMAT=>[unresolved function: \"=\"](TYPE, CSV)] "
+                + "for table function. Table function argument is required to be a constant.",
             "COPY INTO st_t FROM (SELECT $1 FROM @ust (FILE_FORMAT => (TYPE = CSV)))");
-        answer(
+        engine.execute(
             "COPY INTO st_t FROM (SELECT $1 FROM @ust (FILE_FORMAT => ff))");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 51 unexpected 'FIELD_DELIMITER'.",
@@ -218,7 +226,8 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 50 unexpected 'FIELD_DELIMITER'.",
             "SELECT $1 FROM '@ust' (FILE_FORMAT => (TYPE = CSV FIELD_DELIMITER = '|'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 49 unexpected 'PATTERN'.",
             "SELECT $1 FROM @ust (FILE_FORMAT => (TYPE = CSV) PATTERN => '.*')");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 48 unexpected 'field_delimiter'.",
@@ -229,16 +238,16 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
     public void filesReadThroughTheArguments() {
         // The account answers a query over a stage it ran before from its result cache, whatever the stage holds now.
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE ust");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FILE FORMAT ff TYPE = CSV");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FILE FORMAT ffp TYPE = CSV FIELD_DELIMITER = '|'");
-        answer(
+        engine.execute(
             "COPY INTO @ust/a1.csv FROM (SELECT 'p|q', 'r') FILE_FORMAT = (TYPE = CSV COMPRESSION = NONE) SINGLE "
                 + "= TRUE");
-        answer(
+        engine.execute(
             "COPY INTO @ust/b2.csv FROM (SELECT 's|t', 'u') FILE_FORMAT = (TYPE = CSV COMPRESSION = NONE) SINGLE "
                 + "= TRUE");
         assertAnswer(
@@ -508,12 +517,15 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
                 + "\"||\"]([unresolved function: \"||\"]('a', 'b'), 'c')] for table function. Table function "
                 + "argument is required to be a constant.",
             "SELECT $1, $2 FROM @ust (FILE_FORMAT => 'a' || 'b' || 'c') ORDER BY 1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected ','.",
             "SELECT $1, $2 FROM @ust (,) ORDER BY 1");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 44 unexpected ','.",
             "SELECT $1, $2 FROM @ust (FILE_FORMAT => ff, , PATTERN => '.*') ORDER BY 1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected '=>'. | syntax error line "
+                + "1 at position 30 unexpected ')'.",
             "SELECT $1, $2 FROM @ust (=> ff) ORDER BY 1");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected '=>'.",
@@ -546,9 +558,9 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void howAValueThatIsNoConstantIsTold() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STAGE ust");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FILE FORMAT ff TYPE = CSV");
         assertAnswer(
             "REFUSED SQL compilation error: | Invalid argument [FILE_FORMAT=>X IN ([unresolved function: \"+\"](1,"
@@ -663,7 +675,9 @@ public class StageQueryArgumentsTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Invalid argument [FILE_FORMAT=>TO_TIME('01:02:03')] for table "
                 + "function. Table function argument is required to be a constant.",
             "SELECT $1 FROM @ust (FILE_FORMAT => TIME '01:02:03')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Invalid argument [FILE_FORMAT=>TO_TIMESTAMP('2024-01-01 00:00:00')] for "
+                + "table function. Table function argument is required to be a constant.",
             "SELECT $1 FROM @ust (FILE_FORMAT => TIMESTAMP '2024-01-01 00:00:00')");
         assertAnswer(
             "REFUSED SQL compilation error: | Schema 'TEST_DB.X' does not exist or not authorized. Your primary "

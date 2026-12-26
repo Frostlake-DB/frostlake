@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.file;
 
+import dev.frostlake.functions.StatementAnswers;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -82,5 +83,18 @@ public class FlGetStageFileUrlTest extends StagedFileTestSupport {
         return "TRY_TO_FILE(OBJECT_CONSTRUCT('RELATIVE_PATH', 'x.txt', 'SIZE', 1,"
             + " 'LAST_MODIFIED', '" + LAST_MODIFIED + "', 'CONTENT_TYPE', 'text/plain', 'ETAG', 'e1',"
             + " '" + field + "', '" + url + "'))";
+    }
+
+    /** The function reads one file: none is too few and two are too many, each counted with its echo. */
+    @Test
+    public void theFileIsItsOneArgument() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [FL_GET_STAGE_FILE_URL()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT FL_GET_STAGE_FILE_URL()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [FL_GET_STAGE_FILE_URL(null, null)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT FL_GET_STAGE_FILE_URL(NULL, NULL)"));
     }
 }

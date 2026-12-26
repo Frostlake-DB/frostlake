@@ -189,7 +189,9 @@ final class PlanEcho {
      * A sort key as live's PLAN holds it: {@link #printPlanned}, and a key that is a predicate cast to the BOOLEAN it
      * sorts by, {@code CAST(LA.Y > 1 AS BOOLEAN)}, {@code CAST(LA.Y IN (1, 2) AS BOOLEAN)}, {@code CAST((LA.Y >= 1)
      * AND (LA.Y <= 2) AS BOOLEAN)} for a BETWEEN; a key of the logical vocabulary alone - a BOOLEAN column, a NOT of
-     * one - stays uncast (live-verified). A text that will not re-parse prints as written.
+     * one - stays uncast, and an operand the predicate converts is cast in it, {@code (CAST(LA.B AS BOOLEAN)) AND
+     * (LA.Y > 1)}, {@code (CAST(LA.Y AS VARCHAR(134217728))) LIKE '1%'}. A text that will not re-parse
+     * prints as written.
      *
      * @param key the sort key
      * @return its plan text
@@ -202,8 +204,46 @@ final class PlanEcho {
         } catch (final RuntimeException notAnExpression) {
             return written;
         }
-        final String planned = printPlanned(key);
+        final String converted = convertedOperands(parsed);
+        final String planned = converted != null ? converted : printPlanned(key);
         return isPredicateKey(parsed) && !isLogical(parsed) ? "CAST(" + unwrapped(planned) + " AS BOOLEAN)" : planned;
+    }
+
+    /**
+     * A predicate whose operand is a column it converts, as the plan holds it: an AND or an OR of a BOOLEAN column and
+     * a condition the plan spells out, and a LIKE over a number. Null for any other expression.
+     */
+    private String convertedOperands(final Expression key) {
+        if (!(key instanceof BinaryOperationExpression)) {
+            return null;
+        }
+        final BinaryOperationExpression predicate = (BinaryOperationExpression) key;
+        final Expression left = predicate.getLeft();
+        final Expression right = predicate.getRight();
+        try {
+            if (predicate.getOperator() == BinaryOperator.LIKE) {
+                return left instanceof ColumnReferenceExpression && String.valueOf(typeText(left)).startsWith("NUMBER")
+                    ? "(CAST(" + printer.plannedText(left) + " AS VARCHAR(134217728))) LIKE "
+                        + printer.plannedText(right) : null;
+            }
+            final boolean leftConverted = left instanceof ColumnReferenceExpression && isLogical(left)
+                && isSpelledOutPredicate(right);
+            final boolean rightConverted = right instanceof ColumnReferenceExpression && isLogical(right)
+                && isSpelledOutPredicate(left);
+            if (predicate.getOperator() != BinaryOperator.AND && predicate.getOperator() != BinaryOperator.OR
+                    || !leftConverted && !rightConverted) {
+                return null;
+            }
+            return operandText(left, leftConverted) + " " + predicate.getOperator().name() + " "
+                + operandText(right, rightConverted);
+        } catch (final RuntimeException unprintable) {
+            return null;
+        }
+    }
+
+    private String operandText(final Expression operand, final boolean converted) {
+        final String planned = printer.plannedText(operand);
+        return converted ? "(CAST(" + planned + " AS BOOLEAN))" : "(" + unwrapped(planned) + ")";
     }
 
     /** Whether a sort key is a predicate: a comparison, an IS NULL, an IN, a BETWEEN, or a NOT, AND or OR. */
@@ -568,6 +608,48 @@ final class PlanEcho {
         return text.append(')').toString();
     }
 
+    /**
+     * A WINDOW call as live's PLAN holds it, OVER clause and all: the call through {@link #printPlanned} - a cast
+     * written with {@code ::} is the conversion the plan runs, {@code SUM(SUM(TO_NUMBER(FY.S))) OVER ()} - and each
+     * partition and sort key through {@link #printPlannedValue}, a predicate cast to the BOOLEAN it yields
+     * (live-verified). A call that will not re-parse prints as written.
+     *
+     * @param call the call
+     * @return its plan text
+     */
+    String printPlannedWindowCall(final FrostlakeParser.FunctionCallExprContext call) {
+        final String written = bareCallText(call);
+        if (written == null || written.isEmpty() || call.overClause() == null) {
+            return ParseTreeText.getOriginalText(call);
+        }
+        final String bare;
+        try {
+            bare = printer.plannedText(ExpressionEvaluator.parse(written));
+        } catch (final RuntimeException notAnExpression) {
+            return ParseTreeText.getOriginalText(call);
+        }
+        final StringBuilder text = new StringBuilder(bare).append(" OVER (");
+        final FrostlakeParser.OverClauseContext over = call.overClause();
+        if (over.partitionByClause() != null) {
+            text.append("PARTITION BY ");
+            final List<ParserRuleContext> keys = KeyContexts.partitionKeys(over.partitionByClause());
+            for (int i = 0; i < keys.size(); i++) {
+                if (i > 0) {
+                    text.append(", ");
+                }
+                text.append(printPlannedValue(keys.get(i)));
+            }
+            if (over.orderByClause() != null) {
+                text.append(' ');
+            }
+        }
+        if (over.orderByClause() != null) {
+            text.append("ORDER BY ");
+            appendSortKeys(text, over.orderByClause().orderItem(), true);
+        }
+        return text.append(')').toString();
+    }
+
     private void appendPartitionKeys(final StringBuilder text,
                                      final FrostlakeParser.PartitionByClauseContext partition) {
         final List<ParserRuleContext> keys = KeyContexts.partitionKeys(partition);
@@ -581,6 +663,11 @@ final class PlanEcho {
 
     private void appendSortKeys(final StringBuilder text,
                                 final List<FrostlakeParser.OrderItemContext> items) {
+        appendSortKeys(text, items, false);
+    }
+
+    private void appendSortKeys(final StringBuilder text,
+                                final List<FrostlakeParser.OrderItemContext> items, final boolean planned) {
         for (int i = 0; i < items.size(); i++) {
             if (i > 0) {
                 text.append(", ");
@@ -588,7 +675,7 @@ final class PlanEcho {
             final FrostlakeParser.OrderItemContext item = items.get(i);
             final boolean ascending = item.DESC() == null;
             final Boolean nullsFirst = ValueComparisons.nullsFirstFlag(item);
-            text.append(print(KeyContexts.of(item)))
+            text.append(planned ? printPlannedValue(KeyContexts.of(item)) : print(KeyContexts.of(item)))
                 .append(ascending ? " ASC NULLS " : " DESC NULLS ")
                 .append(SessionNullOrdering.nullsFirst(ascending, nullsFirst) ? "FIRST" : "LAST");
         }

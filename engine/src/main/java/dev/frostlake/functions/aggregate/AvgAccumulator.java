@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.aggregate;
 
+import dev.frostlake.executor.VariantHeldNumbers;
 import dev.frostlake.functions.AggregateFunction;
 
 import java.util.ArrayList;
@@ -56,6 +57,8 @@ public class AvgAccumulator
     @Override
     public void accumulate(final Object value) {
         if (value != null) {
+            // A date, a time or a binary value reaches an average only as a VARIANT's member, which is no number.
+            VariantHeldNumbers.requireNumber(value, "REAL");
             values.add(value);
         }
     }
@@ -67,15 +70,5 @@ public class AvgAccumulator
             return DecfloatAggregates.avg(values);
         }
         return AggregateNumerics.avg(values, approximateArgument);
-    }
-
-    @Override
-    public void reset() {
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        values.addAll(((AvgAccumulator) other).values);
     }
 }

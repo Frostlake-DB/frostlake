@@ -59,7 +59,7 @@ public class RecursiveViewShapeTest extends MeasuredCellsTestSupport {
         assertAnswer("View RV8 successfully created.",
             "CREATE OR REPLACE RECURSIVE VIEW rv8(n) AS SELECT 1 UNION ALL SELECT n + 1 FROM rv8 WHERE n < 3 "
                 + "INTERSECT SELECT 2");
-        answer("SELECT * FROM rv8 ORDER BY 1");
+        assertEngineAnswer("1 ;; 2", "SELECT * FROM rv8 ORDER BY 1");
         assertAnswer("REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.RV9' does not exist or not "
                 + "authorized. Your primary role <ROLE> must have at least one privilege granted on TABLE "
                 + "TEST_DB.TEST_SCHEMA.RV9.",
@@ -115,7 +115,7 @@ public class RecursiveViewShapeTest extends MeasuredCellsTestSupport {
         assertAnswer("View RVI successfully created.",
             "CREATE OR REPLACE RECURSIVE VIEW rvi(n) AS SELECT 1 UNION ALL (SELECT n + 1 FROM rvi WHERE n < 3 "
                 + "INTERSECT SELECT 2)");
-        answer("SELECT COUNT(*) FROM rvi");
+        assertEngineAnswer("2", "SELECT COUNT(*) FROM rvi");
         assertAnswer("View RVJ successfully created.",
             "CREATE OR REPLACE RECURSIVE VIEW rvj(n) AS SELECT 1 INTERSECT SELECT 1 UNION ALL SELECT n + 1 FROM rvj "
                 + "WHERE n < 3");

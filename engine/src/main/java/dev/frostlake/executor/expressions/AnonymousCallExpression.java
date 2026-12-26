@@ -30,16 +30,38 @@ import java.util.List;
 public class AnonymousCallExpression extends ExecuteImmediateExpression {
 
     private final String unknownRoutine;
+    private final String callText;
+    private final List<Integer> places;
 
     /**
      * @param callText       the CALL statement, a {@code ?} where each argument's value goes
      * @param arguments      the arguments' values in order
+     * @param places         where each argument's {@code ?} stands in the statement
      * @param unknownRoutine the refusal of a call of another routine, or null
      */
     public AnonymousCallExpression(final String callText, final List<Expression> arguments,
-                                   final String unknownRoutine) {
+                                   final List<Integer> places, final String unknownRoutine) {
         super(new LiteralExpression(callText, LiteralType.STRING), arguments);
         this.unknownRoutine = unknownRoutine;
+        this.callText = callText;
+        this.places = places;
+    }
+
+    /**
+     * The statement with each argument's value converted to the type the argument has, so that the CALL is matched by
+     * the arguments' types as one written with them is: a DATE is no INT argument, whatever text its value reads.
+     *
+     * @param types a type per argument as a cast writes it, null for a text's or an unknown one
+     * @return the statement
+     */
+    String typedCallText(final List<String> types) {
+        final StringBuilder typed = new StringBuilder(callText);
+        for (int i = places.size() - 1; i >= 0; i--) {
+            if (types.get(i) != null) {
+                typed.insert(places.get(i).intValue() + 1, "::" + types.get(i));
+            }
+        }
+        return typed.toString();
     }
 
     /**

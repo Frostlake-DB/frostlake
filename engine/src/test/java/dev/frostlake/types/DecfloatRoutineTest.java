@@ -21,8 +21,8 @@ import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
 /**
- * DECFLOAT through routines and writes (live-verified): a DECFLOAT parameter takes a DECFLOAT argument only, a
- * NUMBER, a FLOAT, a text and an untyped NULL refused; DECFLOAT is a return-type family of its own; Java, Python
+ * DECFLOAT through routines and writes (live-verified): a DECFLOAT parameter takes a DECFLOAT, a NUMBER, a FLOAT,
+ * a text and an untyped NULL, converted as the value arrives; DECFLOAT is a return-type family of its own; Java, Python
  * and Scala routines refuse it in their signatures; scripting keeps it exact; and a FLOAT written into a DECFLOAT
  * column keeps 18 significant digits, where a cast keeps the exact binary value.
  */
@@ -40,31 +40,24 @@ public class DecfloatRoutineTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE FUNCTION df_sql(x DECFLOAT) RETURNS DECFLOAT LANGUAGE SQL AS 'x + 1'");
         assertCells(new String[][] {
             {"SELECT df_f(1.5)::VARCHAR",
-                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'DF_F': (NUMBER(2,1))"},
+                "1.5"},
             {"SELECT df_f(1::DECFLOAT / 3)::VARCHAR, SYSTEM$TYPEOF(df_f(1::DECFLOAT))",
                 "3.3333333333333333333333333333333333333e-1|DECFLOAT(38)[DECFLOAT18]"},
             {"SELECT df_sql(1::DECFLOAT / 3)::VARCHAR, SYSTEM$TYPEOF(df_sql(1::DECFLOAT))",
                 "1.3333333333333333333333333333333333333|DECFLOAT(38)[DECFLOAT18]"},
             {"SELECT df_sql(1.5)",
-                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'DF_SQL': (NUMBER(2,1))"},
+                "2.5"},
             {"SELECT df_sql('1.5')",
-                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'DF_SQL': (VARCHAR(3))"},
+                "2.5"},
             {"SELECT df_sql(1.5::FLOAT)",
-                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'DF_SQL': (FLOAT)"},
+                "2.5"},
             {"SELECT df_sql(NULL)::VARCHAR",
-                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
-                + "'DF_SQL': (NULL)"},
+                "null"},
             {"CALL df_p(1.5)",
-                "REFUSED SQL compilation error: error line 0 at position -1 | Invalid argument types for function "
-                + "'DF_P': (NUMBER(2,1))"},
+                "1.5"},
             {"CALL df_p(1::DECFLOAT / 3)", "0.33333333333333333333333333333333333333"},
             {"CALL df_q(1.5)",
-                "REFUSED SQL compilation error: error line 0 at position -1 | Invalid argument types for function "
-                + "'DF_Q': (NUMBER(2,1))"},
+                "1.5 DECFLOAT(38)[DECFLOAT18]"},
             {"CALL df_q(TO_DECFLOAT('2.25'))", "2.25 DECFLOAT(38)[DECFLOAT18]"},
             {"SELECT d::VARCHAR, SYSTEM$TYPEOF(d) FROM TABLE(df_t()) ORDER BY 1",
                 "1.5|DECFLOAT(38)[DECFLOAT18] ;; 3.3333333333333333333333333333333333333e-1|DECFLOAT(38)[DECFLOAT18]"},

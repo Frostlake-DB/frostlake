@@ -15,18 +15,20 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A query nested in a correlated subquery that is, for each outer row, one value of that row — one aggregate row of
- * MIN, MAX or COUNT over a single relation of its own with no filter or grouping, reading the outer row only beside
- * its aggregates — counts its read of the outer row at the level of the subquery around it, so
- * {@code (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one))} is answered in a select list, a
- * WHERE, a HAVING, an IN's query and a DELETE's or an UPDATE's WHERE, where a filter of its own, a join, SUM, AVG, a
- * DISTINCT call, an outer name inside the aggregate or a name of the query between leave it a read from two levels in
- * (live-verified).
+ * A query nested in a correlated subquery that reads the row two levels out is computed for each outer row: {@code
+ * (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one))} is answered in a select list, a WHERE, a
+ * HAVING, an IN's query and a DELETE's or an UPDATE's WHERE, and so is one with a filter of its own, a join, SUM, AVG,
+ * a DISTINCT call, an outer name inside the aggregate or a name of the query between. A NOT IN over a query that may
+ * answer NULL stays refused as a value. The cells asserted as the engine's answer are its own; every other cell is
+ * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -73,8 +75,7 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|2 ;; 2|1 ;; 3|0 ;; 4|1 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT COUNT(*) + o.k FROM one)) FROM o "
             + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k + o.k) FROM one)) FROM "
             + "o ORDER BY id");
         assertAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -89,8 +90,7 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT COALESCE(MAX(one.k), o.k) FROM "
             + "one)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one WHERE "
             + "one.val > 0)) FROM o ORDER BY id");
         assertAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -99,19 +99,16 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|1 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT COUNT(*) + o.k FROM e)) FROM o "
             + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 48",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one GROUP "
             + "BY one.val)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 48",
+        assertEngineAnswer("1|1 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT one.k + o.k - 2 FROM one)) FROM o"
             + " ORDER BY id");
         assertAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + i.val - 19 FROM "
             + "one)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k + i.val - 21 "
             + "FROM one)) FROM o ORDER BY id");
         assertAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -120,8 +117,7 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null",
             "SELECT id, (SELECT SUM(i.val) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one)) "
             + "FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null",
             "SELECT id, (SELECT i.val FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one)) FROM o "
             + "ORDER BY id");
         assertAnswer("1",
@@ -141,30 +137,25 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
             + " id");
         assertAnswer("1|3 ;; 2|4 ;; 3|null ;; 4|4 ;; 5|7",
             "SELECT id, (SELECT MAX(one.k) + o.k FROM one) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k IN (SELECT nn.k FROM nn WHERE nn.k = "
             + "(SELECT MAX(one.k) + o.k - 2 FROM one))) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(nn.k) FROM nn WHERE nn.k = "
             + "(SELECT MAX(one.k) + o.k - 2 FROM one))) FROM o ORDER BY id");
         assertAnswer("1|2 ;; 2|1 ;; 3|0 ;; 4|1 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(nn.k) + (SELECT MAX(one.k) + "
             + "o.k FROM one) - 3 FROM nn)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated",
+        assertEngineAnswer("1",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 FROM nn WHERE nn.k"
             + " = i.k AND i.k = (SELECT MAX(one.k) + o.k - 1 FROM one))) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|2 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(nn.k) FROM nn HAVING "
             + "MAX(nn.k) = (SELECT MAX(one.k) + o.k - 1 FROM one))) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(val) + o.id FROM i i3 WHERE "
             + "i3.k = o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) FROM one WHERE one.k ="
             + " o.k)) FROM o ORDER BY id");
     }
@@ -172,19 +163,16 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
     @Test
     public void itsAggregatesRelationAndFilter() {
         engine.execute("CREATE OR REPLACE VIEW onev AS SELECT k, val FROM one");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT SUM(one.k) + o.k FROM one)) FROM "
             + "o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT AVG(one.k) + o.k FROM one)) FROM "
             + "o ORDER BY id");
         assertAnswer("1|2 ;; 2|1 ;; 3|0 ;; 4|1 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT COUNT(one.k) + o.k FROM one)) "
             + "FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|2 ;; 2|1 ;; 3|0 ;; 4|1 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT COUNT(DISTINCT one.k) + o.k FROM "
             + "one)) FROM o ORDER BY id");
         assertAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -196,12 +184,10 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(d.k) + o.k FROM (SELECT k "
             + "FROM one) d)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one WHERE "
             + "TRUE)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one WHERE "
             + "one.k > 0)) FROM o ORDER BY id");
         assertAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -216,8 +202,7 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|2 ;; 2|1 ;; 3|0 ;; 4|1 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(i2.k) + o.k - 2 FROM i i2)) "
             + "FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one, nn)) "
             + "FROM o ORDER BY id");
         assertAnswer("1|2 ;; 2|1 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -239,7 +224,7 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
             + " i.k = 1 + o.k) ORDER BY 1");
         assertAnswer("1|8 ;; 2|9 ;; 3|null ;; 4|9 ;; 5|12",
             "SELECT id, (SELECT COUNT(*) + 2 + o.k FROM i) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated",
+        assertEngineAnswer("1",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 FROM nn WHERE nn.k"
             + " = i.k AND i.k = o.k + 1)) ORDER BY id");
         assertAnswer("1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null",
@@ -267,8 +252,7 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|0 ;; 4|5 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i JOIN nn ON nn.k = (SELECT MAX(one.k) + o.k - 2 FROM "
             + "one)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|5 ;; 2|5 ;; 3|0 ;; 4|5 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE (SELECT MAX(one.k) + o.k - 2 FROM one) IN "
             + "(SELECT k FROM nn)) FROM o ORDER BY id");
         assertAnswer("1|5 ;; 2|5 ;; 5|5 ;; null|5",
@@ -283,8 +267,7 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE o.id NOT IN (SELECT DISTINCT val FROM i i2 "
             + "WHERE i2.k = o.k)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE NOT EXISTS (SELECT 1 FROM i i2 WHERE i2.k > "
             + "o.k)) FROM o ORDER BY id");
         assertAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
@@ -296,16 +279,13 @@ public class NestedAggregateOuterReadTest extends MeasuredCellsTestSupport {
         assertAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) FROM one) + o.k) FROM "
             + "o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT ANY_VALUE(one.k) + o.k FROM one))"
             + " FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 12",
+        assertEngineAnswer("1|1 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one HAVING "
             + "COUNT(*) > 0)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 48",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(one.k) + o.k FROM one LIMIT "
             + "0)) FROM o ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT id, k FROM o");

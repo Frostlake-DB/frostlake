@@ -18,10 +18,13 @@ package dev.frostlake.functions.scalar;
 
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.values.BinaryValue;
+import dev.frostlake.values.CompactNodes;
 import dev.frostlake.values.DecfloatTextNode;
 import dev.frostlake.values.DecimalOriginNode;
 import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.ScaledDecimalNode;
+import dev.frostlake.values.SharedObjects;
+import dev.frostlake.values.TextOrder;
 import dev.frostlake.values.TypedScalarNode;
 import dev.frostlake.values.TypedVectorNode;
 import dev.frostlake.values.UuidTextNode;
@@ -57,8 +60,12 @@ public final class ArrayFunctionHelper {
     private ArrayFunctionHelper() {
     }
 
-    /** Reads a fraction as a decimal, and writes a decimal with its digits in place: 0.0000001, not 1E-7. */
+    /**
+     * Reads a fraction as a decimal, and writes a decimal with its digits in place: 0.0000001, not 1E-7. The objects
+     * it makes are made to be kept (see {@link CompactNodes}): what a function builds is often a row's value.
+     */
     public static final ObjectMapper MAPPER = JsonMapper.builder()
+        .nodeFactory(CompactNodes.factory())
         .enable(JsonNodeFeature.USE_BIG_DECIMAL_FOR_FLOATS)
         .enable(StreamWriteFeature.WRITE_BIGDECIMAL_AS_PLAIN)
         .build();
@@ -205,18 +212,6 @@ public final class ArrayFunctionHelper {
      * int node and the other a long/double node). A strict {@link JsonNode#equals} distinguishes IntNode from
      * LongNode, which makes ARRAY_CONTAINS / ARRAY_REMOVE miss numeric members built by ARRAY_CONSTRUCT.
      */
-    /**
-     * The key an array function matches elements by: the element's JSON text, except that an element
-     * holding a UUID, a DECFLOAT or a DATE, TIME, timestamp or BINARY keys by its variant comparison key, since
-     * it prints as the string of its text and never equals it (ARRAY_DISTINCT keeps both, ARRAYS_OVERLAP finds
-     * no overlap — live-verified).
-     */
-    public static String elementKey(final JsonNode element) {
-        return UuidTextNode.anywhereIn(element) || DecfloatTextNode.anywhereIn(element)
-                || TypedScalarNode.anywhereIn(element)
-            ? "U:" + VariantOrder.comparisonKey(element) : element.toString();
-    }
-
     public static boolean nodesEqual(final JsonNode a, final JsonNode b) {
         // A UUID prints as the string of its text and never equals it, which only the variant key tells.
         if (UuidTextNode.anywhereIn(a) || UuidTextNode.anywhereIn(b)
@@ -304,7 +299,7 @@ public final class ArrayFunctionHelper {
             if (value.scale() > 0) {
                 return new DecimalOriginNode(stripped.setScale(0), value.scale());
             }
-            return mapper.getNodeFactory().numberNode(stripped.toBigInteger());
+            return wholeNode(mapper, stripped.toBigInteger());
         }
         // The scale the value's type gives it is kept for the one reader that shows it (see ScaledDecimalNode).
         return value.scale() > stripped.scale() ? new ScaledDecimalNode(stripped, value.scale())
@@ -329,7 +324,7 @@ public final class ArrayFunctionHelper {
             while (names.hasNext()) {
                 keys.add(names.next());
             }
-            Collections.sort(keys);
+            Collections.sort(keys, TextOrder.BY_CODE_POINT);
             final ObjectNode out = MAPPER.createObjectNode();
             for (final String key : keys) {
                 out.set(key, canonicalize(node.get(key)));
@@ -385,11 +380,23 @@ public final class ArrayFunctionHelper {
             }
             final BigDecimal stripped = DecimalText.parse(node.asText()).stripTrailingZeros();
             if (stripped.scale() <= 0) {
-                return MAPPER.getNodeFactory().numberNode(stripped.toBigInteger());
+                return wholeNode(MAPPER, stripped.toBigInteger());
             }
             return MAPPER.getNodeFactory().numberNode(stripped);
         }
         return node;
+    }
+
+    /**
+     * A whole number's node, of the class a reader of its text gives it: a value handed out before and after the
+     * text was written and read again - a checkpoint, a snapshot - is of one class.
+     */
+    private static JsonNode wholeNode(final ObjectMapper mapper, final BigInteger value) {
+        if (value.bitLength() < Integer.SIZE) {
+            return mapper.getNodeFactory().numberNode(value.intValue());
+        }
+        return value.bitLength() < Long.SIZE ? mapper.getNodeFactory().numberNode(value.longValue())
+            : mapper.getNodeFactory().numberNode(value);
     }
 
     /** Canonical JSON text for an object/array value — see {@link #canonicalize(JsonNode)}. */
@@ -403,5 +410,18 @@ public final class ArrayFunctionHelper {
      */
     public static VariantValue toCanonicalVariant(final JsonNode node) {
         return VariantValue.ofNode(canonicalize(node));
+    }
+
+    /**
+     * The canonical value of a document that is read to be kept - a staged file's record, a text PARSE_JSON reads -
+     * as {@link #toCanonicalVariant(JsonNode)} makes it, holding the objects and arrays another document kept
+     * before holds alike as that document's own (see {@link SharedObjects}). Such a part is read alone from then
+     * on; a value built from the document is built as a new one.
+     *
+     * @param node the document's tree
+     * @return the value
+     */
+    public static VariantValue toKeptVariant(final JsonNode node) {
+        return VariantValue.ofNode(SharedObjects.kept(canonicalize(node)));
     }
 }

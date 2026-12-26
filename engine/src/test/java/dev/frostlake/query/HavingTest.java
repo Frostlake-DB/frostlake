@@ -141,6 +141,7 @@ public class HavingTest extends BaseDatabaseTest {
 
         assertNotNull(rs);
         assertEquals(3, rs.getRows().size());
+        assertEquals("Books|25|2 ;; Clothing|8|1 ;; Electronics|8|2", rowsInAnyOrder(rs));
     }
 
     @Test

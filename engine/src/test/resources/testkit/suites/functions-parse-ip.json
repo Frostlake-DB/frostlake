@@ -34,7 +34,7 @@
        "expect": {"value": "{\"error\":\"Invalid IPv4 address. One or more fields is higher than 255.\"}"}}
     ]},
     {"name": "non-permissive-bad-input-throws", "steps": [
-      {"sql": "SELECT PARSE_IP('not.an.ip', 'INET')", "expect": {"error": {}}}
+      {"sql": "SELECT PARSE_IP('not.an.ip', 'INET')", "expect": {"error": {"messageContains": "Error parsing IP: invalid decimal string with non-digital input"}}}
     ]},
     {"name": "ipv6-yields-family-6", "steps": [
       {"sql": "SELECT CONTAINS(TO_VARCHAR(PARSE_IP('2001:db8::1', 'INET')::VARIANT), '\"family\":6')",

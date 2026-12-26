@@ -29,8 +29,16 @@ import java.util.Locale;
  * Represents a single query execution in the query history
  */
 public class QueryHistory {
+    /**
+     * The most characters of a statement's text the history keeps: QUERY_TEXT holds a hundred thousand characters,
+     * and a longer statement is listed cut there (documented).
+     */
+    public static final int MAX_TEXT_CHARACTERS = 100_000;
+
     private String queryId;
     private String queryText;
+    /** The hash of the whole text where {@link #queryText} is its beginning only, else null. */
+    private String wholeTextHash;
     private final String database;
     private final String schema;
     private final String warehouse;
@@ -81,7 +89,7 @@ public class QueryHistory {
         this.startSequence = SnapshotSequence.current();
         // Query ID will be set later from QueryResultCache
         this.queryId = null;
-        this.queryText = SecretLiteralMask.of(queryText);
+        list(SecretLiteralMask.of(ListedQueryText.of(queryText)));
         this.database = database;
         this.schema = schema;
         this.warehouse = warehouse;
@@ -338,6 +346,39 @@ public class QueryHistory {
         return queryId;
     }
 
+    /**
+     * A statement's text as the history lists it: from its first token where comments open it (see
+     * ListedQueryText), its secrets masked (see SecretLiteralMask).
+     *
+     * @param text the statement as written; may be null
+     * @return the listed text
+     */
+    public static String listed(final String text) {
+        return withinLimit(SecretLiteralMask.of(ListedQueryText.of(text)));
+    }
+
+    /**
+     * A text cut to the characters the history keeps of one (see {@link #MAX_TEXT_CHARACTERS}): its first hundred
+     * thousand, nothing standing for the rest. A secret is masked before the cut, so the text ends in the mask or
+     * a part of it where the cut falls inside one, never in a part of the secret.
+     *
+     * @param text a text, or null
+     * @return the text, or its beginning where it is longer
+     */
+    public static String withinLimit(final String text) {
+        if (text == null || text.length() <= MAX_TEXT_CHARACTERS
+                || text.codePointCount(0, text.length()) <= MAX_TEXT_CHARACTERS) {
+            return text;
+        }
+        return text.substring(0, text.offsetByCodePoints(0, MAX_TEXT_CHARACTERS));
+    }
+
+    /** Lists the statement under a masked text: what the history keeps of it, and the hash of all of it. */
+    private void list(final String masked) {
+        this.queryText = withinLimit(masked);
+        this.wholeTextHash = masked == null || masked.equals(this.queryText) ? null : QueryTextHash.of(masked);
+    }
+
     public String getQueryText() {
         return queryText;
     }
@@ -348,7 +389,17 @@ public class QueryHistory {
      * @param text the text it is listed under
      */
     public void listAs(final String text) {
-        this.queryText = SecretLiteralMask.of(text);
+        list(SecretLiteralMask.of(text));
+    }
+
+    /**
+     * The hash of the statement's text as written: of the listed text, and of the whole text where the history
+     * keeps only its beginning, so two long statements that begin alike are still told apart.
+     *
+     * @return the hash, or null where the statement lists no text
+     */
+    public String getQueryTextHash() {
+        return wholeTextHash != null ? wholeTextHash : QueryTextHash.of(queryText);
     }
 
     public String getDatabase() {

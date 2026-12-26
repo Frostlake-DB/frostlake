@@ -120,9 +120,41 @@ public class WalReplayFailuresTest {
     }
 
     @Test
+    public void aFailureNamesItsRecordsPlaceInTheLogBehindACheckpoint() throws IOException {
+        final DatabaseEngine first = new DatabaseEngine(walConfig(false));
+        first.execute("CREATE DATABASE w");
+        first.execute("CREATE TABLE w.PUBLIC.t (n INT)");
+        first.execute("INSERT INTO w.PUBLIC.t VALUES (1)");
+        first.checkpoint();
+        first.execute("INSERT INTO w.PUBLIC.t VALUES (2)");
+        first.shutdown();
+        final int logged;
+        final WriteAheadLog log = new WriteAheadLog(walFile);
+        try {
+            // The checkpoint's marker and the INSERT behind it stand before the record that fails.
+            logged = log.readAll().size();
+            log.appendTransaction(Collections.singletonList("INSERT INTO w.PUBLIC.missing VALUES (3)"));
+            log.appendTransaction(Collections.singletonList("INSERT INTO w.PUBLIC.t VALUES (4)"));
+        } finally {
+            log.close();
+        }
+        assertEquals(2, logged);
+        final DatabaseEngine engine = new DatabaseEngine(walConfig(false));
+        try {
+            assertEquals("1,2,4", values(engine));
+            final List<WalReplayFailure> failures = engine.getWalReplayFailures();
+            assertEquals(1, failures.size(), String.valueOf(failures));
+            assertEquals("INSERT INTO w.PUBLIC.missing VALUES (3)", failures.get(0).getStatement());
+            assertEquals(2, failures.get(0).getRecordIndex(), "counted from the log's first record, the marker");
+        } finally {
+            engine.shutdown();
+        }
+    }
+
+    @Test
     public void aStrictStartRefusesAndLeavesTheLogForTheNextStart() throws IOException {
         writeLog();
-        final long logged = Files.size(walFile);
+        final long logged = Files.size(WriteAheadLog.fileOf(walFile));
         String refusal = null;
         try {
             new DatabaseEngine(walConfig(true)).shutdown();
@@ -130,7 +162,7 @@ public class WalReplayFailuresTest {
             refusal = refused.getMessage();
         }
         assertTrue(refusal != null && refusal.contains("2 logged transaction(s)"), String.valueOf(refusal));
-        assertEquals(logged, Files.size(walFile), "the refused start leaves the log as it was");
+        assertEquals(logged, Files.size(WriteAheadLog.fileOf(walFile)), "the refused start leaves the log as it was");
 
         final DatabaseEngine lenient = new DatabaseEngine(walConfig(false));
         try {

@@ -16,9 +16,16 @@
 
 package dev.frostlake.features;
 
+import dev.frostlake.metastore.model.DynamicTableRefreshRecord;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+
+import java.time.Instant;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY lists a row for each refresh of a dynamic table, the latest
@@ -45,11 +52,25 @@ public class DynamicTableRefreshHistoryTest extends MeasuredCellsTestSupport {
             + " AS SELECT a FROM ds747");
         engine.execute("CREATE OR REPLACE DYNAMIC TABLE d747b TARGET_LAG = \'1 hour\' WAREHOUSE = " + warehouse
             + " AS SELECT a FROM d747a");
-        answer("SELECT NAME, SCHEMA_NAME, DATABASE_NAME, STATE, STATE_CODE, STATE_MESSAGE, REFRESH_TRIGGER, "
-            + "REFRESH_ACTION, TARGET_LAG_SEC, QUALIFIED_NAME, STATISTICS, LAST_COMPLETED_DEPENDENCY, "
-            + "INPUTS_WITH_CHANGED_DATA, REINIT_REASON, SECONDARY_ROLE_NAMES FROM "
-            + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME_PREFIX => 'TEST_DB.TEST_SCHEMA.D747', "
-            + "RESULT_LIMIT => 10000)) WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME, NAME");
+        assertEngineListing("D747A|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|CREATION|INCREMENTAL|3600|TEST_DB.TEST_S"
+                + "CHEMA.D747A|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":1,\"numCopi"
+                + "edRows\":0,\"numDeletedRows\":0,\"numInsertedRows\":1,\"numRemovedPartitions\":0,\"queuedTimeMs\":<"
+                + "MS>}|{}|[{\"kind\":\"TABLE\",\"name\":\"TEST_DB.TEST_SCHEMA.DS747\",\"statistics\":{\"numAddedParti"
+                + "tions\":1,\"numRegisteredRows\":1,\"numRemovedPartitions\":0,\"numUnregisteredRows\":0}}]|null|null"
+                + " ;; D747A|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|CREATION|NO_DATA|3600|TEST_DB.TEST_SCHEMA.D747"
+                + "A|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":0,\"numCopiedRows\":0"
+                + ",\"numDeletedRows\":0,\"numInsertedRows\":0,\"numRemovedPartitions\":0,\"queuedTimeMs\":<MS>}|{}|nu"
+                + "ll|null|null ;; D747B|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|CREATION|INCREMENTAL|3600|TEST_DB."
+                + "TEST_SCHEMA.D747B|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":1,\"n"
+                + "umCopiedRows\":0,\"numDeletedRows\":0,\"numInsertedRows\":1,\"numRemovedPartitions\":0,\"queuedTime"
+                + "Ms\":<MS>}|{\"data_timestamp\":\"<TIME>\",\"qualified_name\":\"TEST_DB.TEST_SCHEMA.D747A\"}|[{\"kin"
+                + "d\":\"DYNAMIC_TABLE\",\"name\":\"TEST_DB.TEST_SCHEMA.D747A\",\"statistics\":{\"numAddedPartitions\""
+                + ":1,\"numRegisteredRows\":1,\"numRemovedPartitions\":0,\"numUnregisteredRows\":0}}]|null|null",
+            "SELECT NAME, SCHEMA_NAME, DATABASE_NAME, STATE, STATE_CODE, STATE_MESSAGE, REFRESH_TRIGGER, "
+                + "REFRESH_ACTION, TARGET_LAG_SEC, QUALIFIED_NAME, STATISTICS, LAST_COMPLETED_DEPENDENCY, "
+                + "INPUTS_WITH_CHANGED_DATA, REINIT_REASON, SECONDARY_ROLE_NAMES FROM "
+                + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME_PREFIX => 'TEST_DB.TEST_SCHEMA.D747', "
+                + "RESULT_LIMIT => 10000)) WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME, NAME");
         // Each input whose data changed, with its micro-partitions since the refresh before: a table is one
         // partition while it holds rows, which the INSERT rewrites, and a refresh adds one for what it writes.
         assertAnswer("D747A|CREATION|INCREMENTAL|[{\"kind\":\"TABLE\",\"name\":\"TEST_DB.TEST_SCHEMA.DS747\","
@@ -72,11 +93,40 @@ public class DynamicTableRefreshHistoryTest extends MeasuredCellsTestSupport {
         assertAnswer("1", "INSERT INTO ds747 VALUES (2)");
         assertAnswer("2", "ALTER DYNAMIC TABLE d747b REFRESH ->> SELECT \"refreshed_dt_count\" FROM $1");
         assertAnswer("No new data", "ALTER DYNAMIC TABLE d747a REFRESH ->> SELECT \"statistics\" FROM $1");
-        answer("SELECT NAME, SCHEMA_NAME, DATABASE_NAME, STATE, STATE_CODE, STATE_MESSAGE, REFRESH_TRIGGER, "
-            + "REFRESH_ACTION, TARGET_LAG_SEC, QUALIFIED_NAME, STATISTICS, LAST_COMPLETED_DEPENDENCY, "
-            + "INPUTS_WITH_CHANGED_DATA, REINIT_REASON, SECONDARY_ROLE_NAMES FROM "
-            + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME_PREFIX => 'TEST_DB.TEST_SCHEMA.D747', "
-            + "RESULT_LIMIT => 10000)) WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME, NAME");
+        assertEngineListing("D747A|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|CREATION|INCREMENTAL|3600|TEST_DB.TEST_S"
+                + "CHEMA.D747A|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":1,\"numCopi"
+                + "edRows\":0,\"numDeletedRows\":0,\"numInsertedRows\":1,\"numRemovedPartitions\":0,\"queuedTimeMs\":<"
+                + "MS>}|{}|[{\"kind\":\"TABLE\",\"name\":\"TEST_DB.TEST_SCHEMA.DS747\",\"statistics\":{\"numAddedParti"
+                + "tions\":1,\"numRegisteredRows\":1,\"numRemovedPartitions\":0,\"numUnregisteredRows\":0}}]|null|null"
+                + " ;; D747A|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|CREATION|NO_DATA|3600|TEST_DB.TEST_SCHEMA.D747"
+                + "A|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":0,\"numCopiedRows\":0"
+                + ",\"numDeletedRows\":0,\"numInsertedRows\":0,\"numRemovedPartitions\":0,\"queuedTimeMs\":<MS>}|{}|nu"
+                + "ll|null|null ;; D747B|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|CREATION|INCREMENTAL|3600|TEST_DB."
+                + "TEST_SCHEMA.D747B|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":1,\"n"
+                + "umCopiedRows\":0,\"numDeletedRows\":0,\"numInsertedRows\":1,\"numRemovedPartitions\":0,\"queuedTime"
+                + "Ms\":<MS>}|{\"data_timestamp\":\"<TIME>\",\"qualified_name\":\"TEST_DB.TEST_SCHEMA.D747A\"}|[{\"kin"
+                + "d\":\"DYNAMIC_TABLE\",\"name\":\"TEST_DB.TEST_SCHEMA.D747A\",\"statistics\":{\"numAddedPartitions\""
+                + ":1,\"numRegisteredRows\":1,\"numRemovedPartitions\":0,\"numUnregisteredRows\":0}}]|null|null ;; "
+                + "D747A|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|MANUAL|INCREMENTAL|3600|TEST_DB.TEST_SCHEMA.D747A|"
+                + "{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":1,\"numCopiedRows\":0,"
+                + "\"numDeletedRows\":0,\"numInsertedRows\":1,\"numRemovedPartitions\":0,\"queuedTimeMs\":<MS>}|{}|[{"
+                + "\"kind\":\"TABLE\",\"name\":\"TEST_DB.TEST_SCHEMA.DS747\",\"statistics\":{\"numAddedPartitions\":1,"
+                + "\"numRegisteredRows\":2,\"numRemovedPartitions\":1,\"numUnregisteredRows\":1}}]|null|null ;; "
+                + "D747B|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|MANUAL|INCREMENTAL|3600|TEST_DB.TEST_SCHEMA.D747B|"
+                + "{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":1,\"numCopiedRows\":0,"
+                + "\"numDeletedRows\":0,\"numInsertedRows\":1,\"numRemovedPartitions\":0,\"queuedTimeMs\":<MS>}|{\"dat"
+                + "a_timestamp\":\"<TIME>\",\"qualified_name\":\"TEST_DB.TEST_SCHEMA.D747A\"}|[{\"kind\":\"DYNAMIC_TAB"
+                + "LE\",\"name\":\"TEST_DB.TEST_SCHEMA.D747A\",\"statistics\":{\"numAddedPartitions\":1,\"numRegistere"
+                + "dRows\":1,\"numRemovedPartitions\":0,\"numUnregisteredRows\":0}}]|null|null ;; "
+                + "D747A|TEST_SCHEMA|TEST_DB|SUCCEEDED|SUCCESS|null|MANUAL|NO_DATA|3600|TEST_DB.TEST_SCHEMA.D747A|{\"c"
+                + "ompilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\":0,\"numCopiedRows\":0,\"num"
+                + "DeletedRows\":0,\"numInsertedRows\":0,\"numRemovedPartitions\":0,\"queuedTimeMs\":<MS>}|{}|null|nul"
+                + "l|null",
+            "SELECT NAME, SCHEMA_NAME, DATABASE_NAME, STATE, STATE_CODE, STATE_MESSAGE, REFRESH_TRIGGER, "
+                + "REFRESH_ACTION, TARGET_LAG_SEC, QUALIFIED_NAME, STATISTICS, LAST_COMPLETED_DEPENDENCY, "
+                + "INPUTS_WITH_CHANGED_DATA, REINIT_REASON, SECONDARY_ROLE_NAMES FROM "
+                + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME_PREFIX => 'TEST_DB.TEST_SCHEMA.D747', "
+                + "RESULT_LIMIT => 10000)) WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME, NAME");
         assertAnswer("D747A|CREATION|INCREMENTAL|[{\"kind\":\"TABLE\",\"name\":\"TEST_DB.TEST_SCHEMA.DS747\","
                 + "\"statistics\":{\"numAddedPartitions\":1,\"numRegisteredRows\":1,"
                 + "\"numRemovedPartitions\":0,\"numUnregisteredRows\":0}}] ;; D747A|CREATION|NO_DATA|null ;; "
@@ -153,15 +203,22 @@ public class DynamicTableRefreshHistoryTest extends MeasuredCellsTestSupport {
         assertAnswer("D747A|NO_DATA",
             "SELECT NAME, REFRESH_ACTION FROM TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME => 'D747A',"
                 + " RESULT_LIMIT => 1)) WHERE REFRESH_START_TIME >= $t747");
-        answer("CREATE OR REPLACE DYNAMIC TABLE d747f TARGET_LAG = \'1 hour\' WAREHOUSE = " + warehouse
+        engine.execute("CREATE OR REPLACE DYNAMIC TABLE d747f TARGET_LAG = \'1 hour\' WAREHOUSE = " + warehouse
             + " REFRESH_MODE = FULL AS SELECT a FROM ds747");
         assertAnswer("1", "INSERT INTO ds747 VALUES (3)");
         assertAnswer("{\"insertedRows\":3,\"copiedRows\":0,\"deletedRows\":2}",
             "ALTER DYNAMIC TABLE d747f REFRESH ->> SELECT \"statistics\" FROM $1");
         assertAnswer("No new data", "ALTER DYNAMIC TABLE d747f REFRESH ->> SELECT \"statistics\" FROM $1");
-        answer("SELECT REFRESH_TRIGGER, REFRESH_ACTION, STATISTICS FROM "
-            + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME => 'D747F', RESULT_LIMIT => 10000)) "
-            + "WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME");
+        assertEngineListing("CREATION|FULL|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPartitions\""
+                + ":1,\"numCopiedRows\":0,\"numDeletedRows\":0,\"numInsertedRows\":2,\"numRemovedPartitions\":0,\"queu"
+                + "edTimeMs\":<MS>} ;; MANUAL|FULL|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"numAddedPart"
+                + "itions\":1,\"numCopiedRows\":0,\"numDeletedRows\":2,\"numInsertedRows\":3,\"numRemovedPartitions\":"
+                + "1,\"queuedTimeMs\":<MS>} ;; MANUAL|NO_DATA|{\"compilationTimeMs\":<MS>,\"executionTimeMs\":<MS>,\"n"
+                + "umAddedPartitions\":0,\"numCopiedRows\":0,\"numDeletedRows\":0,\"numInsertedRows\":0,\"numRemovedPa"
+                + "rtitions\":0,\"queuedTimeMs\":<MS>}",
+            "SELECT REFRESH_TRIGGER, REFRESH_ACTION, STATISTICS FROM "
+                + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME => 'D747F', RESULT_LIMIT => 10000)) "
+                + "WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME");
         assertAnswer("{\"insertedRows\":1,\"copiedRows\":0,\"deletedRows\":0}",
             "ALTER DYNAMIC TABLE d747a REFRESH ->> SELECT \"statistics\" FROM $1");
         assertAnswer("D747F|MANUAL|NO_DATA ;; D747F|MANUAL|FULL",
@@ -290,7 +347,7 @@ public class DynamicTableRefreshHistoryTest extends MeasuredCellsTestSupport {
                 + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME => 'H747A', RESULT_LIMIT => 10000)) "
                 + "WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME");
         assertAnswer("No new data", "ALTER DYNAMIC TABLE h747a REFRESH ->> SELECT \"statistics\" FROM $1");
-        answer("CREATE OR REPLACE DYNAMIC TABLE h747a TARGET_LAG = \'1 hour\' WAREHOUSE = " + warehouse
+        engine.execute("CREATE OR REPLACE DYNAMIC TABLE h747a TARGET_LAG = \'1 hour\' WAREHOUSE = " + warehouse
             + " AS SELECT a + 1 AS a FROM hs747");
         assertAnswer("2", "SELECT * FROM h747a");
         assertAnswer("H747A|CREATION|INCREMENTAL ;; H747A|MANUAL|NO_DATA ;; H747A|CREATION|INCREMENTAL",
@@ -363,5 +420,20 @@ public class DynamicTableRefreshHistoryTest extends MeasuredCellsTestSupport {
             "SELECT NAME, QUALIFIED_NAME, REFRESH_TRIGGER, REFRESH_ACTION FROM "
                 + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME_PREFIX => 'TEST_DB.TEST_SCHEMA.H747', "
                 + "RESULT_LIMIT => 10000)) WHERE REFRESH_START_TIME >= $t747 ORDER BY REFRESH_START_TIME, NAME");
+    }
+
+    @Test
+    public void aCreationsRefreshStartsAfterTheRefreshBeforeIt() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "reads the engine's own history");
+        engine.execute("CREATE TABLE after747 (a INT)");
+        engine.execute("CREATE WAREHOUSE IF NOT EXISTS COMPUTE_WH");
+        // The refresh before it is given a start the clock has not reached, as one of the same millisecond has.
+        final Instant before = engine.getCatalog().getDynamicTableRefreshHistory()
+            .startOfNext(Instant.now().plusMillis(200));
+        engine.execute("CREATE DYNAMIC TABLE after747d TARGET_LAG = '1 hour' WAREHOUSE = COMPUTE_WH"
+            + " AS SELECT a FROM after747");
+        final List<DynamicTableRefreshRecord> records = engine.getCatalog().getDynamicTableRefreshHistory().records();
+        final Instant start = records.get(records.size() - 1).getStart();
+        assertTrue(start.toEpochMilli() > before.toEpochMilli(), start + " after " + before);
     }
 }

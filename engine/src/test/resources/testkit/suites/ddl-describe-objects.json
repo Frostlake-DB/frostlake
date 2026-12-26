@@ -30,7 +30,7 @@
        "expect": {"rowCount": 1, "rows": [["RAP", "(V VARCHAR)", "BOOLEAN", "TRUE"]]}}
     ]},
     {"name": "describe-nonexistent-function-fails", "steps": [
-      {"sql": "DESCRIBE FUNCTION no_such_fn()", "expect": {"error": {}}}
+      {"sql": "DESCRIBE FUNCTION no_such_fn()", "expect": {"error": {"messageContains": "NO_SUCH_FN' does not exist or not authorized"}}}
     ]},
     {"name": "describe-result-via-last-query-id", "steps": [
       {"sql": "SELECT 1 AS a, 'x' AS b"},

@@ -86,9 +86,8 @@ public class QuotedRoutineUsageTest extends BaseDatabaseTest {
             assertEquals("3", value("CALL \"pc\"(3)"));
             assertEquals("1", value("SELECT \"fq\"()"));
             assertEquals("4", value("SELECT \"fd\"(4)"));
-            // A routine the role was granted nothing on stays refused, in the words naming it as SQL spells it.
-            final String refused = assertRefused("SELECT \"fn\"()");
-            assertTrue(refused.contains("must have USAGE granted on FUNCTION TEST_DB.TEST_SCHEMA.\"fn\"()"), refused);
+            // A routine the role was granted nothing on is no function to it.
+            assertEquals("SQL compilation error:\nUnknown function \"fn\".", assertRefused("SELECT \"fn\"()"));
             // The routines it may use are listed to it, and the other is not.
             final List<String> functions = names("SHOW USER FUNCTIONS");
             assertTrue(functions.contains("fq") && !functions.contains("fn"), functions.toString());

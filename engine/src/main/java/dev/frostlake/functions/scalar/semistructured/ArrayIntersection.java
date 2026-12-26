@@ -19,6 +19,7 @@ package dev.frostlake.functions.scalar.semistructured;
 import dev.frostlake.functions.ArrayArgumentKind;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
+import dev.frostlake.functions.scalar.ArrayElementBag;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.values.VariantUndefined;
@@ -26,9 +27,7 @@ import dev.frostlake.values.VariantValue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 /** ARRAY_INTERSECTION(array1, array2) — the MULTISET intersection: min(N, M) copies of each element. */
 public class ArrayIntersection extends BuiltInFunction {
@@ -39,27 +38,28 @@ public class ArrayIntersection extends BuiltInFunction {
         final ArrayNode a1 = ArrayFunctionHelper.parseArrayOrSingle(args.get(0));
         final ArrayNode a2 = ArrayFunctionHelper.parseArrayOrSingle(args.get(1));
         if (a1 == null || a2 == null) return null;
-        // MULTISET intersection: with N copies in array1 and M in array2 the result keeps min(N,M), in
-        // array1's order — except that an `undefined` is emitted LAST. Live-verified:
+        // MULTISET intersection: with N copies in one array and M in the other the result keeps min(N,M). The
+        // LONGER array is walked — array2 when the two are as long — and each of its elements that matches an
+        // unclaimed element of the other array (see ArrayElementBag) is kept, so the result has the walked
+        // array's order and elements: ARRAY_INTERSECTION([1, 2], [2, 1]) is [2,1],
+        // ARRAY_INTERSECTION([1, 2, 3], [3, 2]) is [2,3], ARRAY_INTERSECTION([2, 2::DOUBLE], [2::DOUBLE]) is [2]
+        // and ARRAY_INTERSECTION([2::DOUBLE], [2]) is [2.0]. An `undefined` is emitted LAST:
         // ARRAY_INTERSECTION(ARRAY_CONSTRUCT(NULL,1,NULL), ARRAY_CONSTRUCT(NULL,1)) is [1,undefined],
         // ARRAY_INTERSECTION(ARRAY_CONSTRUCT(1,NULL,2), ARRAY_CONSTRUCT(NULL)) is [undefined] and
         // ARRAY_INTERSECTION(ARRAY_CONSTRUCT(1,NULL,2), PARSE_JSON('[1,null,2]')) is [1,2] — an `undefined`
         // never matches a JSON null (ARRAY_INTERSECTION(PARSE_JSON('[1,null,2]'), [NULL]) is []).
-        final Map<String, Integer> remaining = new HashMap<>();
-        for (final JsonNode el : a2) {
-            final String k = ArrayFunctionHelper.elementKey(el);
-            final Integer count = remaining.get(k);
-            remaining.put(k, count == null ? 1 : count + 1);
+        final boolean walkFirst = a1.size() > a2.size();
+        final ArrayNode walked = walkFirst ? a1 : a2;
+        final ArrayElementBag remaining = new ArrayElementBag();
+        for (final JsonNode el : walkFirst ? a2 : a1) {
+            remaining.add(el);
         }
         final ArrayNode result = ArrayFunctionHelper.MAPPER.createArrayNode();
         int undefinedMatches = 0;
-        for (final JsonNode el : a1) {
-            final String k = ArrayFunctionHelper.elementKey(el);
-            final Integer count = remaining.get(k);
-            if (count == null || count == 0) {
+        for (final JsonNode el : walked) {
+            if (!remaining.remove(el)) {
                 continue;
             }
-            remaining.put(k, count - 1);
             if (VariantUndefined.isUndefined(el)) {
                 undefinedMatches++;
             } else {

@@ -38,8 +38,8 @@ public class UuidOperandTypingTest extends MeasuredCellsTestSupport {
     }
 
     private void table() {
-        answer("CREATE OR REPLACE TABLE ut (u UUID, s VARCHAR)");
-        answer("INSERT INTO ut VALUES ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'x')");
+        engine.execute("CREATE OR REPLACE TABLE ut (u UUID, s VARCHAR)");
+        engine.execute("INSERT INTO ut VALUES ('a0eebc99-9c0b-4ef8-bb6d-6bb9bd380a11', 'x')");
     }
 
     @Test

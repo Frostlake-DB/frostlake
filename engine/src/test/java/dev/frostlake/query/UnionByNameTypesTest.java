@@ -99,13 +99,13 @@ public class UnionByNameTypesTest extends MeasuredCellsTestSupport {
                 "REFUSED Numeric value 'q' is not recognized",
                 "SELECT 1 AS x UNION ALL BY NAME SELECT 'q' AS x");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS l");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS r");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS u");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS dt");
         }
     }

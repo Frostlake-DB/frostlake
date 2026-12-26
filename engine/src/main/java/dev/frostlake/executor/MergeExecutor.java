@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.executor.expressions.DefaultMarkerExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.SubqueryExpression;
@@ -78,7 +79,7 @@ final class MergeExecutor {
     // entries: the condition shape and the value shapes. Thread-local because this executor is a
     // per-engine singleton; cleared at every MERGE entry so no rows/tables outlive their statement.
     private final ThreadLocal<Map<String, MergeRowShape>> shapeCache =
-        new ThreadLocal<Map<String, MergeRowShape>>() {
+        new EngineThreadLocal<Map<String, MergeRowShape>>() {
             @Override
             protected Map<String, MergeRowShape> initialValue() {
                 return new HashMap<String, MergeRowShape>();
@@ -110,7 +111,7 @@ final class MergeExecutor {
         boolean[] nullable = null;
         for (int i = 0; i < columnNames.size() && i < nullableValues.size(); i++) {
             if (nullableValues.get(i).booleanValue() && targetTable.hasColumn(columnNames.get(i))) {
-                nullable = nullable != null ? nullable : new boolean[targetTable.getColumns().size()];
+                nullable = nullable != null ? nullable : new boolean[targetTable.columnCount()];
                 nullable[targetTable.getColumnIndex(columnNames.get(i))] = true;
             }
         }
@@ -141,9 +142,9 @@ final class MergeExecutor {
     Object executeMergeFromContext(final FrostlakeParser.MergeStatementContext ctx) {
         shapeCache.get().clear();
         try {
-            // Deferred-apply: ensure a transaction exists to buffer MERGE's writes into (autocommit then
-            // applies it at statement end). The immediate path is unaffected.
-            if (executor.isDeferredApply() && !executor.getTransactionManager().hasActiveTransaction()
+            // Ensure a transaction exists to buffer MERGE's writes into (autocommit then applies it at statement
+            // end), or, where DML applies at once, to log them in: a MERGE that fails takes back what it wrote.
+            if (!executor.getTransactionManager().hasActiveTransaction()
                     && !ExplainPlan.planning()) {
                 executor.getTransactionManager().beginTransaction();
             }
@@ -167,7 +168,7 @@ final class MergeExecutor {
             CalledRoutineSources.require(ctx, executor);
             // A MERGE reads its target, then needs what its clauses do: INSERT, UPDATE and DELETE are asked in
             // that order, whatever order the clauses stand in (live-verified).
-            executor.requirePrivilege(Privilege.SELECT, "TABLE", targetTableName);
+            executor.requirePrivilege(Privilege.SELECT, "TABLE", targetTableName, "Object");
             for (final Privilege written : new Privilege[] {Privilege.INSERT, Privilege.UPDATE, Privilege.DELETE}) {
                 for (final FrostlakeParser.MergeClauseContext clause : ctx.mergeClause()) {
                     final boolean does = written == Privilege.INSERT ? clause.INSERT() != null
@@ -198,45 +199,36 @@ final class MergeExecutor {
             String sourceDescription = "VALUES";
             final FrostlakeParser.MergeSourceContext mergeSource = ctx.mergeSource();
             if (mergeSource instanceof FrostlakeParser.MergeSourceValuesContext) {
-                // USING (VALUES (...))
-                final FrostlakeParser.MergeSourceValuesContext valuesCtx = (FrostlakeParser.MergeSourceValuesContext) mergeSource;
-                for (final FrostlakeParser.ValueTupleContext tuple : valuesCtx.valueTupleList().valueTuple()) {
-                    final List<Object> values = new ArrayList<>();
-                    for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
-                        final String exprText = executor.getOriginalText(expr);
-                        final Table dummyTable = new Table("DUMMY", new ArrayList<>(), false);
-                        final Row dummyRow = new Row(new ArrayList<>());
-                        final ExpressionEvaluator evaluator = new ExpressionEvaluator(dummyTable, executor.getFunctionRegistry(), executor.getCatalog(), executor);
-                        final Object value = evaluator.evaluate(exprText, dummyRow);
-                        values.add(value);
-                    }
-                    sourceRows.add(new Row(values));
-                }
-                // For VALUES, source has same structure as target
-                sourceTable = targetTable;
+                // USING (VALUES (...)) or USING VALUES ...: the list is a relation as a FROM item's is, its columns
+                // COLUMN1 to COLUMNn unless the alias list renames them (live-verified).
+                final FrostlakeParser.MergeSourceValuesContext valuesCtx =
+                    (FrostlakeParser.MergeSourceValuesContext) mergeSource;
+                final TableData values =
+                    executor.valuesSource(valuesCtx.valueTupleList().valueTuple(), null, null, null);
+                sourceRows = values.rows;
+                sourceTable = values.table;
             } else if (mergeSource instanceof FrostlakeParser.MergeSourceTableContext) {
-                // USING table_name — or a VIEW, whose body is expanded as a FROM clause expands it, or a STREAM,
-                // which is consumed on commit like INSERT ... SELECT FROM stream.
+                // USING table_name — or a VIEW, a MATERIALIZED VIEW or a DYNAMIC TABLE, read as a FROM clause reads
+                // it, or a STREAM, which is consumed on commit like INSERT ... SELECT FROM stream.
                 final FrostlakeParser.MergeSourceTableContext tableCtx = (FrostlakeParser.MergeSourceTableContext) mergeSource;
                 final String sourceTableName =
                     executor.searchPathQualified(executor.resolveObjectName(tableCtx.objectName()));
                 // USING s AT(…) / BEFORE(…) / CHANGES(…) reads the source as a FROM item with the clause reads it.
                 final TableData travelSource = tableCtx.timeTravelClause() == null ? null
-                    : executor.identifierSourceAtTravelPoint(sourceTableName, sourceAlias, tableCtx.timeTravelClause());
-                // A view's body is expanded first, so a relation it may not read is told ahead of the view's own
-                // SELECT.
-                final TableData viewSource = travelSource != null ? travelSource
-                    : executor.resolveViewTableData(sourceTableName, sourceAlias);
-                executor.requireSelect(sourceTableName);
-                final TableData streamSource = viewSource != null ? viewSource
-                    : executor.resolveStreamTableData(sourceTableName, sourceAlias);
-                if (streamSource != null) {
-                    sourceRows = streamSource.rows;
-                    sourceTable = streamSource.table;
-                    sourceDescription = streamSource.describe();
+                    : executor.identifierSourceAtTravelPoint(sourceTableName, sourceAlias, tableCtx.timeTravelClause(),
+                        tableCtx.objectName().getStart());
+                // Without an alias it answers to its own name, however far the statement qualifies it.
+                final TableData namedSource = travelSource != null ? travelSource
+                    : executor.planNamedSource(sourceTableName, sourceAlias != null ? sourceAlias
+                        : FromSourceNames.lastPart(executor.resolveObjectNameParts(tableCtx.objectName())));
+                if (namedSource != null) {
+                    sourceRows = namedSource.rows;
+                    sourceTable = namedSource.table;
+                    sourceDescription = namedSource.describe();
                 } else {
                     // Looked up the way a FROM clause looks a table up, before any row is read, so a missing
                     // source is a missing Object rather than missing storage (live-verified).
+                    executor.requireSelect(sourceTableName);
                     sourceTable = executor.getCatalog().resolveTableAsWritten(sourceTableName, "Object");
                     final String fullyQualifiedSourceName = executor.getFullyQualifiedTableName(sourceTableName);
                     sourceTable.setQualifiedName(fullyQualifiedSourceName);
@@ -272,6 +264,7 @@ final class MergeExecutor {
                     sourceColumns.add(col);
                 }
                 sourceTable = new Table("SOURCE", sourceColumns, false);
+                sourceTable.setCarriedFloors(subquery.shape.getCarriedFloors());
             }
             // Apply source column aliases if specified: USING (...) AS s (col1, col2, col3)
             if (ctx.identifierList() != null && sourceTable != null) {
@@ -294,7 +287,7 @@ final class MergeExecutor {
             sourceNames.rejectDuplicate();
             // The statement compiles once, before any row is read (see MergeCompilation).
             final RuntimeException subqueryRefusal = new MergeCompilation(executor).compile(ctx, targetTable,
-                targetAlias, sourceTable, sourceAlias, !(mergeSource instanceof FrostlakeParser.MergeSourceValuesContext));
+                targetAlias, sourceTable, sourceAlias, true);
             // The source column each target column reads in an UPDATE or INSERT ALL BY NAME.
             final int[] byNamePositions = mergeSourceTable != null
                 ? MergeByName.sourcePositions(targetTable, mergeSourceTable) : new int[0];
@@ -324,6 +317,11 @@ final class MergeExecutor {
             if (subqueryRefusal != null) {
                 throw subqueryRefusal;
             }
+            // A MERGE reads the rows of both its relations, and shows them by what it writes.
+            if (!executor.aggregationFloors(targetTable).isEmpty()
+                    || mergeSourceTable != null && !executor.aggregationFloors(mergeSourceTable).isEmpty()) {
+                throw AggregationPolicyViolation.required();
+            }
             // An EXPLAIN compiles the statement and reads no row (see ExplainPlan).
             if (ExplainPlan.planning()) {
                 return null;
@@ -338,18 +336,9 @@ final class MergeExecutor {
             if (rewriteTxn != null) {
                 rewriteTxn.recordTableTouch(fullyQualifiedTargetName);
             }
-            final TableStorage targetStorage =
-                executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
-            List<Row> targetRows = targetStorage.scan();
+            List<Row> targetRows = null;
             final TransactionWriteSet mergeWriteSet = executor.isDeferredApply()
                 ? executor.getTransactionManager().getCurrentTransaction().getWriteSet() : null;
-            // A row a NOT MATCHED clause inserts is judged against the keys the table holds as the statement writes
-            // it, the rows this transaction wrote included, as an INSERT's row is (see DeferredInsertGuard).
-            final DeferredInsertGuard insertGuard = executor.isDeferredApply()
-                ? new DeferredInsertGuard(targetTable, targetStorage, mergeWriteSet, fullyQualifiedTargetName,
-                    executor.getStorageEngine().isEnforcePrimaryKey(),
-                    executor.getStorageEngine().isEnforceUniqueKey())
-                : null;
             // Deferred mode: the MERGE must see its TARGET through the transaction overlay — pending
             // updates applied, pending deletes removed, and this transaction's own pending INSERTS
             // matchable — otherwise a row inserted earlier in the same explicit transaction silently
@@ -360,53 +349,61 @@ final class MergeExecutor {
             List<Long> targetRowIds = null;          // aligned with targetRows; null entry = pending insert
             List<Integer> targetPendingIdx = null;   // aligned with targetRows; -1 = base row
             if (executor.isDeferredApply()) {
-                // Index iteration under the engine lock — the scan copy above plus a rowIds copy
-                // were built only to be re-walked here.
-                final int baseCount = targetStorage.getRowCount();
-                targetRows = new ArrayList<>(baseCount);
-                targetRowIds = new ArrayList<>(baseCount);
-                targetPendingIdx = new ArrayList<>(baseCount);
-                for (int i = 0; i < baseCount; i++) {
-                    final long id = targetStorage.getRowId(i);
-                    if (mergeWriteSet.isDeleted(fullyQualifiedTargetName, id)) {
-                        continue;
-                    }
-                    final Row pending = mergeWriteSet.pendingUpdate(fullyQualifiedTargetName, id);
-                    targetRows.add(pending != null ? pending : targetStorage.getRow(i));
-                    targetRowIds.add(id);
-                    targetPendingIdx.add(-1);
-                }
+                final TargetScan scan = TargetScan.of(executor, targetTable, fullyQualifiedTargetName, mergeWriteSet);
                 final List<Row> pendingInsertRows = mergeWriteSet.pendingInserts(fullyQualifiedTargetName);
+                targetRows = scan.with(pendingInsertRows);
+                targetRowIds = scan.ids();
+                targetPendingIdx = new ArrayList<>(Collections.nCopies(scan.rows().size(), Integer.valueOf(-1)));
                 for (int i = 0; i < pendingInsertRows.size(); i++) {
-                    targetRows.add(pendingInsertRows.get(i));
                     targetRowIds.add(null);
                     targetPendingIdx.add(i);
                 }
+            } else {
+                targetRows = TargetScan.of(executor, targetTable, fullyQualifiedTargetName, null).rows();
             }
             final List<Long> mergeTargetRowIds = targetRowIds;
+            // A target row is judged only against the source rows its key equals, and a source row against the target
+            // rows its key equals, as a hash join pairs them: the ON condition's equalities between a target column and
+            // a source column key both sides.
+            final int[][] onKeys = onKeyColumns(onCondition, targetTable, mergeSourceTable, mergeTargetAlias,
+                mergeSourceAlias);
+            final KeyBuckets sourceBuckets = onKeys == null ? null : KeyBuckets.of(valuesOf(mergeSourceRows), onKeys[1]);
             final List<Integer> mergeTargetPendingIdx = targetPendingIdx;
             // The plan over the target's rows; the source is the relation every stage reads beside them.
             final SelectPlan plan = new SelectPlan(executor, executor.getFunctionRegistry());
             plan.source(targetRows, "TARGET[" + targetTableName + "]");
             guards.police(plan, targetTable);
+            final TargetSight sight = new TargetSight(executor, targetTable);
+            // A target row whose chunk the clustering key's statistics prove the ON condition FALSE for joins no source.
+            plan.add(new StageOperator("MERGE TARGET[" + targetTableName + "]") {
+                @Override
+                protected List<Row> apply(final List<Row> targets) {
+                    // The chunks are described by the stored values, which a masked target's condition does not read.
+                    return sight.isMasked() ? targets
+                        : shapeFor(targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias, false).mayJoin(ExpressionEvaluator.parse(onCondition), targets);
+                }
+            });
             // A source row that joins to ANY target is "matched", so WHEN NOT MATCHED must skip it. Determine
             // this fully up front: the per-target update loop below stops at each target's FIRST matching
             // source, so relying on it to populate the matched set would leave a second source that matches
             // the same target unmarked — and it would then be wrongly INSERTed as a duplicate.
             plan.add(new StageOperator("MERGE MATCH[" + onCondition + "]{" + mergeSourceDescription + "}") {
                 @Override
-                protected List<Row> apply(final List<Row> targets) {
+                protected List<Row> apply(final List<Row> stored) {
+                    final List<Row> targets = sight.ofAll(stored);
+                    final KeyBuckets targetBuckets = onKeys == null ? null : KeyBuckets.of(valuesOf(targets), onKeys[0]);
                     for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
                         final Row sourceRow = mergeSourceRows.get(sourceIdx);
-                        for (int targetIdx = 0; targetIdx < targets.size(); targetIdx++) {
-                            if (evaluateMergeCondition(onCondition, targets.get(targetIdx), sourceRow,
+                        for (final Integer targetIdx : targetBuckets == null ? everyPosition(targets.size())
+                                : targetBuckets.candidates(sourceRow.getValues(), onKeys[1])) {
+                            if (evaluateMergeCondition(onCondition, targets.get(targetIdx.intValue()), sourceRow,
                                     targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias)) {
                                 matchedSourceIndices.add(sourceIdx);
                                 break;
                             }
                         }
                     }
-                    return targets;
+                    return stored;
                 }
             });
             // Snowflake refuses a MERGE whose target row more than one source row would change when one of them
@@ -420,11 +417,13 @@ final class MergeExecutor {
                     @Override
                     protected List<Row> apply(final List<Row> targets) {
                         for (int targetIdx = 0; targetIdx < targets.size(); targetIdx++) {
-                            final Row targetRow = targets.get(targetIdx);
+                            final Row targetRow = sight.of(targets.get(targetIdx));
                             int changingSources = 0;
                             boolean updated = false;
-                            for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
-                                final Row sourceRow = mergeSourceRows.get(sourceIdx);
+                            for (final Integer sourceIdx : sourceBuckets == null
+                                    ? everyPosition(mergeSourceRows.size())
+                                    : sourceBuckets.candidates(targetRow.getValues(), onKeys[0])) {
+                                final Row sourceRow = mergeSourceRows.get(sourceIdx.intValue());
                                 if (!evaluateMergeCondition(onCondition, targetRow, sourceRow, targetTable,
                                         mergeSourceTable, mergeTargetAlias, mergeSourceAlias)) {
                                     continue;
@@ -463,10 +462,12 @@ final class MergeExecutor {
                     final List<Row> deleted = new ArrayList<>();
                     final List<Integer> deletedAt = new ArrayList<>();
                     for (final Row targetRow : targets) {
+                        final Row seenRow = sight.of(targetRow);
                         // Check if this target row matches any source row
-                        for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
-                            final Row sourceRow = mergeSourceRows.get(sourceIdx);
-                            if (evaluateMergeCondition(onCondition, targetRow, sourceRow, targetTable, mergeSourceTable,
+                        for (final Integer sourceIdx : sourceBuckets == null ? everyPosition(mergeSourceRows.size())
+                                : sourceBuckets.candidates(seenRow.getValues(), onKeys[0])) {
+                            final Row sourceRow = mergeSourceRows.get(sourceIdx.intValue());
+                            if (evaluateMergeCondition(onCondition, seenRow, sourceRow, targetTable, mergeSourceTable,
                                     mergeTargetAlias, mergeSourceAlias)) {
                                 matchedSourceIndices.add(sourceIdx);
                                 // Try each WHEN MATCHED clause until one matches
@@ -477,7 +478,7 @@ final class MergeExecutor {
                                     if (matchedClause.booleanExpr() != null) {
                                         final String additionalCondition =
                                             executor.getOriginalText(matchedClause.booleanExpr());
-                                        conditionMatches = evaluateMergeCondition(additionalCondition, targetRow,
+                                        conditionMatches = evaluateMergeCondition(additionalCondition, seenRow,
                                             sourceRow, targetTable, mergeSourceTable, mergeTargetAlias, mergeSourceAlias);
                                     }
                                     if (conditionMatches) {
@@ -487,9 +488,9 @@ final class MergeExecutor {
                                             final List<Object> newValues = new ArrayList<>(targetRow.getValues());
                                             final List<Integer> writtenColumns = new ArrayList<>();
                                             final boolean[] nullableWritten =
-                                                new boolean[targetTable.getColumns().size()];
+                                                new boolean[targetTable.columnCount()];
                                             final boolean[] foldedWritten =
-                                                new boolean[targetTable.getColumns().size()];
+                                                new boolean[targetTable.columnCount()];
                                             if (MergeByName.isByName(matchedClause)) {
                                                 // Every target column takes the source column of its name.
                                                 for (int c = 0; c < byNamePositions.length; c++) {
@@ -510,7 +511,7 @@ final class MergeExecutor {
                                                     : matchedClause.assignmentList().assignment()) {
                                                 // Handle qualified identifiers (table.column) or simple identifiers
                                                 final String colName = ParseTreeText.namePartText(assign.namePart());
-                                                final String valueExpr = executor.getOriginalText(assign.expression());
+                                                final String valueExpr = executor.getOriginalText(assign.booleanExpr());
                                                 final int colIndex = targetTable.getColumnIndex(colName);
                                                 // Evaluate using merged table context (as evaluateMergeCondition does)
                                                 final Object newValue =
@@ -518,15 +519,15 @@ final class MergeExecutor {
                                                             instanceof DefaultMarkerExpression
                                                     ? executor.declaredDefaultFor(targetTable, colIndex,
                                                         fullyQualifiedTargetName)
-                                                    : evaluateMergeValue(valueExpr, targetRow, sourceRow, targetTable,
+                                                    : evaluateMergeValue(valueExpr, seenRow, sourceRow, targetTable,
                                                         mergeSourceTable, mergeTargetAlias, mergeSourceAlias);
-                                                newValues.set(colIndex, jsonValues.contains(assign.expression())
+                                                newValues.set(colIndex, jsonValues.contains(assign.booleanExpr())
                                                     ? JsonTextWrites.storedOnColumn(newValue,
                                                         executor.getFunctionRegistry(), targetTableName,
-                                                        targetTable.getColumns().get(colIndex).getName())
-                                                    : decfloatValues.containsKey(assign.expression())
+                                                        targetTable.columnsView().get(colIndex).getName())
+                                                    : decfloatValues.containsKey(assign.booleanExpr())
                                                     ? DecfloatWrites.stored(newValue,
-                                                        decfloatValues.get(assign.expression()))
+                                                        decfloatValues.get(assign.booleanExpr()))
                                                     : newValue);
                                                 writtenColumns.add(Integer.valueOf(colIndex));
                                                 nullableWritten[colIndex] = mergeValueNullable(
@@ -544,7 +545,7 @@ final class MergeExecutor {
                                                     writtenColumns), nullableWritten,
                                                 foldedWritten);
                                             changed.add(targetRow);
-                                            images.add(updatedRow);
+                                            images.add(QueryMemory.charge(updatedRow, targetRow));
                                             changedAt.add(targetPositions.take(targetRow));
                                             counts[1]++;
                                             acted = true;
@@ -568,7 +569,7 @@ final class MergeExecutor {
                     if (!changed.isEmpty() || !deleted.isEmpty()) {
                         requireUnlockedOnce(lockChecked, fullyQualifiedTargetName, targetTable);
                     }
-                    if (targetTable.isHybrid()) {
+                    if (guards.holdsKeys(targetTable)) {
                         // Each key is judged over the table as the statement leaves it: the images written and the
                         // deleted rows gone.
                         guards.requireUpdate(targetTable, fullyQualifiedTargetName, without(scannedTargets, deleted),
@@ -593,6 +594,11 @@ final class MergeExecutor {
                                 executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
                             final Row oldRow = written.getRow(position).copy();
                             written.update(position, updatedRow);
+                            if (executor.getTransactionManager().hasActiveTransaction()) {
+                                executor.getTransactionManager().getCurrentTransaction().logUpdate(
+                                    fullyQualifiedTargetName, position, written.getRowId(position), oldRow,
+                                    updatedRow);
+                            }
                             if (executor.getStreamManager() != null) {
                                 executor.getStreamManager().trackUpdate(fullyQualifiedTargetName, oldRow, updatedRow,
                                     written.getRowId(position));
@@ -627,6 +633,10 @@ final class MergeExecutor {
                             final TableStorage written =
                                 executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
                             final long deletedId = written.getRowId(position);
+                            if (executor.getTransactionManager().hasActiveTransaction()) {
+                                executor.getTransactionManager().getCurrentTransaction().logDelete(
+                                    fullyQualifiedTargetName, position, deletedId, written.getRow(position));
+                            }
                             written.delete(position);
                             // Track stream changes
                             if (executor.getStreamManager() != null) {
@@ -644,6 +654,15 @@ final class MergeExecutor {
             plan.add(new StageOperator("WHEN NOT MATCHED[" + notMatchedClauses.size() + " clauses]") {
                 @Override
                 protected List<Row> apply(final List<Row> targets) {
+                    // An inserted row is judged against the keys the table holds as the statement writes it, what its
+                    // WHEN MATCHED clauses and the transaction changed included, as an INSERT's row is.
+                    final DeferredInsertGuard insertGuard = executor.isDeferredApply() && !notMatchedClauses.isEmpty()
+                        ? new DeferredInsertGuard(targetTable,
+                            executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName), mergeWriteSet,
+                            fullyQualifiedTargetName,
+                            executor.getStorageEngine().isEnforcePrimaryKey(),
+                            executor.getStorageEngine().isEnforceUniqueKey())
+                        : null;
                     for (int sourceIdx = 0; sourceIdx < mergeSourceRows.size(); sourceIdx++) {
                         if (matchedSourceIndices.contains(sourceIdx)) {
                             continue;
@@ -761,12 +780,12 @@ final class MergeExecutor {
                                             null, targetTable, orderedValues));
                                     }
                                 }
-                                final Row newRow = new Row(orderedValues);
+                                final Row newRow = QueryMemory.charge(new Row(orderedValues), sourceRow);
                                 boolean[] jsonRead = null;
-                                for (int c = 0; c < targetTable.getColumns().size(); c++) {
-                                    if (jsonInserted.contains(targetTable.getColumns().get(c).getName())) {
+                                for (int c = 0; c < targetTable.columnCount(); c++) {
+                                    if (jsonInserted.contains(targetTable.columnsView().get(c).getName())) {
                                         jsonRead = jsonRead != null ? jsonRead
-                                            : new boolean[targetTable.getColumns().size()];
+                                            : new boolean[targetTable.columnCount()];
                                         jsonRead[c] = true;
                                     }
                                 }
@@ -781,6 +800,11 @@ final class MergeExecutor {
                                     final TableStorage written =
                                         executor.getStorageEngine().getTableStorage(fullyQualifiedTargetName);
                                     written.insert(newRow);
+                                    if (executor.getTransactionManager().hasActiveTransaction()) {
+                                        final int stored = written.getRowCount() - 1;
+                                        executor.getTransactionManager().getCurrentTransaction().logInsert(
+                                            fullyQualifiedTargetName, stored, written.getRowId(stored), newRow);
+                                    }
                                     if (executor.getStreamManager() != null) {
                                         executor.getStreamManager().trackInsert(fullyQualifiedTargetName, newRow,
                                             written.getRowId(written.getRowCount() - 1));
@@ -879,6 +903,54 @@ final class MergeExecutor {
         return null;
     }
 
+    /**
+     * The columns the ON condition keys the target and the source by (see QueryExecutor#dmlJoinKeyColumns), or null.
+     * The names are the ones the condition reads the two relations by; a source that is the target itself keys
+     * nothing.
+     */
+    private int[][] onKeyColumns(final String onCondition, final Table targetTable, final Table sourceTable,
+                                 final String targetAlias, final String sourceAlias) {
+        if (onCondition == null || sourceTable == null || sourceTable == targetTable) {
+            return null;
+        }
+        final Map<String, Table> aliasToTable = new HashMap<>();
+        aliasToTable.put(targetTable.getName().toUpperCase(Locale.ROOT), targetTable);
+        aliasToTable.put(sourceTable.getName().toUpperCase(Locale.ROOT), sourceTable);
+        if (targetAlias != null) {
+            aliasToTable.put(targetAlias.toUpperCase(Locale.ROOT), targetTable);
+        }
+        if (sourceAlias != null) {
+            aliasToTable.put(sourceAlias.toUpperCase(Locale.ROOT), sourceTable);
+        }
+        final List<Table> tables = new ArrayList<>();
+        tables.add(targetTable);
+        tables.add(sourceTable);
+        try {
+            return executor.dmlJoinKeyColumns(ExpressionEvaluator.parse(onCondition), targetTable, sourceTable,
+                aliasToTable, tables);
+        } catch (final RuntimeException notKeyed) {
+            return null;
+        }
+    }
+
+    /** Each row's values. */
+    private static List<List<Object>> valuesOf(final List<Row> rows) {
+        final List<List<Object>> values = new ArrayList<>(rows.size());
+        for (final Row row : rows) {
+            values.add(row.getValues());
+        }
+        return values;
+    }
+
+    /** The positions 0 to {@code size - 1}, in order. */
+    private static List<Integer> everyPosition(final int size) {
+        final List<Integer> every = new ArrayList<>(size);
+        for (int i = 0; i < size; i++) {
+            every.add(Integer.valueOf(i));
+        }
+        return every;
+    }
+
     private boolean evaluateMergeCondition(final String condition, final Row targetRow, final Row sourceRow,
                                           final Table targetTable, final Table sourceTable,
                                           final String targetAlias, final String sourceAlias) {
@@ -949,7 +1021,7 @@ final class MergeExecutor {
             for (final FrostlakeParser.AssignmentContext assign : clause.assignmentList().assignment()) {
                 final String named = ParseTreeText.namePartText(assign.namePart());
                 assigned.put(targetTable.hasColumn(named) ? targetTable.getColumn(named).getName() : named,
-                    assign.expression());
+                    assign.booleanExpr());
             }
             for (final TableColumn column : targetTable.getColumns()) {
                 final ParserRuleContext value = assigned.get(column.getName());
@@ -996,7 +1068,7 @@ final class MergeExecutor {
         for (final FrostlakeParser.MergeClauseContext clause : matchedClauses) {
             if (clause.assignmentList() != null) {
                 for (final FrostlakeParser.AssignmentContext assign : clause.assignmentList().assignment()) {
-                    values.add(assign.expression());
+                    values.add(assign.booleanExpr());
                 }
             }
         }
@@ -1017,10 +1089,10 @@ final class MergeExecutor {
                                          final Set<ParserRuleContext> jsonValues) {
         boolean[] json = null;
         for (final FrostlakeParser.AssignmentContext assign : assignments) {
-            if (jsonValues.contains(assign.expression())) {
+            if (jsonValues.contains(assign.booleanExpr())) {
                 final int index = targetTable.getColumnIndex(ParseTreeText.namePartText(assign.namePart()));
                 if (index >= 0) {
-                    json = json != null ? json : new boolean[targetTable.getColumns().size()];
+                    json = json != null ? json : new boolean[targetTable.columnCount()];
                     json[index] = true;
                 }
             }
@@ -1092,8 +1164,8 @@ final class MergeExecutor {
         if (written != null) {
             return index < written.size() ? written.get(index) : "?";
         }
-        return index < targetTable.getColumns().size()
-            ? targetTable.getColumns().get(index).getName() : "?";
+        return index < targetTable.columnCount()
+            ? targetTable.columnsView().get(index).getName() : "?";
     }
 
     private Object evaluateMergeValue(final String expr, final Row targetRow, final Row sourceRow,

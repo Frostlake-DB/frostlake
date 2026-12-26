@@ -24,7 +24,7 @@
       {"sql": "SELECT \"retention_time\", \"change_tracking\", \"comment\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
        "expect": {"rows": [["1", "ON", "three"]]}}
     ]},
-    {"name": "a-repeated-property-is-accepted-on-alter", "steps": [
+    {"name": "a-repeated-property-is-accepted-on-alter", "tags": ["runs-only"], "steps": [
       {"sql": "CREATE TABLE t (n INT)"},
       {"sql": "ALTER TABLE t SET DATA_RETENTION_TIME_IN_DAYS = 1 DATA_RETENTION_TIME_IN_DAYS = 0"}
     ]},

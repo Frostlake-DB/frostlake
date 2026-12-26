@@ -15,14 +15,17 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
 
 /**
  * A correlated scalar subquery whose select item reads the outer row through a derived table or a common table
- * expression of its own is typed from the item, as live types it (live-verified): (SELECT c + o.k FROM (SELECT 1 AS
- * c)) and its CTE form declare NUMBER(38,0), a decimal operand NUMBER(38,1), where they declared the text
- * placeholder VARCHAR(16777216); a FROM-less item, an aliased derived table and a text item keep their types.
+ * expression of its own is typed from the item: (SELECT c + o.k FROM (SELECT 1 AS c)) and its CTE form declare
+ * NUMBER(38,0), a decimal operand NUMBER(38,1); a FROM-less item, an aliased derived table and a text item keep their
+ * types. The value of the one item of plain rows is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedDerivedItemTypeTest extends MeasuredCellsTestSupport {
 
     /** Each query and its columns, and the values one of them answers. */
@@ -36,8 +39,7 @@ public class CorrelatedDerivedItemTypeTest extends MeasuredCellsTestSupport {
             "SELECT k, (SELECT c + o.k FROM (SELECT 1 AS c)) AS x FROM o ORDER BY k");
         assertShape("K:NUMBER(38,0), X:NUMBER(38,0)",
             "SELECT k, (WITH d AS (SELECT 1 AS c) SELECT c + o.k FROM d) AS x FROM o ORDER BY k");
-        assertShape("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                    + "position 11",
+        EngineOnlyAnswers.assertAnswer(engine, "1|6 ;; 2|7",
             "SELECT k, (SELECT MAX(v) + o.k FROM (SELECT 5 AS v)) AS x FROM o ORDER BY k");
         assertShape("K:NUMBER(38,0), X:VARCHAR(134217728)",
             "SELECT k, (SELECT c || o.k FROM (SELECT 'a' AS c)) AS x FROM o ORDER BY k");

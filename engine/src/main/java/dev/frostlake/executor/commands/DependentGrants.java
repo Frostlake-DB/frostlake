@@ -145,12 +145,13 @@ final class DependentGrants {
         return null;
     }
 
-    /** The account roles and every database's database roles: whatever a grant on an object can be made to. */
+    /** The account roles, every database's database roles and the shares: whatever takes a grant on an object. */
     private List<Role> roles() {
         final List<Role> roles = new ArrayList<>(catalog.getAllRoles());
         for (final Database database : catalog.getAllDatabases()) {
             roles.addAll(database.getDatabaseRoles());
         }
+        roles.addAll(catalog.shareGrantees());
         return roles;
     }
 }

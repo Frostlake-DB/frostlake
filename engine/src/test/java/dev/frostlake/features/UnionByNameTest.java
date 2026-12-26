@@ -120,12 +120,20 @@ public class UnionByNameTest extends BaseDatabaseTest {
 
     @Test
     public void onlyByNameIsAccepted() {
-        assertThrows(RuntimeException.class, new Executable() {
+        final String refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT 1 AS a UNION BY FOO SELECT 2 AS a");
             }
-        });
+        }).getMessage();
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 23 unexpected 'FOO'.", refused);
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 18 unexpected 'FOO'.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT 1 UNION BY FOO SELECT 2");
+                }
+            }).getMessage());
     }
 
     @Test

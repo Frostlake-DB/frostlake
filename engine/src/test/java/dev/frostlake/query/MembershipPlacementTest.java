@@ -16,18 +16,21 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * Where a membership over a query may stand, and what it answers (live-verified): a NOT IN over a query that reads
- * nothing of the outer row is refused outside the WHERE — in the select list, a CASE there, the HAVING and the
- * ORDER BY — where the query's one column may hold NULL; a correlated IN over an aggregate is refused in a select
- * list for a filter only a WHERE's semi-join takes — an OR, an inequality, an outer name alone — and for an item
- * turning the aggregate's NULL into a value; a probe that is NULL whatever row is read, a derived relation's NULL
- * constant among them, makes a membership UNKNOWN whatever the query answers.
+ * Where a membership over a query may stand, and what it answers: a NOT IN over a query that reads nothing of the outer
+ * row is refused outside the WHERE - in the select list, a CASE there, the HAVING and the ORDER BY - where the query's
+ * one column may hold NULL; a correlated IN over an aggregate is computed for each outer row in a select list as in a
+ * WHERE, whatever its filter - an OR, an inequality, an outer name alone - and its item; a probe that is NULL whatever
+ * row is read, a derived relation's NULL constant among them, makes a membership UNKNOWN whatever the query answers.
+ * The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MembershipPlacementTest extends MeasuredCellsTestSupport {
 
     private static final String THREE_VALUES =
@@ -108,28 +111,22 @@ public class MembershipPlacementTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aCorrelatedInOverAnAggregateIsRefusedForAFilterOnlyAWhereTakes() {
+    public void aCorrelatedInOverAnAggregateIsAnsweredInASelectListWhateverItsFilter() {
         assertCells(new String[][] {
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id OR g.s = fz.s) FROM fz ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "5|true ;; 7|false", ENGINE_ONLY},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.id > fn.id) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "0|false ;; 2|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE fn.id = 5) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 18"},
+                "0|false ;; 2|false ;; 5|false", ENGINE_ONLY},
             {"SELECT id, 0 IN (SELECT COALESCE(SUM(g.v), 0) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "0|true ;; 2|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id, 0 IN (SELECT ZEROIFNULL(MAX(g.v)) FROM g WHERE g.id = fn.id) FROM fn ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 17"},
+                "0|true ;; 2|true ;; 5|false", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id OR g.s = fz.s) ORDER BY id",
                 "5"},
             {"SELECT id FROM fn WHERE id IN (SELECT MAX(g.id) FROM g WHERE g.id > fn.id) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 31"},
+                "", ENGINE_ONLY},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.id = fz.id) FROM fz ORDER BY id", "5|true ;; 7|false"},
             {"SELECT id, id IN (SELECT MAX(g.id) FROM g WHERE g.s = fz.s AND g.v > 1) FROM fz ORDER BY id",
                 "5|true ;; 7|false"},

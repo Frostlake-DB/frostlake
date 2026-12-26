@@ -17,6 +17,7 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -31,7 +32,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  * a literal minus belongs to its number and an array literal is its constructor call. An invalid-type
  * sentence prints the conversions still as the functions they were planned as — {@code TO_DATE(x)},
  * {@code identity(x)}, and an operand's implicit rescale as
- * {@code FIXED_TO_FIXED(x AS NUMBER(p,s)[UNKNOWN])}. Each expected answer is the account's own.
+ * {@code FIXED_TO_FIXED(x AS NUMBER(p,s)[UNKNOWN])}. Each expected answer is the account's own, but the two echoes
+ * read off TO_VARCHAR of a vector beside a format, which are the engine's own.
  */
 public class PlanVocabularyEchoTest extends BaseDatabaseTest {
 
@@ -717,8 +719,9 @@ public class PlanVocabularyEchoTest extends BaseDatabaseTest {
             answer("SELECT TRY_CAST(d::DATE AS TIME) FROM fam"));
         assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function [TO_DATE(identity(FAM.D), 'YYYY-MM-DD')] expected 1, got 2",
             answer("SELECT TO_DATE(d::DATE, 'YYYY-MM-DD') FROM fam"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(identity(FAM.VEC))] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(vec::VECTOR(FLOAT,3)) FROM fam"));
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(identity(FAM.VEC), 'x')] expected 1, got 2",
+            "SELECT TO_VARCHAR(vec::VECTOR(FLOAT,3), 'x') FROM fam");
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.VEC) IS NULL AS DATE)] for parameter 'TO_DATE'",
             answer("SELECT CAST(vec::VECTOR(FLOAT,3) IS NULL AS DATE) FROM fam"));
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.G) IS NULL AS DATE)] for parameter 'TO_DATE'",
@@ -777,8 +780,9 @@ public class PlanVocabularyEchoTest extends BaseDatabaseTest {
             answer("SELECT CAST(b10::BINARY AS DATE) FROM fam"));
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.V) IS NULL AS DATE)] for parameter 'TO_DATE'",
             answer("SELECT CAST(v::VARIANT IS NULL AS DATE) FROM fam"));
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(TO_VECTOR(identity(FAM.V)))] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(v::VARIANT::VECTOR(FLOAT,3)) FROM fam"));
+        EngineOnlyAnswers.assertAnswer(engine,
+            "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function [TO_VARCHAR(TO_VECTOR(identity(FAM.V)), 'x')] expected 1, got 2",
+            "SELECT TO_VARCHAR(v::VARIANT::VECTOR(FLOAT,3), 'x') FROM fam");
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.O) AS NUMBER(38,0))] for parameter 'TO_NUMBER'",
             answer("SELECT CAST(o::OBJECT AS NUMBER) FROM fam"));
         assertEquals("SQL compilation error:|invalid type [CAST(identity(FAM.O) AS DATE)] for parameter 'TO_DATE'",

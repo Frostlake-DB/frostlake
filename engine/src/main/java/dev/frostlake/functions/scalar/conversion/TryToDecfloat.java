@@ -17,6 +17,7 @@
 package dev.frostlake.functions.scalar.conversion;
 
 import dev.frostlake.functions.BuiltInFunction;
+import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
 
 import java.util.List;
@@ -51,6 +52,11 @@ public class TryToDecfloat extends BuiltInFunction {
     @Override
     public Object evaluate(final List<Object> args) {
         if (args.get(0) == null || args.get(0) instanceof Boolean) {
+            return null;
+        }
+        if (args.size() == 1 && args.get(0) instanceof String
+                && DecimalText.spelled(((String) args.get(0)).trim()) == null) {
+            // A text that spells no number: NULL, without the refusal being raised to be caught for each such row.
             return null;
         }
         try {

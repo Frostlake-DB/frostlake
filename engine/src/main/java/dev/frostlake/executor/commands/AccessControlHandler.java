@@ -51,6 +51,8 @@ import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.Role;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
+import dev.frostlake.metastore.model.Share;
+import dev.frostlake.metastore.model.ShareGrantee;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.Table;
@@ -59,12 +61,14 @@ import dev.frostlake.metastore.model.Task;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.metastore.model.View;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.security.GrantRefusal;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.StringType;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.HashSet;
@@ -75,7 +79,7 @@ import java.util.Set;
 /**
  * Database roles (CREATE, ALTER, DROP, SHOW DATABASE ROLES, GRANT and REVOKE DATABASE ROLE), the grants listings
  * that name database roles, roles as securables and future grants, and the account records: CREATE, DROP and
- * UNDROP ACCOUNT, CREATE and DROP MANAGED ACCOUNT, SHOW MANAGED ACCOUNTS.
+ * UNDROP ACCOUNT, CREATE and DROP MANAGED ACCOUNT. SHOW MANAGED ACCOUNTS is a listing (ShowCommandHandler).
  *
  * <p>A database role lives in its database and is named {@code <database>.<role>}, or by its bare name relative to
  * the current database. Accounts are records: the engine serves one account, and CREATE ACCOUNT keeps the new
@@ -267,7 +271,10 @@ public final class AccessControlHandler {
             }
             throw new RuntimeException(SqlCompilationError.of("Object '" + qualified + "' already exists."));
         }
+        queryExecutor.requireCreatePrivilege(Privilege.CREATE_DATABASE_ROLE, "DATABASE",
+            new String[] {database.getName()});
         if (existing != null) {
+            requireOwnership(existing);
             forgetDatabaseRole(existing);
             database.removeDatabaseRole(existing.getName());
         }
@@ -278,6 +285,13 @@ public final class AccessControlHandler {
         }
         database.putDatabaseRole(role);
         return StatusResults.created("Role", qualified);
+    }
+
+    /** Refuses a change to a database role the session does not own (documented), as one to an account role is. */
+    private void requireOwnership(final DatabaseRole role) {
+        final String qualified = role.getQualifiedName();
+        AccountPrivileges.requirePrincipalOwnership(queryExecutor, "DATABASE_ROLE", role.getName(), qualified,
+            role.getOwner());
     }
 
     private void alterDatabaseRole(final FrostlakeParser.AccessControlStatementContext ctx) {
@@ -293,6 +307,9 @@ public final class AccessControlHandler {
                 QualifiedName.join(database.getName(), parts[1])));
         }
         final FrostlakeParser.DatabaseRoleActionContext action = ctx.databaseRoleAction();
+        if (action.tagSet() == null && action.tagUnset() == null) {
+            requireOwnership(role);
+        }
         if (action.RENAME() != null) {
             final String[] target = ParseTreeText.qualifiedNameParts(action.qualifiedName());
             if (target.length > 2 || (target.length == 2 && !target[0].equals(database.getName()))) {
@@ -342,6 +359,7 @@ public final class AccessControlHandler {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database role",
                 QualifiedName.join(database.getName(), parts[1])));
         }
+        requireOwnership(role);
         database.removeDatabaseRole(role.getName());
         forgetDatabaseRole(role);
         return StatusResults.dropped(shown(database.getName(), role.getName()));
@@ -362,6 +380,9 @@ public final class AccessControlHandler {
                 holder.revokeDatabaseRole(qualified);
             }
         }
+        for (final ShareGrantee holder : catalog.shareGrantees()) {
+            holder.revokeDatabaseRole(qualified);
+        }
     }
 
     /** Moves every grant of a renamed database role to its new name. */
@@ -371,6 +392,7 @@ public final class AccessControlHandler {
         if (database != null) {
             holders.addAll(database.getDatabaseRoles());
         }
+        holders.addAll(catalog.shareGrantees());
         for (final Role holder : holders) {
             final String grantor = holder.getDatabaseRoleGrants().get(oldQualified);
             if (grantor != null) {
@@ -393,33 +415,37 @@ public final class AccessControlHandler {
      */
     public Object grantDatabaseRole(final FrostlakeParser.GrantDatabaseRoleStatementContext ctx) {
         final String grantor = catalog.currentRoleForOwner();
-        if (ctx.databaseRoleGrantee() != null) {
+        if (ctx.SHARE() != null) {
+            final ShareGrants shares = new ShareGrants(catalog, queryExecutor);
+            final Share share = shares.owned(PrincipalNames.of(ctx.principalName(), queryExecutor));
+            shares.grantDatabaseRole(share, authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notGranted()),
+                grantor);
+        } else if (ctx.databaseRoleGrantee() != null) {
             final DatabaseRole holder = databaseRole(catalog,
                 PrincipalNames.parts(ctx.databaseRoleGrantee().referencedName(), queryExecutor));
             final DatabaseRole role = grantedDatabaseRole(ctx.referencedName());
-            if (holder == role) {
-                throw new RuntimeException(SqlCompilationError.of("Cannot grant database role '"
-                    + shown(role.getDatabase(), role.getName()) + "' to itself."));
-            }
             if (!holder.getDatabase().equals(role.getDatabase())) {
                 // A database role is granted to "another database role ... in the same database" alone (documented,
                 // GRANT DATABASE ROLE); the refusal's wording is the engine's own.
                 throw new RuntimeException(SqlCompilationError.of("Database role " + role.getQualifiedName()
                     + " cannot be granted to database role " + holder.getQualifiedName() + " of another database."));
             }
-            if (holdsDatabaseRole(role, holder.getQualifiedName(), new HashSet<String>())) {
-                // A grant that closes a loop is refused, the two roles named with their database (live-verified).
+            if (holder == role || holdsDatabaseRole(role, holder.getQualifiedName(), new HashSet<String>())) {
+                // A grant that closes a loop, a role's to itself among them, is refused, the two roles named with
+                // their database (live-verified).
                 throw new RuntimeException(RoleCycle.refusal(shown(role.getDatabase(), role.getName()),
                     shown(holder.getDatabase(), holder.getName())));
             }
-            requireDatabaseRoleAuthority(role);
+            requireDatabaseRoleAuthority(role, GrantRefusal.notGranted());
             holder.grantDatabaseRole(role.getQualifiedName(), grantor);
         } else if (ctx.USER() != null) {
             final User holder = userHolder(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName(), grantor);
+            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName(),
+                GrantRefusal.notGranted()).getQualifiedName(), grantor);
         } else {
             final Role holder = catalog.getRoleExact(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName(), grantor);
+            holder.grantDatabaseRole(authorizedDatabaseRole(ctx.referencedName(),
+                GrantRefusal.notGranted()).getQualifiedName(), grantor);
         }
         return null;
     }
@@ -451,24 +477,33 @@ public final class AccessControlHandler {
 
     /** REVOKE DATABASE ROLE d.r FROM USER u | ROLE r | DATABASE ROLE d.r2, its holder found first as a GRANT's is. */
     public Object revokeDatabaseRole(final FrostlakeParser.RevokeDatabaseRoleStatementContext ctx) {
-        if (ctx.databaseRoleGrantee() != null) {
+        if (ctx.SHARE() != null) {
+            final Share share = new ShareGrants(catalog, queryExecutor).owned(
+                PrincipalNames.of(ctx.principalName(), queryExecutor));
+            share.getGrantee().revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(),
+                GrantRefusal.notRevoked("SHARE", SqlIdentifiers.spellCanonical(share.getName()))).getQualifiedName());
+        } else if (ctx.databaseRoleGrantee() != null) {
             final DatabaseRole holder = databaseRole(catalog,
                 PrincipalNames.parts(ctx.databaseRoleGrantee().referencedName(), queryExecutor));
-            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName());
+            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notRevoked("DATABASE ROLE",
+                shown(holder.getDatabase(), holder.getName()))).getQualifiedName());
         } else if (ctx.USER() != null) {
             final User holder = userHolder(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName());
+            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notRevoked("USER",
+                SqlIdentifiers.spellCanonical(holder.getName()))).getQualifiedName());
         } else {
             final Role holder = catalog.getRoleExact(PrincipalNames.of(ctx.principalName(), queryExecutor));
-            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName()).getQualifiedName());
+            holder.revokeDatabaseRole(authorizedDatabaseRole(ctx.referencedName(), GrantRefusal.notRevoked("ROLE",
+                SqlIdentifiers.spellCanonical(holder.getName()))).getQualifiedName());
         }
         return null;
     }
 
     /** {@link #grantedDatabaseRole}, once the session is found to decide its grants. */
-    private DatabaseRole authorizedDatabaseRole(final FrostlakeParser.ReferencedNameContext name) {
+    private DatabaseRole authorizedDatabaseRole(final FrostlakeParser.ReferencedNameContext name,
+                                                final SecurityException refusal) {
         final DatabaseRole role = grantedDatabaseRole(name);
-        requireDatabaseRoleAuthority(role);
+        requireDatabaseRoleAuthority(role, refusal);
         return role;
     }
 
@@ -476,10 +511,11 @@ public final class AccessControlHandler {
      * GRANT and REVOKE DATABASE ROLE are decided by the database role's owner beside the roles that decide every
      * grant: the SYSTEM user's, an administrative role and a role holding MANAGE GRANTS.
      */
-    private void requireDatabaseRoleAuthority(final DatabaseRole role) {
-        if (queryExecutor.getSecurityManager() != null) {
-            queryExecutor.getSecurityManager().checkManageGrants("database role '" + role.getQualifiedName() + "'",
-                "DATABASE ROLE", role.getQualifiedName(), role.getOwner());
+    private void requireDatabaseRoleAuthority(final DatabaseRole role, final SecurityException refusal) {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security != null
+                && !security.managesGrantsOf("DATABASE ROLE", role.getQualifiedName(), role.getOwner())) {
+            throw refusal;
         }
     }
 
@@ -514,6 +550,15 @@ public final class AccessControlHandler {
 
     private ResultSet grantsListing(final FrostlakeParser.AccessControlStatementContext ctx) {
         final AccessControlListings listings = new AccessControlListings(catalog);
+        if (ctx.SHARE() != null) {
+            final String name = PrincipalNames.of(ctx.principalName(), queryExecutor);
+            final Share share = catalog.getShares().find(name);
+            if (share == null) {
+                throw new ShareGrants(catalog, queryExecutor).missing(name);
+            }
+            return ctx.OF() != null ? listings.grantsOfShare()
+                : listings.grantsTo(share.getGrantee(), "SHARE", listings.shareName(share.getGrantee()));
+        }
         if (ctx.ON() != null && ctx.referencedName() == null) {
             return listings.grantsOnRole(catalog.getRoleExact(PrincipalNames.of(ctx.principalName(), queryExecutor)));
         }
@@ -643,6 +688,20 @@ public final class AccessControlHandler {
                     }
                 }
                 break;
+            case "EXTERNAL_TABLE":
+                for (final Table table : schema.getNonTemporaryTables()) {
+                    if (table.getExternalMetadata() != null) {
+                        objects.add(table.getName());
+                    }
+                }
+                break;
+            case "ICEBERG_TABLE":
+                for (final Table table : schema.getNonTemporaryTables()) {
+                    if (table.getIcebergMetadata() != null) {
+                        objects.add(table.getName());
+                    }
+                }
+                break;
             case "DYNAMIC_TABLE":
                 for (final DynamicTable table : schema.getDynamicTables()) {
                     objects.add(table.getName());
@@ -719,8 +778,15 @@ public final class AccessControlHandler {
         final Account existing = directory.account(name);
         if (first != FrostlakeParser.DROP && !actsAsOrganizationAdministrator()) {
             // Only the organization's administrator creates and restores accounts: any other role is refused before
-            // the account is looked for or the options are judged, naming no privilege (live-verified).
-            throw new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges("account", name));
+            // the account is looked for or the options are judged (live-verified); an UNDROP names the MANAGE ACCOUNTS
+            // the role lacks.
+            if (first == FrostlakeParser.CREATE) {
+                throw new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges("account", name));
+            }
+            throw new PrivilegeRefusal(SqlAccessControlError.manageAccountsRequired("account", name,
+                queryExecutor.getSecurityManager().getSessionContext().getCurrentRole(),
+                queryExecutor.getSecurityManager().getSessionContext().isSecondaryRolesInUse(),
+                catalog.getAccountLocator()));
         }
         if (first == FrostlakeParser.CREATE) {
             if (existing != null || isCurrentAccount(name)) {
@@ -729,7 +795,8 @@ public final class AccessControlHandler {
             createAccount(ctx, directory, name);
         } else if (first == FrostlakeParser.DROP) {
             final Integer written = ctx.INTEGER_LITERAL() == null ? null
-                : Integer.valueOf(ctx.INTEGER_LITERAL().getText());
+                : Integer.valueOf(new BigInteger(ctx.INTEGER_LITERAL().getText())
+                    .min(BigInteger.valueOf(Integer.MAX_VALUE)).intValue());
             if (written != null) {
                 requireGracePeriod(written.intValue());
             }
@@ -852,20 +919,13 @@ public final class AccessControlHandler {
 
     private Object managedAccount(final FrostlakeParser.AccessControlStatementContext ctx, final int first) {
         final AccountDirectory directory = catalog.getAccountDirectory();
-        if (first == FrostlakeParser.SHOW) {
-            final List<ManagedAccount> listed = new ArrayList<>();
-            final String pattern = ctx.stringText().isEmpty() ? null
-                : ParseTreeText.stringValue(ctx.stringText(0));
-            for (final ManagedAccount account : directory.managedAccounts()) {
-                if (pattern == null || likeMatches(account.getName(), pattern)) {
-                    listed.add(account);
-                }
-            }
-            return queryExecutor.getShowExecutor().showManagedAccounts(listed);
-        }
         final String name = visitor.getText(ctx.identifier());
         if (first == FrostlakeParser.DROP) {
             if (!directory.removeManagedAccount(name)) {
+                if (ctx.if_exists() != null) {
+                    ConditionalDdlOutcome.dropSkipped();
+                    return null;
+                }
                 throw new RuntimeException(SqlCompilationError.doesNotExist("Managed account", name));
             }
             return null;
@@ -920,11 +980,6 @@ public final class AccessControlHandler {
             + ".snowflakecomputing.com\",\"accountLocatorUrl\":\"https://" + locator + ".snowflakecomputing.com\"}";
         return new ResultSet(Arrays.asList(new ResultSetColumn("status", StringType.VARCHAR)),
             new ArrayList<Row>(Arrays.asList(new Row(Arrays.<Object>asList(status)))));
-    }
-
-    /** SQL LIKE, case-insensitive, as the SHOW listings match their LIKE. */
-    private static boolean likeMatches(final String value, final String pattern) {
-        return ShowResultHelpers.matchesLike(value, pattern);
     }
 
     /** LIMIT n FROM 'name': at most n rows, from the first whose name sorts after the given one. */

@@ -23,6 +23,7 @@ import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.security.SecurityManager;
 import dev.frostlake.types.DataType;
 
 import java.security.SecureRandom;
@@ -114,11 +115,12 @@ final class ObjectReferenceTokens {
     /**
      * A reference to the object the arguments name.
      *
-     * @param catalog the catalog the name is read in
-     * @param args    the call's arguments
+     * @param catalog  the catalog the name is read in
+     * @param args     the call's arguments
+     * @param security the session's rights, or null where none are checked
      * @return the token
      */
-    static String create(final Catalog catalog, final List<Object> args) {
+    static String create(final Catalog catalog, final List<Object> args, final SecurityManager security) {
         for (int i = 0; i < args.size(); i++) {
             if (args.get(i) == null && i != 2) {
                 throw new RuntimeException(SqlCompilationError.at(0, -1, "invalid number of arguments for ["
@@ -142,7 +144,7 @@ final class ObjectReferenceTokens {
             throw new RuntimeException("No default privileges defined for reference domain MATERIALIZED_VIEW. Please"
                 + " provide allowed privileges during reference creation.");
         }
-        final String[] object = requireObject(catalog, domain, args.get(1).toString());
+        final String[] object = requireObject(catalog, domain, args.get(1).toString(), security);
         final String token = token(domain);
         if (object != null) {
             final List<String> privileges = new ArrayList<>();
@@ -246,12 +248,15 @@ final class ObjectReferenceTokens {
     }
 
     /**
-     * A table, a view, a stream, a warehouse or a routine the reference names is there, of the domain named.
+     * A table, a view, a stream, a warehouse or a routine the reference names is there, of the domain named. A
+     * relation the session holds nothing on is not known to it (see {@link HiddenObject}): it is refused as one that
+     * is not there, whatever its kind.
      *
      * @return the canonical name of the table, the view, the stream, the function or the procedure, or null for any
      *         other domain
      */
-    private static String[] requireObject(final Catalog catalog, final String domain, final String written) {
+    private static String[] requireObject(final Catalog catalog, final String domain, final String written,
+                                          final SecurityManager security) {
         if ("FUNCTION".equals(domain) || "PROCEDURE".equals(domain)) {
             return routineNamed(catalog, domain, written);
         }
@@ -277,7 +282,9 @@ final class ObjectReferenceTokens {
         } catch (final RuntimeException noSchema) {
             throw new RuntimeException(SqlCompilationError.doesNotExist(noun, QualifiedName.join(parts)), noSchema);
         }
-        if (held == null) {
+        final String name = parts[parts.length - 1];
+        if (held == null || HiddenObject.hides(security, held.spelling(), schema.qualifiedName(name),
+                owner(schema, held, name))) {
             throw new RuntimeException(SqlCompilationError.doesNotExist(noun, QualifiedName.join(parts)));
         }
         if (held != wanted) {
@@ -285,6 +292,24 @@ final class ObjectReferenceTokens {
                 + domain + " for reference creation");
         }
         return new String[] {schema.getDatabaseName(), schema.getName(), parts[parts.length - 1]};
+    }
+
+    /** The role that owns a relation of a schema, or null when none is recorded. */
+    private static String owner(final Schema schema, final RelationKind kind, final String name) {
+        switch (kind) {
+            case TABLE:
+                return schema.getTable(name).getOwner();
+            case VIEW:
+                return schema.getViewExact(name).getOwner();
+            case MATERIALIZED_VIEW:
+                return schema.getMaterializedView(name).getOwner();
+            case DYNAMIC_TABLE:
+                return schema.getDynamicTable(name).getOwner();
+            case STREAM:
+                return schema.getStreamExact(name).getOwner();
+            default:
+                return schema.getSemanticViewExact(name).getOwner();
+        }
     }
 
     /**

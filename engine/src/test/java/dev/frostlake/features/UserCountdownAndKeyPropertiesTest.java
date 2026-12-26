@@ -348,7 +348,8 @@ public class UserCountdownAndKeyPropertiesTest extends BaseDatabaseTest {
             refusalOf("CREATE USER key_none TYPE = ROBOT"));
         assertEquals(0, engine.executeQuery("SHOW USERS LIKE 'KEY_NONE'").getRowCount());
         engine.execute("CREATE USER key_kept COMMENT = 'keep'");
-        refusalOf("CREATE OR REPLACE USER key_kept DAYS_TO_EXPIRY = 1.5");
+        assertEquals("SQL compilation error:\ninvalid value [1.5] for parameter 'DAYS_TO_EXPIRY'",
+            refusalOf("CREATE OR REPLACE USER key_kept DAYS_TO_EXPIRY = 1.5"));
         assertEquals("keep", shownCell("KEY_KEPT", "comment"));
     }
 

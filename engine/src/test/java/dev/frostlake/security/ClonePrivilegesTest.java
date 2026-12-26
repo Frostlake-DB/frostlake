@@ -17,12 +17,15 @@
 package dev.frostlake.security;
 
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -113,5 +116,30 @@ public class ClonePrivilegesTest {
         as("ULOW", "LOW");
         engine.execute("CREATE DATABASE copy_db CLONE hidden");
         engine.execute("CREATE SCHEMA d1.copy_own CLONE d1.own");
+    }
+
+    /** The value of a column in the one row a SHOW lists under a name. */
+    private String shown(final String show, final String name, final String column) {
+        final ResultSet rs = engine.executeQuery(show);
+        final int nameAt = rs.getColumnIndex("name");
+        final int at = rs.getColumnIndex(column);
+        String found = null;
+        for (final Row row : rs.getRows()) {
+            if (name.equals(row.getValue(nameAt))) {
+                found = String.valueOf(row.getValue(at));
+            }
+        }
+        return found;
+    }
+
+    @Test
+    public void theCloningRoleOwnsTheDatabaseAndItsSchemasKeepTheirOwners() {
+        as("ULOW", "LOW");
+        engine.execute("CREATE DATABASE copy_d1 CLONE d1");
+        as("SYSTEM", systemRole);
+        assertEquals(systemRole, shown("SHOW DATABASES LIKE 'D1'", "D1", "owner"));
+        assertEquals("LOW", shown("SHOW DATABASES LIKE 'COPY_D1'", "COPY_D1", "owner"));
+        assertEquals("LOW", shown("SHOW SCHEMAS IN DATABASE copy_d1", "OWN", "owner"));
+        assertEquals(systemRole, shown("SHOW SCHEMAS IN DATABASE copy_d1", "PRIV", "owner"));
     }
 }

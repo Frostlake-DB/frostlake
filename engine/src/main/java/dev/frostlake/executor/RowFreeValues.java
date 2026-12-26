@@ -17,6 +17,7 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.types.DataType;
 
 import org.antlr.v4.runtime.ParserRuleContext;
 
@@ -30,6 +31,14 @@ interface RowFreeValues {
      * @return its value, null for a NULL
      */
     Object valueOf(final ParserRuleContext expression);
+
+    /**
+     * The type an expression is declared, as the statement compiles.
+     *
+     * @param expression the expression as written
+     * @return its type, or null where it is not known
+     */
+    DataType typeOf(final ParserRuleContext expression);
 
     /**
      * An expression as the plan prints it, which a refused bound is echoed as.

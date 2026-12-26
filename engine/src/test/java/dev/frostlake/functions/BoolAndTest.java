@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 
 public class BoolAndTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object q(final String sql) {
         final ResultSet rs = engine.executeQuery(sql);
         return rs.getRows().get(0).getValue(0);
@@ -42,12 +53,8 @@ public class BoolAndTest extends BaseDatabaseTest {
         assertEquals(false, q("SELECT BOOLAND(1, 0)"));
         // The BOOL* family is defined over NUMBER/VARCHAR/VARIANT truthiness, NOT over BOOLEAN:
         // Snowflake rejects BOOLAND(TRUE, FALSE) outright (live-verified).
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                q("SELECT BOOLAND(true, false)");
-            }
-        });
+        assertEquals("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'BOOLAND': (BOOLEAN, BOOLEAN)",
+            refusal("SELECT BOOLAND(true, false)"));
     }
 
     @Test

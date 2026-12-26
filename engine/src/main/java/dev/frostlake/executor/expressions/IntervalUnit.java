@@ -22,7 +22,7 @@ import java.util.Map;
 
 /**
  * The unit of an {@link IntervalExpression}. One constant per UNIT, with the many spellings live
- * accepts for each resolved by {@link #fromSpelling}: {@code year}, {@code y}, {@code yy}, {@code yyyy},
+ * accepts for each resolved by {@link #fromSpelling}: {@code year}, {@code y}, {@code yy}, {@code yyy}, {@code yyyy},
  * {@code yr} and {@code years} are one unit, not six.
  *
  * <p>EVERY SPELLING HERE WAS READ OFF A LIVE ACCOUNT, and the list has holes no rule predicts. Adding
@@ -56,7 +56,7 @@ public enum IntervalUnit {
     private static final Map<String, IntervalUnit> SPELLINGS = new HashMap<>();
 
     static {
-        register(YEAR, "year", "years", "y", "yy", "yyyy", "yr", "yrs");
+        register(YEAR, "year", "years", "y", "yy", "yyy", "yyyy", "yr", "yrs");
         register(QUARTER, "quarter", "quarters", "qtr", "qtrs", "q");
         register(MONTH, "month", "months", "mm", "mon", "mons");
         // woy / weekofyear are units HERE — INTERVAL '1 woy' shifts by a week — but the three interval
@@ -71,7 +71,7 @@ public enum IntervalUnit {
         register(SECOND, "second", "seconds", "sec", "secs", "s");
         register(MILLISECOND, "millisecond", "milliseconds", "ms", "msec");
         register(MICROSECOND, "microsecond", "microseconds", "us", "usec");
-        register(NANOSECOND, "nanosecond", "nanoseconds", "ns", "nsec", "nanosec", "nanosecs");
+        register(NANOSECOND, "nanosecond", "nanoseconds", "ns", "nsec", "nsecond", "nanosec", "nanosecs");
     }
 
     private static void register(final IntervalUnit unit, final String... spellings) {

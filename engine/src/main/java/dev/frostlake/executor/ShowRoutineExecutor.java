@@ -19,6 +19,7 @@ package dev.frostlake.executor;
 import dev.frostlake.functions.BuiltinFunctionRows;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.functions.UnlistedFunctionNames;
+import dev.frostlake.functions.scalar.CountInternal;
 import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.Named;
@@ -55,6 +56,7 @@ import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -206,7 +208,7 @@ final class ShowRoutineExecutor {
      */
     public ResultSet showProceduresInAccount(final boolean userOnly) {
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 appendUserProcedureRows(schema, database.getName(), rows);
             }
@@ -219,18 +221,24 @@ final class ShowRoutineExecutor {
 
     private void appendUserProcedureRows(final Schema schema, final String dbName, final List<Row> rows) {
         final List<Procedure> procedures = schema.getProcedures();
+        // Each procedure's parameters are read once: the sort compares a procedure many times, and a read copies them.
+        final Map<Procedure, List<Parameter>> parameters = new IdentityHashMap<>();
+        for (final Procedure proc : procedures) {
+            parameters.put(proc, proc.getParameters());
+        }
         Collections.sort(procedures, new Comparator<Procedure>() {
             @Override
             public int compare(final Procedure left, final Procedure right) {
-                return listingOrder(left.getName(), left.getParameters(), right.getName(), right.getParameters());
+                return listingOrder(left.getName(), parameters.get(left), right.getName(), parameters.get(right));
             }
         });
         for (final Procedure proc : procedures) {
             if (!seen(QueryExecutor.procedureGrant(schema, proc))) {
                 continue;
             }
+            final List<Parameter> procParameters = parameters.get(proc);
             // A table procedure prints its columns, bare type names and all, and is flagged as a table function is.
-            final String sig = proc.getName() + listedArgumentsText(proc.getParameters())
+            final String sig = proc.getName() + listedArgumentsText(procParameters)
                 + " RETURN " + (proc.returnsTable() ? "TABLE " + routineSignature(proc.getReturnColumns())
                     : listedType(proc.getReturnType()));
             rows.add(new Row(Arrays.asList(
@@ -238,7 +246,7 @@ final class ShowRoutineExecutor {
                 proc.getName(),
                 schema.getName(),
                 "N", "N", "N",
-                proc.getParameters().size(), proc.getParameters().size(),
+                procParameters.size(), procParameters.size(),
                 sig,
                 routineDescription(proc.getComment(), "user-defined procedure"),
                 dbName,
@@ -374,12 +382,14 @@ final class ShowRoutineExecutor {
      * included, with the account's flags, counts of arguments, signatures and description, one row or several as
      * the account has them. A name the account itself leaves out of the listing stays out although the engine runs
      * it — the table functions (FLATTEN, RESULT_SCAN, ...), CURRENT_ACCOUNT, GROUPING and the
-     * {@link UnlistedFunctionNames}.
+     * {@link UnlistedFunctionNames}. A name the engine knows outside the dispatch table, COUNT_INTERNAL, which only the
+     * planner may call, is listed as the account lists it.
      */
     private void appendBuiltinFunctionRows(final List<Row> rows) {
         final Set<String> dispatchable = functionRegistry.allDispatchableNames();
         for (final String[] cells : BuiltinFunctionRows.rows()) {
-            if (dispatchable.contains(cells[0]) && !UnlistedFunctionNames.contains(cells[0])) {
+            if ((dispatchable.contains(cells[0]) || CountInternal.NAME.equals(cells[0]))
+                    && !UnlistedFunctionNames.contains(cells[0])) {
                 rows.add(builtinRow(cells));
             }
         }
@@ -422,7 +432,7 @@ final class ShowRoutineExecutor {
      */
     public ResultSet showFunctionsInAccount(final boolean userOnly) {
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 appendUserFunctionRows(schema, database.getName(), rows);
             }
@@ -457,17 +467,23 @@ final class ShowRoutineExecutor {
 
     private void appendUserFunctionRows(final Schema schema, final String dbName, final List<Row> rows) {
         final List<Function> functions = schema.getFunctions();
+        // Each function's parameters are read once: the sort compares a function many times, and a read copies them.
+        final Map<Function, List<Parameter>> parameters = new IdentityHashMap<>();
+        for (final Function func : functions) {
+            parameters.put(func, func.getParameters());
+        }
         Collections.sort(functions, new Comparator<Function>() {
             @Override
             public int compare(final Function left, final Function right) {
-                return listingOrder(left.getName(), left.getParameters(), right.getName(), right.getParameters());
+                return listingOrder(left.getName(), parameters.get(left), right.getName(), parameters.get(right));
             }
         });
         for (final Function func : functions) {
             if (!seen(QueryExecutor.functionGrant(schema, func))) {
                 continue;
             }
-            final String sig = func.getName() + listedArgumentsText(func.getParameters())
+            final List<Parameter> funcParameters = parameters.get(func);
+            final String sig = func.getName() + listedArgumentsText(funcParameters)
                 + " RETURN " + (func.isTableFunction() ? "TABLE " + routineSignature(func.getReturnColumns())
                     : listedType(func.getReturnType()));
             rows.add(new Row(Arrays.asList(
@@ -475,7 +491,7 @@ final class ShowRoutineExecutor {
                 func.getName(),
                 schema.getName(),
                 "N", func.isAggregate() ? "Y" : "N", "N",
-                func.getParameters().size(), func.getParameters().size(),
+                funcParameters.size(), funcParameters.size(),
                 sig,
                 routineDescription(func.getComment(), "user-defined function"),
                 dbName,
@@ -793,6 +809,13 @@ final class ShowRoutineExecutor {
         if (!seen(QueryExecutor.procedureGrant(owner, proc))) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Procedure",
                 owner.qualifiedName(proc.getName())));
+        }
+        final GrantedObject granted = QueryExecutor.procedureGrant(owner, proc);
+        if (!ownership.holds(granted.getKind(), granted.getRecordedName(), granted.getOwner())) {
+            // MANAGE GRANTS lists a procedure and does not describe it: ACCOUNTADMIN is refused one it gave away
+            // (live-verified).
+            throw new RuntimeException(SqlAccessControlError.insufficientPrivileges("procedure", proc.getName())
+                + PrivilegeHint.of("Procedure", granted.getName()));
         }
         final List<Row> rows = new ArrayList<>();
         rows.add(new Row(Arrays.asList("signature", describedSignature(proc.getParameters()))));

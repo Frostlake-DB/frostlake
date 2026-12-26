@@ -15,13 +15,16 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A refusal raised while a grouped query computes an aggregate's argument is placed in the statement: a
- * correlated subquery under a conditional is refused at its SELECT, on the line it is written on, in the
- * select list and in ORDER BY alike. A fault of the row keeps its own sentence. Every answer is live-verified.
+ * What a grouped query computes inside an aggregate's argument: a correlated subquery under a conditional is computed
+ * for each row, in the select list and in ORDER BY alike, and a fault of the row keeps its own sentence. The answers of
+ * the correlated subqueries are the engine's own; the faults are live-verified.
  */
+@AnyCorrelatedSubqueries
 public class AggregateArgumentRefusalPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -34,17 +37,13 @@ public class AggregateArgumentRefusalPlaceTest extends MeasuredCellsTestSupport 
             "CREATE OR REPLACE TABLE g (id INT, v INT)");
         engine.execute(
             "INSERT INTO g VALUES (5, 50), (6, 60)");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 22",
+        assertEngineAnswer("true|65 ;; false|0",
             "SELECT b, MAX(IFF(b, (SELECT MAX(fz.id + g.v) FROM g), 0)) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 49",
+        assertEngineAnswer("false ;; true",
             "SELECT b FROM fz GROUP BY b ORDER BY MAX(IFF(b, (SELECT MAX(fz.id + g.v) FROM g), 0))");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 32",
+        assertEngineAnswer("true|65 ;; false|null",
             "SELECT b, MAX(CASE WHEN b THEN (SELECT MAX(fz.id + g.v) FROM g) END) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, position 24",
+        assertEngineAnswer("true|65 ;; false|67",
             "SELECT b, SUM(COALESCE((SELECT MAX(fz.id + g.v) FROM g), 0)) FROM fz GROUP BY b");
         assertAnswer(
             "REFUSED Division by zero",
@@ -55,8 +54,7 @@ public class AggregateArgumentRefusalPlaceTest extends MeasuredCellsTestSupport 
         assertAnswer(
             "REFUSED Single-row subquery returns more than one row.",
             "SELECT b, MAX(IFF(b, (SELECT g.v FROM g), 0)) FROM fz GROUP BY b");
-        assertAnswer(
-            "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 2, position 2",
+        assertEngineAnswer("true|65 ;; false|0",
             "SELECT b, MAX(IFF(b,\n (SELECT MAX(fz.id + g.v) FROM g), 0)) FROM fz GROUP BY b");
     }
 }

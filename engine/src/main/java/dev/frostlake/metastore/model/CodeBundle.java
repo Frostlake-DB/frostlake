@@ -43,11 +43,25 @@ public final class CodeBundle {
      */
     public CodeBundle(final String name, final String sourceLocation, final String stageDatabase,
                       final String stageName) {
+        this(name, sourceLocation, stageDatabase, stageName, StatementClock.instant());
+    }
+
+    /**
+     * A bundle created at a given moment, as a restored snapshot brings it back.
+     *
+     * @param name the canonical name
+     * @param sourceLocation the stage location its version was copied from, as the account spells it
+     * @param stageDatabase the database of the stage that holds the files
+     * @param stageName the canonical name of that stage
+     * @param createdOn when it was created
+     */
+    public CodeBundle(final String name, final String sourceLocation, final String stageDatabase,
+                      final String stageName, final Instant createdOn) {
         this.name = name;
         this.sourceLocation = sourceLocation;
         this.stageDatabase = stageDatabase;
         this.stageName = stageName;
-        this.createdOn = StatementClock.instant();
+        this.createdOn = createdOn;
         this.updatedOn = createdOn;
     }
 
@@ -64,6 +78,11 @@ public final class CodeBundle {
     /** When it was last changed. */
     public Instant getUpdatedOn() {
         return updatedOn;
+    }
+
+    /** Puts back when it was last changed. */
+    public void restoreUpdatedOn(final Instant updatedOn) {
+        this.updatedOn = updatedOn;
     }
 
     /** Marks it changed now. */

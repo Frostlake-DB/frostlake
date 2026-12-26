@@ -16,16 +16,19 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A grouped select list's MAX, MIN, SUM, COUNT or ANY_VALUE over a subquery that reads the group's keys, standing
- * under a comparison or an IS NULL, is computed once for the group over its keys, as a HAVING computes it: NOT,
- * AND, OR, CASE, IFF and COALESCE over the test keep three-valued logic, a group of two rows counts the subquery's
- * row once, a subquery reading a column the select does not group by is refused at the column, one with an
- * aggregate of its own is refused as nested aggregates, and the aggregate standing bare or under arithmetic stays
- * refused (all live-verified).
+ * A grouped select list's MAX, MIN, SUM, COUNT or ANY_VALUE over a subquery that reads the group's keys is computed
+ * once for the group over its keys, as a HAVING computes it, standing bare, under arithmetic, under a comparison or an
+ * IS NULL: NOT, AND, OR, CASE, IFF and COALESCE over a test of it keep three-valued logic, a group of two rows counts
+ * the subquery's row once, a subquery reading a column the select does not group by is refused at the column, and one
+ * with an aggregate of its own is refused as nested aggregates. The cells of the aggregate standing bare or under
+ * arithmetic are the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SelectListPerGroupSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -45,11 +48,9 @@ public class SelectListPerGroupSubqueryTest extends MeasuredCellsTestSupport {
         assertAnswer("5|y ;; 7|n",
             "SELECT id, CASE WHEN MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0 THEN 'y' ELSE 'n' END FROM fz "
                 + "GROUP BY id ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 15",
+        assertEngineAnswer("5|51 ;; 7|null",
             "SELECT id, MAX((SELECT g.v FROM g WHERE g.id = fz.id)) + 1 FROM fz GROUP BY id ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 15",
+        assertEngineAnswer("5|50 ;; 7|null",
             "SELECT id, MAX((SELECT g.v FROM g WHERE g.id = fz.id)) AS m FROM fz GROUP BY id ORDER BY id");
         assertAnswer("5|false ;; 7|null",
             "SELECT id, NOT (MAX((SELECT g.v FROM g WHERE g.id = fz.id)) > 0) AS x FROM fz GROUP BY id ORDER BY id");

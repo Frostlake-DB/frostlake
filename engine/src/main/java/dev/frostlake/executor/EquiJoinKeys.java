@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.operators.JoinKeyReading;
 import dev.frostlake.executor.operators.JoinOperator;
 import dev.frostlake.executor.operators.JoinSideKey;
 
@@ -29,6 +30,8 @@ final class EquiJoinKeys {
     private final int[] right;
     private final JoinSideKey[] leftReaders;
     private final JoinSideKey[] rightReaders;
+    private JoinKeyReading[] leftReadings;
+    private JoinKeyReading[] rightReadings;
 
     /**
      * @param left         per position, the left column, or -1 where the left reader computes it
@@ -44,11 +47,25 @@ final class EquiJoinKeys {
         this.rightReaders = rightReaders;
     }
 
+    /**
+     * Reads some key columns as an equality between columns of different kinds compares them.
+     *
+     * @param leftReadings  per position, how the left column is read
+     * @param rightReadings per position, how the right column is read
+     */
+    void readAs(final JoinKeyReading[] leftReadings, final JoinKeyReading[] rightReadings) {
+        this.leftReadings = leftReadings;
+        this.rightReadings = rightReadings;
+    }
+
     /** Sets the keys on a join. */
     void applyTo(final JoinOperator join) {
         join.withEquiKeys(left, right);
         if (leftReaders != null) {
             join.withKeyExpressions(leftReaders, rightReaders);
+        }
+        if (leftReadings != null) {
+            join.withKeyReadings(leftReadings, rightReadings);
         }
     }
 }

@@ -65,7 +65,7 @@ public class ShowExportedKeysRowsTest extends MeasuredCellsTestSupport {
     }
 
     private void assertKeys(final String expected, final String listing) {
-        answer(listing);
+        engine.execute(listing);
         assertAnswer(expected, KEYS);
     }
 
@@ -97,7 +97,7 @@ public class ShowExportedKeysRowsTest extends MeasuredCellsTestSupport {
     public void aKeyOfSeveralColumnsIsOneRowPerColumn() {
         assertKeys(FROM_PAIR_CHILD, "SHOW EXPORTED KEYS IN TABLE test_db.ek_other.pair");
         assertKeys(FROM_PAIR_CHILD, "SHOW IMPORTED KEYS IN TABLE test_db.ek_other.pair_child");
-        answer("SHOW EXPORTED KEYS IN TABLE test_db.ek_other.pair");
+        engine.execute("SHOW EXPORTED KEYS IN TABLE test_db.ek_other.pair");
         assertAnswer("FK_PAIR|1 ;; FK_PAIR|2", """
             SELECT "fk_name", "key_sequence" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY "key_sequence"
             """);

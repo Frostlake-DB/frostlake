@@ -115,6 +115,20 @@ public class BareAliasWordTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void aTokenAfterABareWhenIsTheOneRefused() {
+        assertEquals(unexpected(14, "2"), refusal("SELECT 1 WHEN 2"));
+        assertEquals(unexpected(14, "("), refusal("SELECT 1 WHEN (2)"));
+        assertEquals(unexpected(14, "'x'"), refusal("SELECT 1 WHEN 'x'"));
+        assertEquals(unexpected(14, "2"), refusal("SELECT 1 WHEN 2 FROM bw"));
+        assertEquals(unexpected(17, "3"), refusal("SELECT 1, 2 WHEN 3"));
+        assertEquals(unexpected(18, "2"), refusal("SELECT x + 1 WHEN 2 FROM bw"));
+        assertEquals(unexpected(29, "2"), refusal("SELECT * FROM (SELECT 1 WHEN 2)"));
+        assertEquals(unexpected(14, "2"), refusal("SELECT 1 WHEN 2; SELECT 3"));
+        assertEquals(unexpected(33, "1"), refusal("INSERT ALL INTO bw SELECT 1 WHEN 1=1 THEN INTO bw"));
+        assertEquals(unexpected(29, "WHEN"), refusal("SELECT 1 FROM bw WHERE x = 1 WHEN 2"));
+    }
+
+    @Test
     public void triggerAndWheneverAreKeptWordsEverywhere() {
         assertEquals(unexpected(9, "TRIGGER"), refusal("SELECT 1 TRIGGER"));
         assertEquals(unexpected(9, "WHENEVER"), refusal("SELECT 1 WHENEVER"));

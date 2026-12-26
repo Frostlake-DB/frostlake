@@ -67,6 +67,8 @@ public class TableSnapshot implements Serializable {
     public boolean temporary;
     public boolean isTransient;
     public boolean hybrid;
+    // Created as an interactive table; false on old snapshots.
+    public boolean interactive;
     // A permanent table a temporary table of the same name hides; false on old snapshots.
     public boolean shadowed;
     // CLUSTER BY keys and table-level FOREIGN KEY constraints. Null on old snapshots — restore null-guards.
@@ -121,6 +123,10 @@ public class TableSnapshot implements Serializable {
     public String dataMetricSchedule;
     public HashMap<String, String> stageFileFormat;
     public HashMap<String, String> stageCopyOptions;
+    /** The load keys of the files COPY has loaded into the table; null on an older snapshot. */
+    public List<String> loadedFiles;
+    /** What each COPY did with each file, oldest first; null on an older snapshot. */
+    public List<LoadRecordSnapshot> loads;
 
     // The object's tag associations, tag name -> value. Null in a snapshot written before tags were
     // recorded, which reads back as an object carrying none.

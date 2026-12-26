@@ -4,7 +4,7 @@
   "tags": ["ddl", "converted"],
   "tests": [
     {
-      "name": "column-metric-attaches-to-its-column",
+      "name": "column-metric-attaches-to-its-column", "tags": ["runs-only"],
       "steps": [
         {"sql": "CREATE TABLE dm_t (id NUMBER, txt VARCHAR, d DATE)"},
         {"sql": "ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (id)"},
@@ -12,14 +12,14 @@
       ]
     },
     {
-      "name": "table-metric-takes-no-columns",
+      "name": "table-metric-takes-no-columns", "tags": ["runs-only"],
       "steps": [
         {"sql": "CREATE TABLE dm_t (id NUMBER, txt VARCHAR, d DATE)"},
         {"sql": "ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.ROW_COUNT ON ()"}
       ]
     },
     {
-      "name": "attaching-the-same-metric-twice-is-silent",
+      "name": "attaching-the-same-metric-twice-is-silent", "tags": ["runs-only"],
       "steps": [
         {"sql": "CREATE TABLE dm_t (id NUMBER, txt VARCHAR, d DATE)"},
         {"sql": "ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (id)"},
@@ -51,7 +51,7 @@
       ]
     },
     {
-      "name": "attachment-may-be-suspended-and-resumed",
+      "name": "attachment-may-be-suspended-and-resumed", "tags": ["runs-only"],
       "steps": [
         {"sql": "CREATE TABLE dm_t (id NUMBER, txt VARCHAR, d DATE)"},
         {"sql": "ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.NULL_COUNT ON (id)"},
@@ -70,7 +70,7 @@
       ]
     },
     {
-      "name": "schedule-and-metrics-live-together",
+      "name": "schedule-and-metrics-live-together", "tags": ["runs-only"],
       "steps": [
         {"sql": "CREATE TABLE dm_t (id NUMBER, txt VARCHAR, d DATE)"},
         {"sql": "ALTER TABLE dm_t ADD DATA METRIC FUNCTION SNOWFLAKE.CORE.ROW_COUNT ON ()"},

@@ -8,10 +8,10 @@
       {"sql": "SELECT CAST(1.987 AS NUMBER(10,2))", "expect": {"value": "1.99"}}
     ]},
     {"name": "cast-value-that-fits-the-scale-is-preserved", "steps": [
-      {"sql": "SELECT 1.5::NUMBER(10,2)", "expect": {"value": "1.5"}}
+      {"sql": "SELECT 1.5::NUMBER(10,2)", "expect": {"value": "1.50"}}
     ]},
     {"name": "cast-integer-part-overflow-throws", "steps": [
-      {"sql": "SELECT 12345.6::NUMBER(3,0)", "expect": {"error": {}}}
+      {"sql": "SELECT 12345.6::NUMBER(3,0)", "expect": {"error": {"messageContains": "Number out of representable range: type FIXED[SB2](3,0){not null}, value 12345.6"}}}
     ]},
     {"name": "insert-rounds-to-declared-column-scale", "steps": [
       {"sql": "CREATE TABLE nums (v NUMBER(5,2))"},

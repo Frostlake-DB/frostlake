@@ -72,6 +72,10 @@ One suite per `*.json` file:
 case-insensitive; anything numeric compares as a number rounded to 10 significant digits
 (`2` == `2.000000`, `3.500000` == `3.5`); everything else is an exact trimmed string.
 
+The engine's own runner compares more strictly: see [The engine's own runner](#the-engines-own-runner). So an
+expectation spells a cell exactly as the account answers it, `3.500000` and not `3.5`, and SQL NULL as `null`, never
+as `""` or `"NULL"`, although a runner that normalizes takes either.
+
 **Semi-structured cells.** A VARIANT, OBJECT or ARRAY column's cell is read once before normalizing: a cell
 that is a JSON string compares as the string's content (`a`, not `"a"`). Anything else compares as the text the
 transport handed over, so an array or object keeps its layout. A query's array or object arrives compact; an
@@ -95,12 +99,14 @@ A backend declares what its transport can express:
 | `SESSION` | ✓ | ✓ | ✓ (sessionId) | ✓ |
 | `COLUMN_NAMES` | ✓ | ✓ | ✓ | ✓ |
 | `UPDATE_COUNT` | ✓ | ✓ (update count) | ✓ (derived) | ✓ (update count) |
-| `ERROR_CODE` | — | — | — | ✓ |
+| `ERROR_CODE` | ✓ | ✓ | ✓ | ✓ |
+| `FLOAT_DIGITS` | ✓ | ✓ | ✓ | — (JSON results round a FLOAT) |
 
 A check that needs a missing capability is **not a failure** — the runner records it and emits
-`results/missing-apis-<backend>.md`: the list of APIs to add to that transport later. (Today all
-three Frostlake transports report errors as message-only; the expectations for codes are already in
-the test files, so the day the API exists the checks light up without touching a single test.)
+`results/missing-apis-<backend>.md`: the list of APIs to add to that transport later. (A driver
+whose errors carry only a message leaves `ERROR_CODE` out; the codes are in the test files, so the day its API
+exists the checks light up without touching a single test.) `FLOAT_DIGITS` matters only to a runner that compares
+a FLOAT to more than 10 digits.
 
 ## Statuses
 
@@ -117,11 +123,37 @@ just the session's state apart. A replay that passes is a `FAIL`,
 backend — Snowflake's driver on Frostlake's endpoint — takes as its own, without a replay, a skip on `http` (the
 engine answers it as over HTTP) and one on both `jdbc` and `snowflake` (the driver reads it as over JDBC).
 
+## The engine's own runner
+
+`JsonSuiteTest` is stricter than this contract asks of a driver's runner, so that a wrong expectation is found where
+the suites are written. The format of a file and the meaning of its keys are the same for every runner.
+
+**A file is checked before its cases run.** An unknown key, a key given twice, a value of the wrong JSON type, two
+cases of one name, rows of different widths or a skip for an unknown backend refuses the suite. So does a case that
+checks too little, unless a tag says that this is all it can do:
+
+| tag | the case |
+|---|---|
+| `runs-only` | has no `expect` at all: it claims only that its statements are accepted, and no later statement could show more |
+| `any-refusal` | has an empty `"error": {}`: the statement is refused on the account, in words not known here |
+
+A tag that no longer applies is refused too. A runner that does not know the tags runs these cases like any other.
+
+**A cell compares as text, exactly**: the scale of a number (`14` is not `14.0`), the spaces and the case of a text,
+and SQL NULL apart from an empty string and from the word `null`. Column names compare exactly as well. Two kinds of
+column have no one spelling across the transports:
+
+- a BOOLEAN compares whatever its case (`true`, `TRUE`);
+- a FLOAT compares as a number, to as many digits as the expectation spells and at least 10. Snowflake's driver on JSON
+  results rounds a FLOAT, so there, without `FLOAT_DIGITS`, it is always 10.
+
+`value` needs a row to read, and `rows` and `rowCount` need a result set: a statement that answers none fails them.
+
 ## Writing a runner in another language (drivers: js, go, php, rust)
 
 A conforming runner is small (~150 lines): parse the JSON, connect through the driver under test,
 implement the reset sequence, run steps, apply the normalization rules above, honor capabilities,
 and emit the TSV (`suite · test · status · failedStep · detail · ms`). The Java reference
 implementation is `src/test/java/dev/frostlake/testkit/` — `JsonSuiteTest` (the runner), `Compare`
-(normalization), and one `Backend` per transport (`EngineBackend`, `JdbcBackend`, `HttpBackend`; ~100 lines each)
+(the comparison, without the normalization above), `SuiteFormat` (the check of a file), and one `Backend` per transport (`EngineBackend`, `JdbcBackend`, `HttpBackend`; ~100 lines each)
 to copy the shape from.

@@ -41,4 +41,25 @@ public class TimeSliceDateTypeTest extends MeasuredCellsTestSupport {
         assertAnswer("2024-02-01", "SELECT x::VARCHAR FROM tsd_c");
         assertShape("X:DATE", "SELECT TIME_SLICE(d, 1, 'MONTH') AS x FROM tsd UNION ALL SELECT d FROM tsd");
     }
+
+    /** A value before 1970 falls to the start of its own slice, the one below it, as a value after 1970 does. */
+    @Test
+    public void aValueBeforeTheEpochFallsToTheSliceBelowIt() {
+        assertCells(new String[][] {
+            {"SELECT TIME_SLICE('1969-12-31 22:30:00'::TIMESTAMP_NTZ, 4, 'HOUR')::VARCHAR, "
+                + "TIME_SLICE('1969-12-31 22:30:00'::TIMESTAMP_NTZ, 4, 'HOUR', 'END')::VARCHAR",
+                "1969-12-31 20:00:00.000|1970-01-01 00:00:00.000"},
+            {"SELECT TIME_SLICE('1969-12-31 23:59:59'::TIMESTAMP_NTZ, 90, 'SECOND')::VARCHAR, "
+                + "TIME_SLICE('1969-12-31 23:59:59'::TIMESTAMP_NTZ, 7, 'MINUTE')::VARCHAR",
+                "1969-12-31 23:58:30.000|1969-12-31 23:53:00.000"},
+            {"SELECT TIME_SLICE('1960-03-03 10:11:12'::TIMESTAMP_NTZ, 7, 'DAY')::VARCHAR, "
+                + "TIME_SLICE('1960-03-03'::DATE, 2, 'WEEK')::VARCHAR",
+                "1960-03-03 00:00:00.000|1960-02-29"},
+            {"SELECT TIME_SLICE('1965-08-20 10:00:00'::TIMESTAMP_NTZ, 3, 'YEAR')::VARCHAR, "
+                + "TIME_SLICE('1968-05-20'::DATE, 2, 'QUARTER')::VARCHAR, "
+                + "TIME_SLICE('1969-10-15'::DATE, 4, 'MONTH')::VARCHAR, "
+                + "TIME_SLICE('1969-10-15'::DATE, 4, 'MONTH', 'END')::VARCHAR",
+                "1964-01-01 00:00:00.000|1968-01-01|1969-09-01|1970-01-01"},
+        });
+    }
 }

@@ -190,7 +190,14 @@ public class HttpServerTest {
         final SqlResponse sqlResponse = MAPPER.readValue(response.body(), SqlResponse.class);
 
         assertFalse(sqlResponse.isSuccess());
-        assertNotNull(sqlResponse.getErrorMessage());
+        // A refused statement is an answer, not a transport failure: HTTP 200 carrying the refusal's code,
+        // SQLSTATE and text.
+        assertEquals(200, response.statusCode());
+        assertEquals(2003, sqlResponse.getErrorCode());
+        assertEquals("42S02", sqlResponse.getSqlState());
+        assertEquals("SQL compilation error:\nObject 'NONEXISTENT_TABLE' does not exist or not authorized. Your primary"
+            + " role SYSADMIN must have at least one privilege granted on TABLE NONEXISTENT_TABLE.",
+            sqlResponse.getErrorMessage());
     }
 
     @Test

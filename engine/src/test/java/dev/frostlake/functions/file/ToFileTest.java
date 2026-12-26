@@ -36,6 +36,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class ToFileTest extends StagedFileTestSupport {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private static final Logger logger = LoggerFactory.getLogger(ToFileTest.class);
 
     /**
@@ -111,23 +122,23 @@ public class ToFileTest extends StagedFileTestSupport {
         logger.info("TO_FILE over a missing file: {}", error.getMessage());
     }
 
+    /** The refusal of a staged path that names no file. */
+    private static String notFound(final String path) {
+        return "Remote file '" + path + "' was not found. There are several potential causes."
+            + " The file might not exist. The required credentials may be missing or invalid. If you are"
+            + " running a copy command, please make sure files are not deleted when they are being loaded or"
+            + " files are not being loaded into two different tables concurrently with auto purge option.";
+    }
+
     /** Live: a DIRECTORY is not a file — both {@code @st/sub} and {@code @st/} fail "was not found". */
     @Test
     public void directoryIsNotAFile() {
         stage("sub/nested.txt", "nested file\n");
 
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TO_FILE('@st/sub')");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TO_FILE('@st/')");
-            }
-        });
+        assertEquals(notFound("@st/sub"),
+            refusal("SELECT TO_FILE('@st/sub')"));
+        assertEquals(notFound("@st/"),
+            refusal("SELECT TO_FILE('@st/')"));
     }
 
     /**

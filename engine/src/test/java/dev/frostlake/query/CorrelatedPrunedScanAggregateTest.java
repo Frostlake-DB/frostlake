@@ -15,17 +15,19 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A scan its own filter prunes folds a correlated subquery away only while the outer row is read nowhere
- * else. A scalar subquery reading it in the select list is refused as it is with no filter; an IN selecting
- * an aggregate of its own beside the outer row is refused over a scan pruned by FALSE, NULL or a column's
- * statistics — not by {@code 1 = 0}, which reads no column, a filter reading the outer row, a HAVING or an
- * empty table — and an EXISTS over such an aggregate under any filter that never holds. Every cell is
- * live-verified.
+ * A correlated subquery over a scan its own filter empties is computed for each outer row as over any other: a scalar
+ * subquery reading the outer row in its select list, an IN selecting an aggregate of its own beside the outer row -
+ * over a scan emptied by FALSE, NULL, a column's values, {@code 1 = 0}, a filter reading the outer row, a HAVING or an
+ * empty table - and an EXISTS over such an aggregate under a filter that never holds. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedPrunedScanAggregateTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -42,35 +44,43 @@ public class CorrelatedPrunedScanAggregateTest extends MeasuredCellsTestSupport 
     @Test
     public void anInAggregatingBesideTheOuterRowOverAPrunedScan() {
         assertCells(new String[][] {
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE)", unsupportedAt(31)},
+            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE)",
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g)", ""},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE 1 = 0)", ""},
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id > 100)", unsupportedAt(31)},
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE NULL)", unsupportedAt(31)},
+            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id > 100)",
+                "", ENGINE_ONLY},
+            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE NULL)",
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id = 5 AND FALSE)",
-                unsupportedAt(31)},
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT v + fz.id FROM g WHERE FALSE)", ""},
             {"SELECT id FROM fz WHERE id IN (SELECT fz.id FROM g WHERE FALSE)", ""},
-            {"SELECT id FROM fz WHERE id IN (SELECT COUNT(*) + fz.id FROM g WHERE FALSE)", unsupportedAt(31)},
+            {"SELECT id FROM fz WHERE id IN (SELECT COUNT(*) + fz.id FROM g WHERE FALSE)",
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) FROM g WHERE FALSE)", ""},
-            {"SELECT id, id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE) FROM fz ORDER BY id", unsupportedAt(18)},
+            {"SELECT id, id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE) FROM fz ORDER BY id",
+                "5|false ;; 7|false", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM em)", ""},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g LIMIT 0)", ""},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE GROUP BY g.id)",
-                unsupportedAt(31)},
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id NOT IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE) ORDER BY id",
-                unsupportedAt(35)},
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE LIMIT 0)", unsupportedAt(31)},
+                "", ENGINE_ONLY},
+            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE LIMIT 0)",
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id > 100 LIMIT 1)",
-                unsupportedAt(31)},
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id > fz.id + 100)", ""},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id = 5)", ""},
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id = 9)", unsupportedAt(31)},
+            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE g.id = 9)",
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE TRUE)", ""},
-            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v + fz.id) FROM g WHERE FALSE)", unsupportedAt(31)},
+            {"SELECT id FROM fz WHERE id IN (SELECT MAX(v + fz.id) FROM g WHERE FALSE)",
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g HAVING FALSE)", ""},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) + fz.id FROM g WHERE FALSE OR g.id > 100)",
-                unsupportedAt(31)},
+                "", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT MAX(v) FROM g WHERE g.id = fz.id AND FALSE)", ""},
         });
     }
@@ -79,12 +89,12 @@ public class CorrelatedPrunedScanAggregateTest extends MeasuredCellsTestSupport 
     public void anExistsAggregatingBesideTheOuterRowUnderAFilterThatNeverHolds() {
         assertCells(new String[][] {
             {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) + fz.id FROM g WHERE FALSE) ORDER BY id",
-                unsupportedAt(24)},
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT v + fz.id FROM g WHERE FALSE) ORDER BY id", ""},
             {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) + fz.id FROM g WHERE 1 = 0) ORDER BY id",
-                unsupportedAt(24)},
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) + fz.id FROM g WHERE g.id > 100) ORDER BY id",
-                unsupportedAt(24)},
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(v) FROM g WHERE g.id = fz.id AND FALSE) ORDER BY id",
                 "5 ;; 7"},
             {"SELECT id FROM fz WHERE EXISTS (SELECT COUNT(*) FROM g WHERE FALSE) ORDER BY id", "5 ;; 7"},
@@ -94,20 +104,31 @@ public class CorrelatedPrunedScanAggregateTest extends MeasuredCellsTestSupport 
     @Test
     public void aScalarSubqueryReadingTheOuterRowBesideASettledFilter() {
         assertCells(new String[][] {
-            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE FALSE) FROM fz ORDER BY id", unsupportedAt(12)},
+            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE FALSE) FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(v) + fz.id FROM g) FROM fz ORDER BY id", "5|65 ;; 7|67"},
-            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE 1 = 0) FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE g.id > 100) FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT v + fz.id FROM g WHERE FALSE) FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT v + fz.id FROM g WHERE 1 = 0) AS x FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT v + fz.id FROM g WHERE g.id > 100) AS x FROM fz ORDER BY id", unsupportedAt(12)},
+            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE 1 = 0) FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
+            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE g.id > 100) FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
+            {"SELECT id, (SELECT v + fz.id FROM g WHERE FALSE) FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
+            {"SELECT id, (SELECT v + fz.id FROM g WHERE 1 = 0) AS x FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
+            {"SELECT id, (SELECT v + fz.id FROM g WHERE g.id > 100) AS x FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
             {"SELECT id, (SELECT value || fz.id FROM tt WHERE tt.id = fz.id) AS x FROM fz ORDER BY id",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT fz.id FROM g WHERE FALSE) AS x FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT fz.id FROM tt WHERE tt.id = fz.id) AS x FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT fz.id FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE TRUE) AS x FROM fz ORDER BY id", unsupportedAt(12)},
+                "5|null ;; 7|null", ENGINE_ONLY},
+            {"SELECT id, (SELECT fz.id FROM g WHERE FALSE) AS x FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
+            {"SELECT id, (SELECT fz.id FROM tt WHERE tt.id = fz.id) AS x FROM fz ORDER BY id",
+                "5|null ;; 7|null", ENGINE_ONLY},
+            {"SELECT id, (SELECT fz.id FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id",
+                "5|5 ;; 7|7", ENGINE_ONLY},
+            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE g.id = 5) AS x FROM fz ORDER BY id",
+                "5|55 ;; 7|57", ENGINE_ONLY},
+            {"SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE TRUE) AS x FROM fz ORDER BY id",
+                "5|65 ;; 7|67", ENGINE_ONLY},
         });
     }
 }

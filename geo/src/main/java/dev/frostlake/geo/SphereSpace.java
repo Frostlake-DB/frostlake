@@ -16,6 +16,8 @@
 
 package dev.frostlake.geo;
 
+import java.util.Arrays;
+
 /**
  * The sphere of GEOGRAPHY: an edge is the shorter great-circle arc between its vertices (so an edge from longitude
  * 170 to -170 crosses the antimeridian), distances are meters on the sphere of {@link GeoShapes#EARTH_RADIUS_M}, and
@@ -139,6 +141,123 @@ public final class SphereSpace implements GeoSpace {
             crossings = crossingsAlong(ring, start, via) + crossingsAlong(ring, via, outside);
         }
         return crossings % 2 == 1;
+    }
+
+    /**
+     * Whether the ring holds {@code p}, a point inside one of its edges and no vertex of it, by the side of that edge
+     * the point falls on (see {@link SphereSide}).
+     *
+     * @param ring   the closed ring
+     * @param p      the point
+     * @param beside a point off every edge of the ring
+     */
+    static boolean ringHolds(final double[][] ring, final double[] p, final double[] beside) {
+        final double[] from = vector(beside);
+        final double[] to = vector(p);
+        boolean holds = new SphereSpace().ringEncloses(ring, beside);
+        for (int i = 0; i + 1 < ring.length; i++) {
+            final double[] u = vector(ring[i]);
+            final double[] v = vector(ring[i + 1]);
+            if (!Arrays.equals(u, v) && SphereSide.cross(u, v, from, to)) {
+                holds = !holds;
+            }
+        }
+        return holds;
+    }
+
+    /** Whether two edges that share no end point cross, an end point upon the other edge placed by its side. */
+    static boolean edgesCross(final double[][] e, final double[][] f) {
+        return SphereSide.cross(vector(e[0]), vector(e[1]), vector(f[0]), vector(f[1]));
+    }
+
+    /**
+     * The first two edges of a closed ring that cross, or null.
+     *
+     * @param ring the ring
+     * @return the indexes of the two edges' first points
+     */
+    static int[] selfCrossing(final double[][] ring) {
+        final double[][] vertices = vectors(ring);
+        final double[][] boxes = new double[Math.max(0, vertices.length - 1)][];
+        addBoxes(vertices, boxes, 0);
+        final EdgeBoxes near = new EdgeBoxes(boxes, 3);
+        for (int i = 0; i < boxes.length; i++) {
+            for (int j = near.next(boxes[i], i + 2); j >= 0; j = near.next(boxes[i], j + 1)) {
+                if (SphereSide.cross(vertices[i], vertices[i + 1], vertices[j], vertices[j + 1])) {
+                    return new int[] {i, j};
+                }
+            }
+        }
+        return null;
+    }
+
+    /**
+     * The first two edges of different rings of a polygon that cross, or null.
+     *
+     * @param rings the closed rings
+     * @return the first edge's ring and the index of its first point, then the second edge's
+     */
+    static int[] ringsCrossing(final double[][][] rings) {
+        final double[][][] vertices = new double[rings.length][][];
+        final int[] starts = new int[rings.length + 1];
+        for (int r = 0; r < rings.length; r++) {
+            vertices[r] = vectors(rings[r]);
+            starts[r + 1] = starts[r] + Math.max(0, rings[r].length - 1);
+        }
+        final double[][] boxes = new double[starts[rings.length]][];
+        for (int r = 0; r < rings.length; r++) {
+            addBoxes(vertices[r], boxes, starts[r]);
+        }
+        final EdgeBoxes near = new EdgeBoxes(boxes, 3);
+        for (int r = 0; r < rings.length; r++) {
+            for (int i = starts[r]; i < starts[r + 1]; i++) {
+                final int at = i - starts[r];
+                int other = r + 1;
+                for (int j = near.next(boxes[i], starts[r + 1]); j >= 0; j = near.next(boxes[i], j + 1)) {
+                    while (j >= starts[other + 1]) {
+                        other++;
+                    }
+                    final int there = j - starts[other];
+                    if (SphereSide.cross(vertices[r][at], vertices[r][at + 1], vertices[other][there],
+                            vertices[other][there + 1])) {
+                        return new int[] {r, at, other, there};
+                    }
+                }
+            }
+        }
+        return null;
+    }
+
+    private static double[][] vectors(final double[][] ring) {
+        final double[][] out = new double[ring.length][];
+        for (int i = 0; i < ring.length; i++) {
+            out[i] = vector(ring[i]);
+        }
+        return out;
+    }
+
+    private static void addBoxes(final double[][] vertices, final double[][] boxes, final int from) {
+        for (int i = 0; i + 1 < vertices.length; i++) {
+            boxes[from + i] = boxOf(vertices[i], vertices[i + 1]);
+        }
+    }
+
+    /**
+     * The box an arc lies in, in space, where neither a pole nor the antimeridian is a place of its own: its chord's,
+     * widened by how far the arc rises over the chord.
+     */
+    private static double[] boxOf(final double[] a, final double[] b) {
+        double chord = 0;
+        for (int axis = 0; axis < 3; axis++) {
+            chord += (a[axis] - b[axis]) * (a[axis] - b[axis]);
+        }
+        final double rise = 1 - Math.sqrt(Math.max(0, 1 - chord / 4)) + 1e-12;
+        final double[] box = new double[6];
+        for (int axis = 0; axis < 3; axis++) {
+            box[axis] = Math.min(a[axis], b[axis]) - rise;
+            box[axis + 3] = Math.max(a[axis], b[axis]) + rise;
+        }
+        return box;
     }
 
     /** How many ring edges the arc from {@code s} to {@code t} crosses (a vertex on the arc counts half-open). */

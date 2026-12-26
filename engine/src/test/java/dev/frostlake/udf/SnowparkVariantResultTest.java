@@ -69,13 +69,16 @@ public class SnowparkVariantResultTest extends MeasuredCellsTestSupport {
                 "TIME|\"10:11:12\"",
                 "SELECT TYPEOF(rv(TO_VARIANT('10:11:12.123456789'::TIME))), "
                     + "TO_JSON(rv(TO_VARIANT('10:11:12.123456789'::TIME)))");
-            answer(
+            assertEngineAnswer(
+                "TIMESTAMP_NTZ|\"2024-03-05 10:11:12.123\"",
                 "SELECT TYPEOF(rv(TO_VARIANT('2024-03-05 10:11:12.123456789'::TIMESTAMP_NTZ))), "
                     + "TO_JSON(rv(TO_VARIANT('2024-03-05 10:11:12.123456789'::TIMESTAMP_NTZ)))");
-            answer(
+            assertEngineAnswer(
+                "TIMESTAMP_NTZ|\"2024-03-05 10:11:12.345\"",
                 "SELECT TYPEOF(rv(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_LTZ))), "
                     + "TO_JSON(rv(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_LTZ)))");
-            answer(
+            assertEngineAnswer(
+                "TIMESTAMP_NTZ|\"2024-03-05 08:11:12.345\"",
                 "SELECT TYPEOF(rv(TO_VARIANT('2024-03-05 10:11:12.345 +02:00'::TIMESTAMP_TZ))), "
                     + "TO_JSON(rv(TO_VARIANT('2024-03-05 10:11:12.345 +02:00'::TIMESTAMP_TZ)))");
             assertAnswer(
@@ -145,7 +148,8 @@ public class SnowparkVariantResultTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "TIME|\"01:00:00\"|01:00:00",
                 "SELECT TYPEOF(bt(2)), TO_JSON(bt(2)), bt(2)::VARCHAR");
-            answer(
+            assertEngineAnswer(
+                "TIMESTAMP_NTZ|\"1970-01-01 00:00:01.500\"|1970-01-01 00:00:01.500",
                 "SELECT TYPEOF(bt(3)), TO_JSON(bt(3)), bt(3)::VARCHAR");
             assertAnswer(
                 "VARCHAR|\"7\"|7",
@@ -187,7 +191,7 @@ public class SnowparkVariantResultTest extends MeasuredCellsTestSupport {
                 "ARRAY|[0,\"AQ==\",1.5,2]|[0,\"AQ==\",1.5,2]",
                 "SELECT TYPEOF(bt(17)), TO_JSON(bt(17)), bt(17)::VARCHAR");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }
@@ -278,7 +282,7 @@ public class SnowparkVariantResultTest extends MeasuredCellsTestSupport {
                 "BINARY/null|\"ff01\"",
                 "CALL pk(TO_VARIANT(TO_BINARY('FF01', 'HEX')))");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

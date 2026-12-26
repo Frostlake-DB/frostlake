@@ -102,7 +102,7 @@
       {"sql": "CREATE TABLE spell (a INTEGER COMMENT 'set', b INTEGER, c INTEGER COMMENT '')"},
       {"sql": "DESCRIBE TABLE spell"},
       {"sql": "SELECT \"name\", \"comment\", IFF(\"comment\" IS NULL, 'unset', '<' || \"comment\" || '>') FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
-       "expect": {"rows": [["A", "set", "<set>"], ["B", "NULL", "unset"], ["C", "", "<>"]], "ordered": true}},
+       "expect": {"rows": [["A", "set", "<set>"], ["B", null, "unset"], ["C", "", "<>"]], "ordered": true}},
       {"sql": "SHOW COLUMNS LIKE 'b' IN TABLE spell", "expect": {"rowCount": 1}},
       {"sql": "SELECT '<' || \"comment\" || '>' FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "<>"}}
     ]},
@@ -111,7 +111,7 @@
       {"sql": "SHOW TABLES LIKE 'bare'", "expect": {"rowCount": 1}},
       {"sql": "SELECT '<' || \"comment\" || '>' FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"value": "<>"}},
       {"sql": "SELECT comment FROM information_schema.tables WHERE table_name = 'BARE'",
-       "expect": {"rowCount": 1, "value": "NULL"}}
+       "expect": {"rowCount": 1, "value": null}}
     ]},
     {"name": "uncommented-routines-describe-their-kind", "steps": [
       {"sql": "CREATE FUNCTION fn_bare(x INTEGER) RETURNS INTEGER AS 'x'"},

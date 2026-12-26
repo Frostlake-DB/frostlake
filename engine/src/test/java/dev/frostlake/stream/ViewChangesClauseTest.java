@@ -33,11 +33,11 @@ public class ViewChangesClauseTest extends MeasuredCellsTestSupport {
     private static final String DEFAULT_AT_CSV = " CHANGES (INFORMATION => DEFAULT) AT (STREAM => 'csv')";
 
     private void viewWithStream() {
-        answer("CREATE OR REPLACE TABLE mt (id INTEGER, s STRING)");
-        answer("CREATE OR REPLACE VIEW cv AS SELECT id, s FROM mt");
-        answer("CREATE OR REPLACE VIEW cv2 AS SELECT id, s FROM mt");
-        answer("CREATE OR REPLACE STREAM csv ON VIEW cv");
-        answer("INSERT INTO mt VALUES (1, 'a'), (2, 'b')");
+        engine.execute("CREATE OR REPLACE TABLE mt (id INTEGER, s STRING)");
+        engine.execute("CREATE OR REPLACE VIEW cv AS SELECT id, s FROM mt");
+        engine.execute("CREATE OR REPLACE VIEW cv2 AS SELECT id, s FROM mt");
+        engine.execute("CREATE OR REPLACE STREAM csv ON VIEW cv");
+        engine.execute("INSERT INTO mt VALUES (1, 'a'), (2, 'b')");
     }
 
     @Test
@@ -52,17 +52,17 @@ public class ViewChangesClauseTest extends MeasuredCellsTestSupport {
         assertEquals("ID:NUMBER(38,0), S:VARCHAR(16777216), METADATA$ROW_ID:VARCHAR(134217728), "
             + "METADATA$ACTION:VARCHAR(134217728), METADATA$ISUPDATE:BOOLEAN",
             shape("SELECT * FROM cv" + DEFAULT_AT_CSV));
-        answer("UPDATE mt SET s = 'z' WHERE id = 1");
-        answer("DELETE FROM mt WHERE id = 2");
+        engine.execute("UPDATE mt SET s = 'z' WHERE id = 1");
+        engine.execute("DELETE FROM mt WHERE id = 2");
         assertCells(new String[][] {
             {"SELECT id, s, METADATA$ACTION, METADATA$ISUPDATE FROM cv" + DEFAULT_AT_CSV
                 + " ORDER BY id, METADATA$ACTION", "1|z|INSERT|false"},
             {"SELECT id, s, METADATA$ACTION FROM cv CHANGES (INFORMATION => APPEND_ONLY) AT (STREAM => 'csv') "
                 + "ORDER BY id", "1|a|INSERT ;; 2|b|INSERT"},
         });
-        answer("CREATE OR REPLACE TABLE sink AS SELECT id FROM csv");
-        answer("INSERT INTO mt VALUES (3, 'c')");
-        answer("UPDATE mt SET s = 'y' WHERE id = 1");
+        engine.execute("CREATE OR REPLACE TABLE sink AS SELECT id FROM csv");
+        engine.execute("INSERT INTO mt VALUES (3, 'c')");
+        engine.execute("UPDATE mt SET s = 'y' WHERE id = 1");
         assertCells(new String[][] {
             {"SELECT id, s, METADATA$ACTION, METADATA$ISUPDATE FROM cv" + DEFAULT_AT_CSV
                 + " ORDER BY id, METADATA$ACTION", "1|z|DELETE|true ;; 1|y|INSERT|true ;; 3|c|INSERT|false"},
@@ -73,23 +73,23 @@ public class ViewChangesClauseTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aStreamOnTheTableTheViewReadsGivesTheOffsetToo() {
-        answer("CREATE OR REPLACE TABLE mt (id INTEGER, s STRING)");
-        answer("CREATE OR REPLACE VIEW cv AS SELECT id, s FROM mt");
-        answer("CREATE OR REPLACE STREAM csv ON VIEW cv");
-        answer("CREATE OR REPLACE STREAM tst ON TABLE mt");
-        answer("INSERT INTO mt VALUES (1, 'a'), (2, 'b')");
+        engine.execute("CREATE OR REPLACE TABLE mt (id INTEGER, s STRING)");
+        engine.execute("CREATE OR REPLACE VIEW cv AS SELECT id, s FROM mt");
+        engine.execute("CREATE OR REPLACE STREAM csv ON VIEW cv");
+        engine.execute("CREATE OR REPLACE STREAM tst ON TABLE mt");
+        engine.execute("INSERT INTO mt VALUES (1, 'a'), (2, 'b')");
         assertAnswer("1|INSERT ;; 2|INSERT", "SELECT id, METADATA$ACTION FROM cv CHANGES (INFORMATION => DEFAULT) "
             + "AT (STREAM => 'tst') ORDER BY id");
     }
 
     @Test
     public void aFilteredAndAUnionView() {
-        answer("CREATE OR REPLACE TABLE mt (id INTEGER, s STRING)");
-        answer("CREATE OR REPLACE VIEW fv AS SELECT id, UPPER(s) AS u FROM mt WHERE id > 1");
-        answer("CREATE OR REPLACE STREAM fsv ON VIEW fv");
-        answer("CREATE OR REPLACE VIEW uv AS SELECT id, s FROM mt UNION ALL SELECT id, s FROM mt");
-        answer("CREATE OR REPLACE STREAM usv ON VIEW uv");
-        answer("INSERT INTO mt VALUES (4, 'd'), (0, 'e')");
+        engine.execute("CREATE OR REPLACE TABLE mt (id INTEGER, s STRING)");
+        engine.execute("CREATE OR REPLACE VIEW fv AS SELECT id, UPPER(s) AS u FROM mt WHERE id > 1");
+        engine.execute("CREATE OR REPLACE STREAM fsv ON VIEW fv");
+        engine.execute("CREATE OR REPLACE VIEW uv AS SELECT id, s FROM mt UNION ALL SELECT id, s FROM mt");
+        engine.execute("CREATE OR REPLACE STREAM usv ON VIEW uv");
+        engine.execute("INSERT INTO mt VALUES (4, 'd'), (0, 'e')");
         assertCells(new String[][] {
             {"SELECT id, u, METADATA$ACTION FROM fv CHANGES (INFORMATION => DEFAULT) AT (STREAM => 'fsv') "
                 + "ORDER BY id", "4|D|INSERT"},
@@ -117,12 +117,12 @@ public class ViewChangesClauseTest extends MeasuredCellsTestSupport {
     @Test
     public void aViewTracksItsChangesOnceAStreamIsCreatedOnIt() {
         viewWithStream();
-        answer("CREATE OR REPLACE VIEW cv3 CHANGE_TRACKING = TRUE AS SELECT id FROM mt");
-        answer("SHOW VIEWS LIKE 'CV%'");
+        engine.execute("CREATE OR REPLACE VIEW cv3 CHANGE_TRACKING = TRUE AS SELECT id FROM mt");
+        engine.execute("SHOW VIEWS LIKE 'CV%'");
         assertAnswer("CV|ON ;; CV2|OFF ;; CV3|ON",
             "SELECT \"name\", \"change_tracking\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-        answer("DROP STREAM csv");
-        answer("SHOW VIEWS LIKE 'CV'");
+        engine.execute("DROP STREAM csv");
+        engine.execute("SHOW VIEWS LIKE 'CV'");
         assertAnswer("CV|ON", "SELECT \"name\", \"change_tracking\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
     }
 

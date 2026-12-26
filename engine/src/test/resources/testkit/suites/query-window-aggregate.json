@@ -13,7 +13,7 @@
       {"sql": "CREATE TABLE emp (id INTEGER, dept VARCHAR, salary INTEGER)"},
       {"sql": "INSERT INTO emp VALUES (1,'Eng',100),(2,'Eng',90),(3,'Sales',80),(4,'Sales',70),(5,'Sales',60)"},
       {"sql": "SELECT id, AVG(salary) OVER (PARTITION BY dept) AS a, MIN(salary) OVER (PARTITION BY dept) AS mn, MAX(salary) OVER (PARTITION BY dept) AS mx FROM emp ORDER BY id",
-       "expect": {"rows": [[1,95,90,100],[2,95,90,100],[3,70,60,80],[4,70,60,80],[5,70,60,80]], "ordered": true}}
+       "expect": {"rows": [[1,"95.000",90,100],[2,"95.000",90,100],[3,"70.000",60,80],[4,"70.000",60,80],[5,"70.000",60,80]], "ordered": true}}
     ]},
     {"name": "sum-without-a-partition-is-the-whole-result", "steps": [
       {"sql": "CREATE TABLE emp (id INTEGER, dept VARCHAR, salary INTEGER)"},

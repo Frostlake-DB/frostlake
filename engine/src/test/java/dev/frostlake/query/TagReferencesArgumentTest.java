@@ -29,6 +29,16 @@ import org.junit.jupiter.api.Test;
  */
 public class TagReferencesArgumentTest extends MeasuredCellsTestSupport {
 
+    /** A call that names its object and no domain misses the domain, as one that writes the object alone does. */
+    @Test
+    public void aNamedObjectWithoutADomainMissesTheDomain() {
+        engine.execute("CREATE OR REPLACE TABLE tlog (v INT)");
+        assertAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 419 | missing required argument [DOMAIN] for "
+                + "function [TAG_REFERENCES]",
+            "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES(OBJECT_NAME => 'tlog'))");
+    }
+
     @Test
     public void theNameAMissingObjectIsRefusedBy() {
         engine.execute(
@@ -310,7 +320,7 @@ public class TagReferencesArgumentTest extends MeasuredCellsTestSupport {
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES('t'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | too many arguments for function "
-                + "[INFORMATION_SCHEMA] expected 2, got 3",
+                + "[TAG_REFERENCES] expected 2, got 3",
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES('t', 'table', 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 419 | missing required argument "
@@ -619,7 +629,7 @@ public class TagReferencesArgumentTest extends MeasuredCellsTestSupport {
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('t', 'Table'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | too many arguments for function "
-                + "[INFORMATION_SCHEMA] expected 2, got 3",
+                + "[TAG_REFERENCES_ALL_COLUMNS] expected 2, got 3",
             "SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES_ALL_COLUMNS('t', 'table', 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 419 | missing required argument [DOMAIN] for "

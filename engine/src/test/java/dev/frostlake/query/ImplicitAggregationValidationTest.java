@@ -112,14 +112,14 @@ public class ImplicitAggregationValidationTest extends BaseDatabaseTest {
 
     @Test
     public void constantsAndAggregateExpressionsStayLegal() {
-        assertEquals(1, engine.executeQuery("SELECT 'x', COUNT(1) FROM ia_orders").getRowCount());
-        assertEquals(1, engine.executeQuery("SELECT COUNT(1)+1 FROM ia_orders").getRowCount());
-        assertEquals(1, engine.executeQuery("SELECT 1, COUNT(1) FROM ia_orders").getRowCount());
+        assertEquals("x|2", rowsInAnyOrder(engine.executeQuery("SELECT 'x', COUNT(1) FROM ia_orders")));
+        assertEquals("3", rowsInAnyOrder(engine.executeQuery("SELECT COUNT(1)+1 FROM ia_orders")));
+        assertEquals("1|2", rowsInAnyOrder(engine.executeQuery("SELECT 1, COUNT(1) FROM ia_orders")));
     }
 
     @Test
     public void aWindowWithNoPlainAggregateStaysLegal() {
-        assertEquals(2, engine.executeQuery(
-            "SELECT city, COUNT(1) OVER () FROM ia_orders").getRowCount());
+        assertEquals("Berlin|2 ;; Oslo|2", rowsInAnyOrder(engine.executeQuery(
+            "SELECT city, COUNT(1) OVER () FROM ia_orders")));
     }
 }

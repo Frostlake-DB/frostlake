@@ -62,7 +62,7 @@
         {
           "sql": "SELECT REGEXP_REPLACE('x', '[', 'y')",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "Invalid regular expression: '[', missing ]: ["}
           }
         }
       ]

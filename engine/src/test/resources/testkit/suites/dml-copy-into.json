@@ -17,7 +17,9 @@
       "steps": [
         {"sql": "CREATE TABLE sales (sale_id INTEGER, product VARCHAR, amount DECIMAL(10,2))"},
         {"sql": "CREATE STAGE sales_stage"},
-        {"sql": "COPY INTO sales FROM @sales_stage FILE_FORMAT = (TYPE = 'CSV' FIELD_DELIMITER = ',' SKIP_HEADER = 1)"}
+        {"sql": "COPY INTO @sales_stage/in.csv FROM (SELECT 1 AS sale_id, 'Widget' AS product, 9.99 AS amount UNION ALL SELECT 2, 'Gadget', 19.50) FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'NONE') SINGLE = TRUE HEADER = TRUE"},
+        {"sql": "COPY INTO sales FROM @sales_stage FILE_FORMAT = (TYPE = 'CSV' FIELD_DELIMITER = ',' SKIP_HEADER = 1)"},
+        {"sql": "SELECT sale_id, product, amount FROM sales", "expect": {"rows": [["1", "Widget", "9.99"], ["2", "Gadget", "19.50"]]}}
       ]
     },
     {
@@ -34,7 +36,9 @@
       "steps": [
         {"sql": "CREATE TABLE transactions (id INTEGER, amount DECIMAL(10,2), status VARCHAR)"},
         {"sql": "CREATE STAGE tx_stage"},
-        {"sql": "COPY INTO transactions FROM @tx_stage FILE_FORMAT = (TYPE = 'CSV') ON_ERROR = 'CONTINUE'"}
+        {"sql": "COPY INTO @tx_stage/in.csv FROM (SELECT '1' AS id, '10.50' AS amount, 'ok' AS status UNION ALL SELECT 'x', '1.00', 'bad') FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'NONE') SINGLE = TRUE"},
+        {"sql": "COPY INTO transactions FROM @tx_stage FILE_FORMAT = (TYPE = 'CSV') ON_ERROR = 'CONTINUE'"},
+        {"sql": "SELECT id, amount, status FROM transactions", "expect": {"rows": [["1", "10.50", "ok"]]}}
       ]
     },
     {
@@ -42,7 +46,9 @@
       "steps": [
         {"sql": "CREATE TABLE test_data (col1 INTEGER, col2 VARCHAR)"},
         {"sql": "CREATE STAGE test_stage"},
-        {"sql": "COPY INTO test_data FROM @test_stage VALIDATION_MODE = 'RETURN_ERRORS'"}
+        {"sql": "COPY INTO @test_stage/in.csv FROM (SELECT 1 AS col1, 'a' AS col2) FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'NONE') SINGLE = TRUE"},
+        {"sql": "COPY INTO test_data FROM @test_stage VALIDATION_MODE = 'RETURN_ERRORS'"},
+        {"sql": "SELECT COUNT(*) FROM test_data", "expect": {"value": "0"}}
       ]
     },
     {
@@ -50,7 +56,12 @@
       "steps": [
         {"sql": "CREATE TABLE reload_data (id INTEGER, value VARCHAR)"},
         {"sql": "CREATE STAGE reload_stage"},
-        {"sql": "COPY INTO reload_data FROM @reload_stage FORCE = TRUE"}
+        {"sql": "COPY INTO @reload_stage/in.csv FROM (SELECT 1 AS id, 'a' AS value) FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'NONE') SINGLE = TRUE"},
+        {"sql": "COPY INTO reload_data FROM @reload_stage"},
+        {"sql": "COPY INTO reload_data FROM @reload_stage"},
+        {"sql": "SELECT id, value FROM reload_data", "expect": {"rows": [["1", "a"]]}},
+        {"sql": "COPY INTO reload_data FROM @reload_stage FORCE = TRUE"},
+        {"sql": "SELECT id, value FROM reload_data", "expect": {"rows": [["1", "a"], ["1", "a"]]}}
       ]
     },
     {
@@ -67,7 +78,9 @@
       "steps": [
         {"sql": "CREATE TABLE mapped_data (id INTEGER, name VARCHAR, email VARCHAR)"},
         {"sql": "CREATE STAGE mapped_stage"},
-        {"sql": "COPY INTO mapped_data (id, name, email) FROM @mapped_stage FILE_FORMAT = (TYPE = 'CSV')"}
+        {"sql": "COPY INTO @mapped_stage/in.csv FROM (SELECT 'a@x.com' AS email, 1 AS id, 'Ann' AS name) FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'NONE') SINGLE = TRUE"},
+        {"sql": "COPY INTO mapped_data (email, id, name) FROM @mapped_stage FILE_FORMAT = (TYPE = 'CSV')"},
+        {"sql": "SELECT id, name, email FROM mapped_data", "expect": {"rows": [["1", "Ann", "a@x.com"]]}}
       ]
     },
     {
@@ -75,7 +88,8 @@
       "skip": {"backends": ["snowflake"], "reason": "targets a raw s3:// URL; a real account contacts the bucket and fails with Access Denied (403) - the cell's essence is the URL form itself"},
       "steps": [
         {"sql": "CREATE TABLE s3_data (id INTEGER, value VARCHAR)"},
-        {"sql": "COPY INTO s3_data FROM 's3://mybucket/data/' FILE_FORMAT = (TYPE = 'CSV')"}
+        {"sql": "COPY INTO s3_data FROM 's3://mybucket/data/' FILE_FORMAT = (TYPE = 'CSV')"},
+        {"sql": "SELECT COUNT(*) FROM s3_data", "expect": {"value": "0"}}
       ]
     },
     {
@@ -104,7 +118,10 @@
       "steps": [
         {"sql": "CREATE TABLE complex_load (id INTEGER, name VARCHAR, email VARCHAR, created_date DATE)"},
         {"sql": "CREATE STAGE complex_stage"},
-        {"sql": "COPY INTO complex_load (id, name, email, created_date) FROM @complex_stage FILE_FORMAT = (TYPE = 'CSV' FIELD_DELIMITER = ',' SKIP_HEADER = 1 DATE_FORMAT = 'YYYY-MM-DD' COMPRESSION = 'GZIP') PATTERN = '.*data.*\\.csv\\.gz' ON_ERROR = 'SKIP_FILE' SIZE_LIMIT = 1000000 PURGE = TRUE"}
+        {"sql": "COPY INTO @complex_stage/data.csv.gz FROM (SELECT 1 AS id, 'Ann' AS name, 'a@x.com' AS email, '2024-01-15' AS created_date) FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'GZIP') SINGLE = TRUE HEADER = TRUE"},
+        {"sql": "COPY INTO complex_load (id, name, email, created_date) FROM @complex_stage FILE_FORMAT = (TYPE = 'CSV' FIELD_DELIMITER = ',' SKIP_HEADER = 1 DATE_FORMAT = 'YYYY-MM-DD' COMPRESSION = 'GZIP') PATTERN = '.*data.*\\.csv\\.gz' ON_ERROR = 'SKIP_FILE' SIZE_LIMIT = 1000000 PURGE = TRUE"},
+        {"sql": "SELECT id, name, email, created_date::VARCHAR FROM complex_load", "expect": {"rows": [["1", "Ann", "a@x.com", "2024-01-15"]]}},
+        {"sql": "LIST @complex_stage", "expect": {"rowCount": 0}}
       ]
     },
     {
@@ -155,8 +172,12 @@
         {"sql": "CREATE TABLE batch1 (id INTEGER, data VARCHAR)"},
         {"sql": "CREATE TABLE batch2 (id INTEGER, data VARCHAR)"},
         {"sql": "CREATE STAGE batch_stage"},
+        {"sql": "COPY INTO @batch_stage/batch1_a.csv FROM (SELECT 1 AS id, 'one' AS data) FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'NONE') SINGLE = TRUE"},
+        {"sql": "COPY INTO @batch_stage/batch2_a.csv FROM (SELECT 2 AS id, 'two' AS data) FILE_FORMAT = (TYPE = 'CSV' COMPRESSION = 'NONE') SINGLE = TRUE"},
         {"sql": "COPY INTO batch1 FROM @batch_stage PATTERN = '.*batch1_.*\\.csv' FILE_FORMAT = (TYPE = 'CSV')"},
-        {"sql": "COPY INTO batch2 FROM @batch_stage PATTERN = '.*batch2_.*\\.csv' FILE_FORMAT = (TYPE = 'CSV')"}
+        {"sql": "COPY INTO batch2 FROM @batch_stage PATTERN = '.*batch2_.*\\.csv' FILE_FORMAT = (TYPE = 'CSV')"},
+        {"sql": "SELECT id, data FROM batch1", "expect": {"rows": [["1", "one"]]}},
+        {"sql": "SELECT id, data FROM batch2", "expect": {"rows": [["2", "two"]]}}
       ]
     },
     {
@@ -164,7 +185,9 @@
       "steps": [
         {"sql": "CREATE TABLE column_match (id INTEGER, name VARCHAR, email VARCHAR)"},
         {"sql": "CREATE STAGE column_stage"},
-        {"sql": "COPY INTO column_match FROM @column_stage FILE_FORMAT = (TYPE = 'JSON') MATCH_BY_COLUMN_NAME = 'CASE_INSENSITIVE'"}
+        {"sql": "COPY INTO @column_stage/in.json FROM (SELECT OBJECT_CONSTRUCT('email', 'a@x.com', 'id', 1, 'name', 'Ann')) FILE_FORMAT = (TYPE = 'JSON' COMPRESSION = 'NONE') SINGLE = TRUE"},
+        {"sql": "COPY INTO column_match FROM @column_stage FILE_FORMAT = (TYPE = 'JSON') MATCH_BY_COLUMN_NAME = 'CASE_INSENSITIVE'"},
+        {"sql": "SELECT id, name, email FROM column_match", "expect": {"rows": [["1", "Ann", "a@x.com"]]}}
       ]
     }
   ]

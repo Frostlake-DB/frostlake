@@ -84,6 +84,28 @@ public class DynamicTableScheduleTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void aLagOfEveryUnitIsReadAsItIsKept() {
+        final String[][] lags = {
+            {"'90 seconds'", "90", "1 minute, 30 seconds"}, {"'5 minutes'", "300", "5 minutes"},
+            {"'2 hours'", "7200", "2 hours"}, {"'3 days'", "259200", "3 days"},
+            {"'93784 seconds'", "93784", "1 day, 2 hours, 3 minutes, 4 seconds"},
+        };
+        for (final String[] lag : lags) {
+            create("dt_" + lag[1], lag[0], "ON_CREATE");
+            final ResultSet shown = engine.executeQuery("SHOW DYNAMIC TABLES LIKE 'DT_" + lag[1] + "'");
+            assertEquals(lag[2], shown.getRows().get(0).getValue(shown.getColumnIndex("target_lag")));
+            final long seconds = Long.parseLong(lag[1]);
+            assertEquals(0, refreshDueIn(Duration.ofSeconds(seconds - 60)), lag[0]);
+            assertEquals(1, refreshDueIn(Duration.ofSeconds(seconds + 1)), lag[0]);
+            final ResultSet history = engine.executeQuery("SELECT DISTINCT target_lag_sec FROM "
+                + "TABLE(INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY(NAME => 'DT_" + lag[1] + "'))");
+            engine.execute("DROP DYNAMIC TABLE dt_" + lag[1]);
+            assertEquals(1, history.getRowCount());
+            assertEquals(lag[1], String.valueOf(history.getRows().get(0).getValue(0)), lag[0]);
+        }
+    }
+
+    @Test
     public void aSuspendedOrDownstreamTableWaits() {
         create("dt_down", "DOWNSTREAM", "ON_SCHEDULE");
         create("dt_paused", "'1 minute'", "ON_SCHEDULE");

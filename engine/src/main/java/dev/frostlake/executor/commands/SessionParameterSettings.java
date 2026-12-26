@@ -106,17 +106,39 @@ final class SessionParameterSettings {
         return settings;
     }
 
+    /**
+     * Refuses an ALTER SESSION SET or UNSET that writes a name twice in the same spelling, as the block holding it
+     * compiles (see {@link BlockCompiledShapes}); its other names and its values are judged when it runs.
+     *
+     * @param action the statement's action
+     */
+    static void requireOnce(final FrostlakeParser.SessionActionContext action) {
+        final List<SessionParameterSetting> settings = new ArrayList<SessionParameterSetting>();
+        for (final FrostlakeParser.SessionAssignmentContext assignment : action.sessionAssignment()) {
+            settings.add(new SessionParameterSetting(assignment.sessionParameter(), assignment.sessionValue()));
+        }
+        for (final FrostlakeParser.SessionParameterContext name : action.sessionParameter()) {
+            settings.add(new SessionParameterSetting(name, null));
+        }
+        rejectRepeats(settings);
+    }
+
     /** Orders the names, then refuses a repeated one and one that is no session parameter's. */
     private static void requireNames(final List<SessionParameterSetting> settings) {
+        rejectRepeats(settings);
+        for (final SessionParameterSetting setting : settings) {
+            if (setting.key() == null) {
+                throw ParameterRegistry.invalidSessionParameter(setting.written());
+            }
+        }
+    }
+
+    /** Orders the names, then refuses the first written twice in the same spelling. */
+    private static void rejectRepeats(final List<SessionParameterSetting> settings) {
         Collections.sort(settings, new SessionParameterSettingOrder());
         for (int i = 1; i < settings.size(); i++) {
             if (settings.get(i).written().equals(settings.get(i - 1).written())) {
                 throw new RuntimeException(SqlCompilationError.duplicateProperty(settings.get(i).written()));
-            }
-        }
-        for (final SessionParameterSetting setting : settings) {
-            if (setting.key() == null) {
-                throw ParameterRegistry.invalidSessionParameter(setting.written());
             }
         }
     }
@@ -152,15 +174,26 @@ final class SessionParameterSettings {
 
     /** Refuses a value of the right kind that the parameter does not take. */
     static void requireTaken(final SessionParameterSetting setting, final Catalog catalog) {
-        final String key = setting.key();
-        if ("NUMBER".equals(setting.type())) {
-            TaskParameterValues.requireNumber(key, ((Long) setting.stored()).longValue());
+        requireTaken(setting.key(), setting.type(), setting.stored(), catalog);
+    }
+
+    /**
+     * Refuses a value of the right kind that the parameter does not take.
+     *
+     * @param key     the parameter's name, upper case
+     * @param type    the parameter's kind
+     * @param stored  the value the session would hold
+     * @param catalog the catalog, for the schemas a SEARCH_PATH names
+     */
+    static void requireTaken(final String key, final String type, final Object stored, final Catalog catalog) {
+        if ("NUMBER".equals(type)) {
+            TaskParameterValues.requireNumber(key, ((Long) stored).longValue());
             return;
         }
-        if (!"STRING".equals(setting.type())) {
+        if (!"STRING".equals(type)) {
             return;
         }
-        final String text = (String) setting.stored();
+        final String text = (String) stored;
         switch (key) {
             case "SEARCH_PATH":
                 // Each schema the path names is resolved now, as the ALTER runs, not when a later listing

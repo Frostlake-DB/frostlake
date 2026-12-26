@@ -49,19 +49,10 @@ public class SkewAccumulator implements AggregateFunction.Accumulator, DecfloatA
         }
         final int n = values.size();
         if (n < 3) return null;
+        if (!AggregateNumerics.powerSumsFinite(values, 3)) {
+            return Double.valueOf(Double.NaN);
+        }
         final double sum3 = AggregateNumerics.standardizedMomentSum(values, 3);
         return sum3 * n / ((n - 1.0) * (n - 2.0));
-    }
-
-    @Override
-    public void reset() {
-        decfloatMoments.reset();
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        decfloatMoments.merge(((SkewAccumulator) other).decfloatMoments);
-        values.addAll(((SkewAccumulator) other).values);
     }
 }

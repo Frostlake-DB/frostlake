@@ -154,7 +154,8 @@ public class SessionVariablePrecisionTest extends MeasuredCellsTestSupport {
         assertAnswer("T3|time|10:00:00.123000000",
             "SELECT \"name\", \"type\", \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         engine.execute("SHOW VARIABLES LIKE 'N0'");
-        answer("SELECT \"name\", \"type\", \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
+        assertEngineAnswer("N0|timestamp_ntz|2024-01-02 03:04:05.000000000Z",
+            "SELECT \"name\", \"type\", \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertAnswer("TIME(0)[SB4]",
             "EXECUTE IMMEDIATE $$BEGIN LET r VARCHAR := (SELECT SYSTEM$TYPEOF($t0)); RETURN r; END;$$");
         assertAnswer("TIME(3)[SB4]|TIMESTAMP_NTZ(3)[SB8]",

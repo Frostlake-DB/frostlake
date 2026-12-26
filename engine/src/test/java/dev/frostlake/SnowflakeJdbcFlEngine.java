@@ -16,6 +16,7 @@
 package dev.frostlake;
 
 import dev.frostlake.executor.StatementCount;
+import dev.frostlake.executor.expressions.IntervalCells;
 import dev.frostlake.http.SnowflakeEndpoint;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
@@ -41,6 +42,8 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 
+import static org.junit.jupiter.api.Assertions.fail;
+
 /**
  * A {@link DatabaseEngine} whose SQL surface ({@code execute} / {@code executeQuery} / {@code executeUpdate}) runs
  * through Snowflake's own JDBC driver, logged in to a {@link SnowflakeEndpoint} that serves this very engine — the
@@ -49,11 +52,10 @@ import java.util.Locale;
  * the embedded engine answers directly.
  *
  * <p>What the engine did with each statement is recorded there ({@link ServedStatement}) and audits what the driver
- * hands back. A refusal must reach the client in the engine's own words; the engine's own exception is then
- * rethrown, keeping its class, and a refusal worded otherwise fails as such. A column whose type the driver names as
- * the engine does keeps the engine's type, and a cell the driver reads back as the engine's value comes back as the
- * engine's cell, keeping its class; anything else comes back as the driver read it (see
- * {@link SnowflakeDriverRows}), so a real disagreement reaches the assertion. A DML grid keeps the engine's
+ * hands back ({@link DriverAnswerAudit}): the columns' names, types and widths, the cells, and a refusal's words, code
+ * and state, where a difference fails the test. A refusal is rethrown as the engine's own exception, keeping its
+ * class. A cell the driver reads back as the engine's value comes back as the engine's cell, keeping its class too, and
+ * one of the same text only as the driver read it (see {@link SnowflakeDriverRows}). A DML grid keeps the engine's
  * affected-row marks. The session's database, schema and AUTOCOMMIT after each statement are pushed into the
  * engine, and its role where a USE ROLE moved it, so tests that read internals see the context the SQL left; a
  * transaction stays the endpoint session's.
@@ -80,13 +82,22 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
         if (serving()) {
             return serve(sql);
         }
-        if (Thread.holdsLock(this)) {
-            // A client of the engine's own in this JVM - a direct connection runs its statements on the engine's
-            // monitor - is answered by the engine itself: the endpoint, which runs its requests on that monitor too,
-            // could not answer while this thread holds it.
+        if (heldByThisThread()) {
+            // A client of the engine's own in this JVM - a direct connection runs its statements holding the engine -
+            // is answered by the engine itself: the endpoint, which holds the engine for its requests too, could not
+            // answer while this thread holds it.
             return super.execute(sql);
         }
         return executeOverDriver(sql);
+    }
+
+    /** Whether this thread holds the engine already: its monitor, or what its requests take of it. */
+    private boolean heldByThisThread() {
+        if (Thread.holdsLock(this)) {
+            return true;
+        }
+        final EngineAccess made = accessIfMade();
+        return made != null && made.heldByCurrentThread();
     }
 
     /** Whether this thread is a server's, running a statement the driver sent: the engine answers it itself. */
@@ -126,7 +137,7 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
                     // Every statement is read through executeQuery, which hands back the endpoint's result for it:
                     // the rows of a query, the count grid of a DML statement, the status sentence of anything else.
                     try (final java.sql.ResultSet rs = statement.executeQuery(sql)) {
-                        results.add(engineShaped(sql, SnowflakeDriverRows.convert(rs), 0, true));
+                        results.add(engineShaped(sql, rs, 0, true));
                     }
                 } else {
                     readScript(statement, sql, statements, results);
@@ -155,7 +166,7 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
             final java.sql.ResultSet rows = answersRows ? statement.getResultSet() : null;
             if (rows != null) {
                 try (final java.sql.ResultSet rs = rows) {
-                    results.add(engineShaped(sql, SnowflakeDriverRows.convert(rs), child, false));
+                    results.add(engineShaped(sql, rs, child, false));
                 }
                 continue;
             }
@@ -200,11 +211,19 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
      * affected-row marks go with it; without the engine's result a single statement's DML grid is marked as the live
      * harness marks it.
      */
-    private ResultSet engineShaped(final String sql, final ResultSet read, final int child, final boolean single) {
+    private ResultSet engineShaped(final String sql, final java.sql.ResultSet rs, final int child, final boolean single)
+            throws SQLException {
         final ResultSet own = servedResult(sql, child);
-        if (own == null || own.getColumns().size() != read.getColumns().size()
-                || own.getRows().size() != read.getRows().size()) {
+        if (own != null) {
+            DriverAnswerAudit.requireColumns(sql, rs.getMetaData(), own.getColumns());
+        }
+        final ResultSet read = SnowflakeDriverRows.convert(rs);
+        if (own == null) {
             return single ? SnowflakeDriverRows.markAffectedRows(sql, read) : read;
+        }
+        if (own.getRows().size() != read.getRows().size()) {
+            fail("The Snowflake driver read " + read.getRows().size() + " row(s) where the engine answered "
+                + own.getRows().size() + ": " + sql);
         }
         final List<ResultSetColumn> columns = new ArrayList<ResultSetColumn>();
         for (int c = 0; c < read.getColumns().size(); c++) {
@@ -224,7 +243,17 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
             for (int c = 0; c < read.getColumns().size(); c++) {
                 final Object driverValue = read.getRows().get(r).getValue(c);
                 final Object engineValue = own.getRows().get(r).getValue(c);
-                values.add(agrees(driverValue, engineValue, momentOnly[c]) ? engineValue : driverValue);
+                if (IntervalCells.isInterval(engineValue)) {
+                    // The driver reads an interval as the text of its count, which is what is held against the engine's.
+                    DriverAnswerAudit.requireInterval(sql, driverValue == null ? null : driverValue.toString(),
+                        engineValue);
+                    values.add(engineValue);
+                } else if (agrees(driverValue, engineValue, momentOnly[c])) {
+                    values.add(engineValue);
+                } else {
+                    DriverAnswerAudit.requireCell(sql, driverValue, engineValue, own.getColumns().get(c));
+                    values.add(driverValue);
+                }
             }
             rows.add(new Row(values));
         }
@@ -294,7 +323,7 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
             // JSON results carry a FLOAT as text of nine decimals or so, as the account's do.
             final double read = ((Double) driverValue).doubleValue();
             final double own = ((Number) engineValue).doubleValue();
-            return read == own || Math.abs(read - own) <= FLOAT_TEXT_TOLERANCE * Math.max(1.0, Math.abs(own));
+            return read == own || Math.abs(read - own) <= FLOAT_TEXT_TOLERANCE * Math.abs(own);
         }
         if (driverValue instanceof Number && engineValue instanceof Number) {
             try {
@@ -336,6 +365,10 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
             if (node != null && node.isString()) {
                 return node.asString().equals(driverValue.toString());
             }
+            if (node != null && node.isNumber() && driverValue instanceof Double) {
+                // A fraction in a VARIANT is read out of its JSON text as a double, however small it is spelled.
+                return node.doubleValue() == ((Double) driverValue).doubleValue();
+            }
             return VariantJsonText.clientTextOf(variant).equals(driverValue.toString());
         }
         return driverValue.toString().equals(engineValue.toString());
@@ -365,15 +398,9 @@ public class SnowflakeJdbcFlEngine extends DatabaseEngine {
             return new RuntimeException(e.getMessage(), e);
         }
         if (record.failure() == null) {
-            return new IllegalStateException("The Snowflake driver failed on the endpoint's answer: " + e.getMessage(),
-                e);
+            return fail("The Snowflake driver failed on the endpoint's answer: " + e.getMessage(), e);
         }
-        final String told = e.getMessage();
-        final String own = record.failure().getMessage();
-        if (own == null ? told != null : !own.equals(told)) {
-            return new IllegalStateException("The Snowflake driver reported \"" + told
-                + "\" where the engine refused the statement with \"" + own + "\"", e);
-        }
+        DriverAnswerAudit.requireRefusal(sql, e, record.failure());
         return record.failure();
     }
 

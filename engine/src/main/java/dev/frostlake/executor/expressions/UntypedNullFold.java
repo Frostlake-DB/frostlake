@@ -52,6 +52,13 @@ public final class UntypedNullFold {
     private static final Set<String> PICKING = new HashSet<>(Arrays.asList(
         "IFF", "NVL2", "COALESCE", "NVL", "IFNULL", "GREATEST", "LEAST", "DECODE"));
 
+    /** The aggregates and window functions that answer one of the values they are given; see pickedValue. */
+    private static final Set<String> VALUE_PICKS = new HashSet<>(Arrays.asList("MAX", "MIN", "ANY_VALUE", "MODE",
+        "MIN_BY", "MAX_BY", "FIRST_VALUE", "LAST_VALUE", "NTH_VALUE", "LAG", "LEAD"));
+
+    /** The picks a third argument turns into something else: LAG's and LEAD's default, MIN_BY's and MAX_BY's count. */
+    private static final Set<String> DEFAULTED_PICKS = new HashSet<>(Arrays.asList("LAG", "LEAD", "MIN_BY", "MAX_BY"));
+
     private UntypedNullFold() {
     }
 
@@ -233,6 +240,44 @@ public final class UntypedNullFold {
         final FunctionCallExpression call = (FunctionCallExpression) expr;
         return call.getFunctionName() != null && call.getNameExpression() == null && call.getArguments().size() == 1
             && call.getFunctionName().equalsIgnoreCase("ANY_VALUE") && isUntypedNull(call.getArguments().get(0));
+    }
+
+    /**
+     * The value an aggregate or window function that answers one of the values it is given picks from: the first
+     * argument of MAX, MIN, ANY_VALUE, MODE, MIN_BY, MAX_BY, FIRST_VALUE, LAST_VALUE, NTH_VALUE, and of LAG or LEAD
+     * without a default. Over an untyped NULL - the bare word or a column holding nothing else - such a call projects
+     * a VARCHAR(0) column and is read beside an operator or among a conditional's values as the bare word is:
+     * {@code MODE(x) + 1} over {@code (SELECT NULL AS x)} is NUMBER(19,0), {@code COALESCE(LAG(x) OVER (ORDER BY 1),
+     * 1)} NUMBER(1,0) (live-verified).
+     *
+     * @param expr the expression
+     * @return the value argument, or null when the expression is no such call
+     */
+    public static Expression pickedValue(final Expression expr) {
+        final String name;
+        final List<Expression> arguments;
+        if (expr instanceof FunctionCallExpression) {
+            final FunctionCallExpression call = (FunctionCallExpression) expr;
+            if (call.getNameExpression() != null) {
+                return null;
+            }
+            name = call.getFunctionName();
+            arguments = call.getArguments();
+        } else if (expr instanceof WindowFunctionExpression) {
+            final WindowFunctionExpression window = (WindowFunctionExpression) expr;
+            name = window.getFunctionName();
+            arguments = window.getArguments();
+        } else {
+            return null;
+        }
+        if (name == null || arguments == null || arguments.isEmpty()) {
+            return null;
+        }
+        final String upper = name.toUpperCase(Locale.ROOT);
+        if (!VALUE_PICKS.contains(upper) || arguments.size() > 2 && DEFAULTED_PICKS.contains(upper)) {
+            return null;
+        }
+        return arguments.get(0);
     }
 
     /**

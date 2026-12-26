@@ -69,9 +69,7 @@ public class VectorArrayRenderingTest extends MeasuredCellsTestSupport {
             {"SELECT v::ARRAY::VARIANT FROM vn", "[1.000000000000000e+00,2.000000000000000e+00]"},
             {"SELECT TYPEOF(v::ARRAY::VARIANT) FROM vn", "ARRAY"},
             {"SELECT v::VARIANT FROM vn", "[1.000000000000000e+00,2.000000000000000e+00]"},
-            {"SELECT v::VARCHAR FROM vn",
-                "REFUSED SQL compilation error: | invalid type [CAST(VN.V AS VARCHAR(134217728))] for parameter "
-                + "'TO_VARCHAR'"},
+            {"SELECT v::VARCHAR FROM vn", "[1.000000000000000e+00,2.000000000000000e+00]"},
         });
     }
 
@@ -84,12 +82,8 @@ public class VectorArrayRenderingTest extends MeasuredCellsTestSupport {
             {"SELECT [1, 2]::VECTOR(INT, 2)", "[1,2]"},
             {"SELECT a::VECTOR(INT, 2) FROM vd",
                 "REFUSED Array-like value being cast to an integer vector has elements that are not integers"},
-            {"SELECT a::VECTOR(FLOAT, 2)::VARCHAR FROM vd",
-                "REFUSED SQL compilation error: | invalid type [CAST(TO_VECTOR(VD.A) AS VARCHAR(134217728))] for "
-                + "parameter 'TO_VARCHAR'"},
-            {"SELECT v::VARCHAR FROM vd",
-                "REFUSED SQL compilation error: | invalid type [CAST(VD.V AS VARCHAR(134217728))] for parameter "
-                + "'TO_VARCHAR'"},
+            {"SELECT a::VECTOR(FLOAT, 2)::VARCHAR FROM vd", "[1.000000000000000e+00,2.500000000000000e+00]"},
+            {"SELECT v::VARCHAR FROM vd", "[1.000000000000000e+00,2.500000000000000e+00]"},
             {"SELECT TYPEOF(a::VECTOR(FLOAT, 2)::VARIANT) FROM vd", "VECTOR"},
             {"SELECT a::VECTOR(FLOAT, 2) = v FROM vd", "true"},
             {"SELECT VECTOR_L2_DISTANCE(a::VECTOR(FLOAT, 2), v) FROM vd", "0.0"},

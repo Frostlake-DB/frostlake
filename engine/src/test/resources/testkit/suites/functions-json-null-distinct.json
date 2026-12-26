@@ -23,7 +23,7 @@
       {"sql": "SELECT PARSE_JSON('{\"a\":null}'):a::NUMBER(10,2)", "expect": {"rows": [[null]]}},
       {"sql": "SELECT PARSE_JSON('{\"a\":null}'):a::BOOLEAN", "expect": {"rows": [[null]]}},
       {"sql": "SELECT PARSE_JSON('{\"a\":null}'):a::DATE", "expect": {"rows": [[null]]}},
-      {"sql": "SELECT TRY_CAST(PARSE_JSON('{\"a\":null}'):a AS DATE)", "expect": {"error": {}}}
+      {"sql": "SELECT TRY_CAST(PARSE_JSON('{\"a\":null}'):a AS DATE)", "expect": {"error": {"messageContains": "Function TRY_CAST cannot be used with arguments of types VARIANT and DATE"}}}
     ]},
     {"name": "casting-to-a-semi-structured-type-keeps-the-json-null", "steps": [
       {"sql": "SELECT IS_NULL_VALUE(PARSE_JSON('{\"a\":null}'):a::VARIANT)", "expect": {"value": "true"}}

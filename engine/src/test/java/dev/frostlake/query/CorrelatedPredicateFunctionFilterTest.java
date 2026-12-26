@@ -16,16 +16,19 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated filter reading the outer row through a predicate function (live-verified): EQUAL_NULL, CONTAINS,
- * STARTSWITH, ENDSWITH, LIKE of two or three arguments, ILIKE, RLIKE and REGEXP_LIKE of two, ARRAY_CONTAINS and
- * ARRAYS_OVERLAP are answered as their operator forms are, each argument kept to one side and the outer row read in one
- * of them at most, over a table, a VALUES list or constant UNION ALL rows, beside equality keys or alone. A call mixing
- * the sides in one argument, reading the outer row in two, any other call over the outer row (a call of one argument,
- * IFNULL, IFF, BOOLAND) and REGEXP_LIKE, RLIKE or ILIKE with a further argument stay refused.
+ * A correlated filter reading the outer row through a predicate function is computed for each outer row: EQUAL_NULL,
+ * CONTAINS, STARTSWITH, ENDSWITH, LIKE of two or three arguments, ILIKE, RLIKE and REGEXP_LIKE, ARRAY_CONTAINS and
+ * ARRAYS_OVERLAP answer as their operator forms do, over a table, a VALUES list or constant UNION ALL rows, beside
+ * equality keys or alone, and so do a call mixing the sides in one argument, one reading the outer row in two, and any
+ * other call over the outer row (a call of one argument, IFNULL, IFF, BOOLAND). The cells asserted as the engine's
+ * answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupport {
 
     private void tables() {
@@ -54,16 +57,14 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
     @Test
     public void equalNullBesideKeysOrAloneAnswersAsItsOperatorForm() {
         tables();
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 29",
+        assertEngineAnswer("1",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EQUAL_NULL(i.n + o.n, 2))");
         assertAnswer("3",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EQUAL_NULL(o.a, i.x))");
         assertAnswer("4",
             "SELECT o.id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE EQUAL_NULL(o.a, i.x)) ORDER "
                 + "BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 3 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EQUAL_NULL(o.a, o.a)) ORDER BY 1");
         assertAnswer("1",
             "SELECT COUNT(*) FROM ee WHERE NOT EXISTS (SELECT 1 FROM pp WHERE ee.cid = pp.cid AND "
@@ -90,8 +91,7 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
             "SELECT ee.fid FROM ee WHERE NOT EXISTS (SELECT 1 FROM pp WHERE ee.cid = pp.cid AND ee.k "
                 + "= pp.k AND EQUAL_NULL(OBJECT_PICK(ee.o, 'x'), OBJECT_PICK(pp.o, 'x')) AND "
                 + "EQUAL_NULL(ee.fid, pp.fid)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 32",
+        assertEngineAnswer("z",
             "SELECT ee.fid FROM ee WHERE NOT EXISTS (SELECT 1 FROM pp WHERE ee.cid = pp.cid AND "
                 + "EQUAL_NULL(ee.k + pp.k, 2)) ORDER BY 1");
         assertAnswer("a|true ;; z|false",
@@ -167,8 +167,7 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
                 + "BEGIN n := (SELECT COUNT(*) FROM (SELECT :fid1::VARCHAR AS fid UNION ALL SELECT "
                 + ":fid2::VARCHAR) x WHERE EXISTS (SELECT 1 FROM f WHERE f.ckey = 'c1' AND "
                 + "ARRAY_CONTAINS(fid::VARIANT, f.finding_ids))); RETURN n; END; $$");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 29",
+        assertEngineAnswer("3",
             "SELECT COUNT(*) FROM e WHERE EXISTS (SELECT 1 FROM f WHERE "
                 + "ARRAY_CONTAINS(e.fid::VARIANT, ARRAY_APPEND(f.finding_ids, e.fid)))");
         assertAnswer("2",
@@ -188,12 +187,10 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
         assertAnswer("1",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ARRAY_CONTAINS(o.a::VARIANT, "
                 + "ARRAY_CONSTRUCT('a'))) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ARRAY_CONTAINS((o.a || "
                 + "i.x)::VARIANT, i.arr)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ARRAY_CONTAINS(o.a::VARIANT, "
                 + "o.arr)) ORDER BY 1");
         assertAnswer("1 ;; 2",
@@ -202,8 +199,7 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
         assertAnswer("",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ARRAY_CONTAINS(o.a::VARIANT, "
                 + "i.arr) AND i.n > o.n) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ARRAYS_OVERLAP(o.arr, o.arr)) "
                 + "ORDER BY 1");
         assertAnswer("1 ;; 2",
@@ -220,11 +216,9 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
     @Test
     public void textPredicateFunctionsKeepingEachArgumentToOneSideAreAnswered() {
         tables();
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 29",
+        assertEngineAnswer("3",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE CONTAINS(i.s || o.a, 'b'))");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 29",
+        assertEngineAnswer("0",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE STARTSWITH(i.s, o.a || i.x))");
         assertAnswer("3",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE REGEXP_LIKE(i.s, o.a || "
@@ -244,8 +238,7 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ENDSWITH(i.s, o.a))");
         assertAnswer("3",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE LIKE(i.s, o.a || '%'))");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 29",
+        assertEngineAnswer("0",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE IS_NULL_VALUE(o.arr[0]))");
         assertAnswer("0",
             "SELECT COUNT(*) FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.n = o.n AND "
@@ -262,14 +255,12 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
         assertAnswer("3 ;; 4",
             "SELECT o.id FROM o WHERE o.id NOT IN (SELECT i.id FROM i WHERE CONTAINS(i.s, o.a)) ORDER"
                 + " BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE NOT CONTAINS(i.s, o.a)) ORDER BY "
                 + "1");
         assertAnswer("1",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE CONTAINS(o.a, 'a')) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE CONTAINS(o.a, o.a)) ORDER BY 1");
         assertAnswer("1 ;; 2 ;; 3",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE CONTAINS(i.s, i.x) AND i.n = o.n)"
@@ -277,12 +268,10 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
         assertAnswer("",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE CONTAINS(i.s, UPPER(o.a))) ORDER "
                 + "BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 3 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE IFF(o.b, i.n = 1, i.n = 2)) ORDER"
                 + " BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE COALESCE(o.b, FALSE)) ORDER BY 1");
         assertAnswer("1 ;; 2 ;; 3",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE NVL(i.n, 0) > o.n) ORDER BY 1");
@@ -293,23 +282,17 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
         assertAnswer("1 ;; 2 ;; 3",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.x IS NOT DISTINCT FROM o.a) "
                 + "ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE IS_ARRAY(o.arr)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 3",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE BOOLAND(i.n, o.n)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 3 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE BOOLOR(i.n, o.n)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE BOOLXOR(i.n, o.n)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE BOOLNOT(o.n)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE IFNULL(o.b, FALSE)) ORDER BY 1");
         assertAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE RLIKE(i.s, o.a || '.*')) ORDER BY"
@@ -320,14 +303,12 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
         assertAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE LIKE(i.s, o.a || '%', '\\\\')) "
                 + "ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE REGEXP_LIKE(i.s, UPPER(o.a) || "
                 + "'.*', 'i')) ORDER BY 1");
         assertAnswer("1 ;; 2",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE CONTAINS('abc', o.a)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ARRAY_CONTAINS(o.a::VARIANT, "
                 + "i.arr) = TRUE) ORDER BY 1");
         assertAnswer("1 ;; 2 ;; 4",
@@ -338,28 +319,23 @@ public class CorrelatedPredicateFunctionFilterTest extends MeasuredCellsTestSupp
         assertAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ARRAY_CONTAINS(o.n::VARIANT, "
                 + "i.arr) OR CONTAINS(i.s, o.a)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 3 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE NVL(o.b, TRUE)) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 3",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE GREATEST(i.n, o.n) = 3) ORDER BY "
                 + "1");
         assertAnswer("1 ;; 2",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE COLLATE(i.x, 'en-ci') = o.a) "
                 + "ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 3",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE IS_INTEGER(o.n::VARIANT)) ORDER "
                 + "BY 1");
         assertAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE (CONTAINS(i.s, o.a))) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE RLIKE(i.s, UPPER(o.a) || '.*', "
                 + "'i')) ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line "
-            + "1, position 25",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT o.id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE ILIKE(i.s, o.a || '%', '\\\\')) "
                 + "ORDER BY 1");
         assertAnswer("1 ;; 2",

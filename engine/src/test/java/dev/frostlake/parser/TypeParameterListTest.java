@@ -63,6 +63,11 @@ public class TypeParameterListTest extends BaseDatabaseTest {
             + " '10:00'::TIME(3), TO_BINARY('01')::BINARY(5), '2024-01-01'::TIMESTAMP_NTZ(3)");
         engine.execute("CREATE OR REPLACE TABLE tp_ok (a NUMBER(5,2), b VARCHAR(5), c TIME(3), d BINARY(5),"
             + " e TIMESTAMP_LTZ(3), f FLOAT(5))");
+        final ResultSet described = engine.executeQuery("DESCRIBE TABLE tp_ok");
+        final String[] types = {"NUMBER(5,2)", "VARCHAR(5)", "TIME(3)", "BINARY(5)", "TIMESTAMP_LTZ(3)", "FLOAT"};
+        for (int column = 0; column < types.length; column++) {
+            assertEquals(types[column], String.valueOf(described.getRows().get(column).getValue(1)));
+        }
     }
 
     @Test

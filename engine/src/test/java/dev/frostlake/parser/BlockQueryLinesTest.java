@@ -29,7 +29,7 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theQuerysOwnLinesAndTheBlocksAfterThem() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '1'. | syntax error "
@@ -120,7 +120,7 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void statementsAroundTheQuery() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '1'. | syntax error "
@@ -222,11 +222,17 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected ','.",
             "BEGIN RETURN CAST(1, 2); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected ','. | syntax error line "
+                + "1 at position 29 unexpected ')'.",
             "BEGIN RETURN UPPER(CAST(1, 2)); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 33 unexpected 'AS'.",
             "BEGIN LET q := (SELECT 1 AS 1, 2 AS 2); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected '1'. | syntax error line "
+                + "1 at position 46 unexpected '2'.",
             "BEGIN LET r RESULTSET := (SELECT 1 AS 1, 2 AS 2); END;");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '1'. | syntax error "
@@ -240,7 +246,7 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theSameQueriesOutsideABlock() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 12 unexpected '1'. | syntax error "
@@ -326,7 +332,7 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void selectListsAndBrackets() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '1'. | syntax error "
@@ -346,7 +352,10 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
                 + "line 1 at position 26 unexpected '2'. | syntax error line 1 at position 45 unexpected 'b'. | "
                 + "syntax error line 1 at position 47 unexpected 'c'.",
             "BEGIN SELECT 1 AS 1, 2 AS 2 FROM FZ WHERE id b c; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '1'. | syntax error line "
+                + "1 at position 24 unexpected 'x'. | syntax error line 1 at position 26 unexpected 'y'. | syntax "
+                + "error line 1 at position 27 unexpected ')'.",
             "BEGIN SELECT 1 AS 1, (2 x y); END;");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected 'x'.",
@@ -432,7 +441,9 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 12 unexpected '1'. | syntax error "
                 + "line 1 at position 20 unexpected '2'. | syntax error line 1 at position 39 unexpected 'b'.",
             "SELECT 1 AS 1, 2 AS 2 FROM FZ WHERE id b c");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 12 unexpected '1'. | syntax error line "
+                + "1 at position 18 unexpected 'x'. | syntax error line 1 at position 20 unexpected 'y'.",
             "SELECT 1 AS 1, (2 x y)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected 'x'.",
@@ -502,13 +513,15 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void starModifiers() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'RENAME'. | syntax "
                 + "error line 1 at position 27 unexpected '('. | syntax error line 1 at position 31 unexpected 'AS'.",
             "BEGIN SELECT HASH(* RENAME (id AS k)) FROM FZ; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 33 unexpected 'EXCLUDE'. | syntax error "
+                + "line 1 at position 41 unexpected '('. | syntax error line 1 at position 43 unexpected ')'.",
             "BEGIN SELECT HASH(* EXCLUDE (id) EXCLUDE (b)) FROM FZ; END;");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected 'x'.",
@@ -583,7 +596,9 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected 'RENAME'. | syntax "
                 + "error line 1 at position 21 unexpected '('.",
             "SELECT HASH(* RENAME (id AS k)) FROM FZ");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected 'EXCLUDE'. | syntax error "
+                + "line 1 at position 35 unexpected '('.",
             "SELECT HASH(* EXCLUDE (id) EXCLUDE (b)) FROM FZ");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'x'.",
@@ -656,7 +671,7 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void castsAndOtherReadings() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 42 unexpected ','. | syntax error "
@@ -760,7 +775,9 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected 'y'.",
             "BEGIN SELECT 1 FROM (SELECT 1 x y); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected 'n'. | syntax error line "
+                + "1 at position 34 unexpected 'n'.",
             "BEGIN SELECT 1 FROM FZ JOIN INNER n; END;");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'k'.",
@@ -875,7 +892,7 @@ public class BlockQueryLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void laterStatements() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '1'.",

@@ -35,13 +35,22 @@ public class TableHistorySnapshot implements Serializable {
 
     public long startMillis;
     public long startSequence;
+    /** Whether the window had dropped snapshots; where {@link #runPoints} are kept, see {@link #evictedBefore}. */
     public boolean evicted;
+    /** Whether the window had dropped snapshots before those {@link #runPoints} keeps. */
+    public boolean evictedBefore;
     /** The identity of each row stored now, in the order its values are saved. */
     public List<Long> currentRowIds = new ArrayList<>();
     /** The rows only the history holds: their identities and their values. */
     public List<Long> pastRowIds = new ArrayList<>();
     public List<List<Object>> pastRows = new ArrayList<>();
+    /** The snapshots kept, oldest first, by a snapshot written before {@link #runPoints}. */
     public List<TableHistoryPoint> points = new ArrayList<>();
+    /**
+     * The snapshots kept, oldest first, their rows' places as runs; null in an older snapshot. An engine that does not
+     * know the field reads a history whose snapshots are gone ({@link #evicted}), and refuses the points in it.
+     */
+    public List<TableHistoryPoint> runPoints;
     /** The table's shapes over its history, oldest first; null in a snapshot written before shapes were kept. */
     public List<TableStructureSnapshot> structures;
     /** The rows snapshots took in a shape a column change has rewritten since, each kept once. */

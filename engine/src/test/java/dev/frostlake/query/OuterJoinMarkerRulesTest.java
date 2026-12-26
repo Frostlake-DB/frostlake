@@ -189,8 +189,8 @@ public class OuterJoinMarkerRulesTest extends BaseDatabaseTest {
 
     @Test
     public void aMarkerOutsideTheWhereIsReadAsItsColumn() {
-        assertEquals(1, engine.executeQuery("SELECT 1 FROM t JOIN t2 ON a = b (+)").getRowCount());
-        assertEquals(1, engine.executeQuery("SELECT a FROM t, t2 GROUP BY a HAVING MAX(b (+)) = a").getRowCount());
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery("SELECT 1 FROM t JOIN t2 ON a = b (+)")));
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery("SELECT a FROM t, t2 GROUP BY a HAVING MAX(b (+)) = a")));
         assertEquals(0L, count("SELECT COUNT(*) FROM t3 WHERE c = 1"));
     }
 

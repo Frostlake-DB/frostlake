@@ -31,8 +31,8 @@ import org.junit.jupiter.api.Test;
  * RESULTSET a statement filled does nothing, of one never given anything is {@code Can not wait on an empty
  * resultset}, of one whose job failed already {@code Statement is terminated.}, and of any other name is
  * refused while the block compiles. Both words are syntax errors outside a block. What a job the block never
- * waits for leaves behind is asked and not asserted: the account ends such a job with its block, however far it
- * came. Every asserted answer is live-verified.
+ * waits for leaves behind is held to the engine's own answer: the account ends such a job with its block, however
+ * far it came, and the engine runs none that is not awaited. Every other answer is live-verified.
  */
 public class AsyncJobTest extends MeasuredCellsTestSupport {
 
@@ -114,7 +114,8 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "called",
             "EXECUTE IMMEDIATE $$ BEGIN LET r RESULTSET := ASYNC (CALL ap()); AWAIT r; RETURN TABLE(r); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unknown function ASYNC.",
             "EXECUTE IMMEDIATE $$ BEGIN LET n := ASYNC (SELECT 1); RETURN n; END; $$");
         assertAnswer(
             "REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 30 : SQL compilation "
@@ -138,9 +139,13 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 0 unexpected 'AWAIT'.",
             "AWAIT ALL");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 13 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 21 unexpected ';'.",
             "EXECUTE IMMEDIATE $$ BEGIN ASYNC SELECT 1; AWAIT ALL; RETURN 'no parentheses'; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected ';'. | syntax error line "
+                + "1 at position 32 unexpected ')'.",
             "EXECUTE IMMEDIATE $$ BEGIN ASYNC (SELECT 1; SELECT 2); AWAIT ALL; RETURN 'two'; END; $$");
         assertAnswer(
             "2",
@@ -172,7 +177,8 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 51 : Division by zero",
             "EXECUTE IMMEDIATE $$ BEGIN LET r RESULTSET := ASYNC (SELECT 1/0 AS a); AWAIT r; RETURN 'no failure'; "
                 + "END; $$");
-        answer(
+        assertEngineAnswer(
+            "Division by zero / 0",
             "EXECUTE IMMEDIATE $$ BEGIN ASYNC (SELECT 1); ASYNC (SELECT 1/0); ASYNC (INSERT INTO jobs VALUES "
                 + "(4)); AWAIT ALL; RETURN 'no failure'; EXCEPTION WHEN OTHER THEN RETURN SQLERRM || ' / ' || "
                 + "(SELECT COUNT(*) FROM jobs WHERE n = 4); END; $$");
@@ -183,7 +189,7 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
                 + "OTHER THEN LET z := 1; END; RETURN TABLE(r); END; $$");
         // An account runs every ASYNC job at once, so the INSERT of 4 beside the failing job above may have finished
         // before the failure ended the block, or not: the table is read without it either way.
-        answer("DELETE FROM jobs WHERE n = 4");
+        engine.execute("DELETE FROM jobs WHERE n = 4");
         assertAnswer(
             "Function SP successfully created.",
             "CREATE OR REPLACE PROCEDURE sp() RETURNS TABLE (a NUMBER) LANGUAGE SQL AS $$ BEGIN LET r RESULTSET "
@@ -196,7 +202,9 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
                 + "execution error: uninitialized resultSet 'R'",
             "EXECUTE IMMEDIATE $$ BEGIN LET r RESULTSET := ASYNC (SELECT 1 AS a); LET c CURSOR FOR r; OPEN c; "
                 + "RETURN 'opened before await'; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 0 at position -1 : Stored procedure "
+                + "execution error: uninitialized resultSet 'R'",
             "EXECUTE IMMEDIATE $$ BEGIN LET r RESULTSET := ASYNC (SELECT 1 AS a); FOR x IN r DO RETURN x.a; END "
                 + "FOR; RETURN 'looped'; END; $$");
         assertAnswer(
@@ -215,8 +223,7 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 28 : Can not wait on an "
                 + "empty resultset",
             "EXECUTE IMMEDIATE $$ DECLARE r RESULTSET; BEGIN AWAIT r; RETURN 'declared and never filled'; END; $$");
-        answer(
-            "SELECT COUNT(*) FROM jobs");
+        assertEngineAnswer("3", "SELECT COUNT(*) FROM jobs");
     }
 
     @Test
@@ -224,13 +231,14 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Table JOBS2 successfully created.",
             "CREATE OR REPLACE TABLE jobs2 (n NUMBER)");
-        answer(
+        assertEngineAnswer(
+            "not awaited",
             "EXECUTE IMMEDIATE $$ BEGIN ASYNC (INSERT INTO jobs2 VALUES (9)); RETURN 'not awaited'; END; $$");
-        answer(
+        assertEngineAnswer(
+            "Division by zero",
             "EXECUTE IMMEDIATE $$ BEGIN ASYNC (INSERT INTO jobs2 VALUES (10)); ASYNC (SELECT 1/0); AWAIT ALL; "
                 + "RETURN 'no failure'; EXCEPTION WHEN OTHER THEN RETURN SQLERRM; END; $$");
-        answer(
-            "SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM jobs2");
+        assertEngineAnswer("10", "SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM jobs2");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 113 : Stored procedure "
                 + "execution error: uninitialized resultSet 'R'",
@@ -310,7 +318,8 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
             "1",
             "EXECUTE IMMEDIATE $$ BEGIN LET r RESULTSET := ASYNC (SELECT 1 AS a); AWAIT r; LET n NUMBER := 0; FOR "
                 + "x IN r DO n := n + x.a; END FOR; RETURN n; END; $$");
-        answer(
+        assertEngineAnswer(
+            "0 before",
             "EXECUTE IMMEDIATE $$ DECLARE r RESULTSET; BEGIN r := ASYNC (INSERT INTO jobs2 VALUES (70)); RETURN "
                 + "(SELECT COUNT(*) FROM jobs2 WHERE n = 70) || ' before'; END; $$");
         assertAnswer(
@@ -322,8 +331,7 @@ public class AsyncJobTest extends MeasuredCellsTestSupport {
             "EXECUTE IMMEDIATE $$ BEGIN ASYNC (INSERT INTO jobs2 VALUES (80)); AWAIT ALL; RETURN "
                 + "NVL(SQLROWCOUNT::VARCHAR, 'null') || ' ' || NVL(SQLFOUND::VARCHAR, 'null') || ' ' || "
                 + "NVL(SQLNOTFOUND::VARCHAR, 'null'); END; $$");
-        answer(
-            "SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM jobs2");
+        assertEngineAnswer("10,30,40,51,52,53,80", "SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM jobs2");
     }
 
     @Test

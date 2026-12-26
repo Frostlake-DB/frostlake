@@ -16,6 +16,7 @@
 
 package dev.frostlake.udf;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
@@ -27,6 +28,7 @@ import org.junit.jupiter.api.Test;
  * qualified by a lone relation's alias, in a correlated subquery as at the top level, chooses as a bare one does
  *.
  */
+@AnyCorrelatedSubqueries
 public class ScalarBesideAggregateOverloadTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -105,11 +107,13 @@ public class ScalarBesideAggregateOverloadTest extends MeasuredCellsTestSupport 
                 + "finish(self):\n        return 'agg:' + self._s\n$$");
         assertAnswer("1|scalar1 ;; 2|scalar2", "SELECT v, mixq(v) FROM uq ORDER BY 1");
         assertAnswer("1|scalar1 ;; 2|scalar2", "SELECT v, mixq(u2.v) FROM uq u2 ORDER BY 1");
-        // Typed as the scalar, a correlated subquery over a FROM promises no one row and is refused.
-        assertAnswer(unsupportedAt(8), "SELECT (SELECT mixq(u2.v) FROM uq u2 WHERE u2.v = uq.v) FROM uq ORDER BY 1");
-        assertAnswer(unsupportedAt(8), "SELECT (SELECT mixq(v) FROM uq u2 WHERE u2.v = uq.v) FROM uq ORDER BY 1");
+        // Typed as the scalar, a correlated subquery is computed for each outer row.
+        assertEngineAnswer("scalar1 ;; scalar2",
+            "SELECT (SELECT mixq(u2.v) FROM uq u2 WHERE u2.v = uq.v) FROM uq ORDER BY 1");
+        assertEngineAnswer("scalar1 ;; scalar2",
+            "SELECT (SELECT mixq(v) FROM uq u2 WHERE u2.v = uq.v) FROM uq ORDER BY 1");
         assertAnswer("scalar1", "SELECT (SELECT mixq(u2.v) FROM uq u2 WHERE u2.v = 1)");
-        assertAnswer(unsupportedAt(24),
+        assertEngineAnswer("1",
             "SELECT v FROM uq WHERE (SELECT mixq(u2.v) FROM uq u2 WHERE u2.v = uq.v) = 'scalar1'");
         assertAnswer("1|scalar1 ;; 2|scalar2",
             "SELECT uq.v, l.m FROM uq, LATERAL (SELECT mixq(u2.v) m FROM uq u2 WHERE u2.v = uq.v) l ORDER BY 1");

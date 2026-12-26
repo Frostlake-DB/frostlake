@@ -39,9 +39,13 @@
       {"sql": "CREATE TABLE ss (o OBJECT, s VARCHAR(10), n NUMBER)"},
       {"sql": "INSERT INTO ss SELECT OBJECT_CONSTRUCT('k', 1), 'abc', 1"},
       {"sql": "CREATE TABLE c9 AS SELECT * FROM ss"},
+      {"sql": "SELECT o:k::INTEGER, s, n FROM c9", "expect": {"rows": [["1", "abc", "1"]]}},
       {"sql": "CREATE TABLE c11 AS SELECT s FROM ss"},
+      {"sql": "SELECT s FROM c11", "expect": {"value": "abc"}},
       {"sql": "CREATE TABLE c13 (a VARCHAR) AS SELECT s AS c FROM ss"},
-      {"sql": "CREATE TABLE c15 (a, b, c) AS SELECT o, s, n FROM ss"}
+      {"sql": "SELECT a FROM c13", "expect": {"value": "abc"}},
+      {"sql": "CREATE TABLE c15 (a, b, c) AS SELECT o, s, n FROM ss"},
+      {"sql": "SELECT a:k::INTEGER, b, c FROM c15", "expect": {"rows": [["1", "abc", "1"]]}}
     ]},
     {"name": "a-literal-is-unnamable-but-a-column-is-not", "steps": [
       {"sql": "CREATE TABLE ss (o OBJECT, s VARCHAR(10), n NUMBER)"},
@@ -70,7 +74,7 @@
       {"sql": "CREATE TABLE sales (region VARCHAR, product VARCHAR, amount NUMBER)"},
       {"sql": "INSERT INTO sales VALUES ('east','a',10),('west','b',20)"},
       {"sql": "CREATE OR REPLACE TABLE t2 AS SELECT (amount) FROM sales"},
-      {"sql": "SELECT * FROM t2", "expect": {"columns": ["amount"]}}
+      {"sql": "SELECT * FROM t2", "expect": {"columns": ["AMOUNT"]}}
     ]},
     {"name": "a-qualified-column-reference-is-accepted", "steps": [
       {"sql": "CREATE TABLE sales (region VARCHAR, product VARCHAR, amount NUMBER)"},
@@ -87,7 +91,7 @@
       {"sql": "CREATE TABLE sales (region VARCHAR, product VARCHAR, amount NUMBER)"},
       {"sql": "INSERT INTO sales VALUES ('east','a',10),('west','b',20)"},
       {"sql": "CREATE OR REPLACE TABLE t5 AS SELECT amount + 1 AS x FROM sales"},
-      {"sql": "SELECT * FROM t5", "expect": {"columns": ["x"]}}
+      {"sql": "SELECT * FROM t5", "expect": {"columns": ["X"]}}
     ]},
     {"name": "a-star-item-is-accepted", "steps": [
       {"sql": "CREATE TABLE sales (region VARCHAR, product VARCHAR, amount NUMBER)"},
@@ -99,7 +103,7 @@
       {"sql": "CREATE TABLE sales (region VARCHAR, product VARCHAR, amount NUMBER)"},
       {"sql": "INSERT INTO sales VALUES ('east','a',10),('west','b',20)"},
       {"sql": "CREATE OR REPLACE TABLE t8 (total) AS SELECT amount + 1 FROM sales"},
-      {"sql": "SELECT * FROM t8", "expect": {"columns": ["total"]}}
+      {"sql": "SELECT * FROM t8", "expect": {"columns": ["TOTAL"]}}
     ]},
     {"name": "a-ctas-over-a-union-of-unaliased-literals-is-accepted", "steps": [
       {"sql": "CREATE TABLE sales (region VARCHAR, product VARCHAR, amount NUMBER)"},

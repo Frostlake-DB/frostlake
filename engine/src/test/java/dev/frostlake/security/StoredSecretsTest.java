@@ -25,6 +25,7 @@ import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.metastore.model.SecurityObject;
 import dev.frostlake.metastore.model.SecurityObjectKind;
+import dev.frostlake.persistence.WriteAheadLog;
 
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
@@ -150,7 +151,7 @@ public class StoredSecretsTest {
     @Test
     public void theLogHoldsNoSecretAndReplaysWithTheKey() throws IOException {
         setSecrets(open(keyFile));
-        assertTrue(Files.size(dataDir.resolve("wal.log")) > 0);
+        assertTrue(Files.size(WriteAheadLog.fileOf(dataDir.resolve("wal.log"))) > 0);
         assertNothingStored();
         // The first engine never shut down: the second finds only its log.
         final DatabaseEngine recovered = open(keyFile);

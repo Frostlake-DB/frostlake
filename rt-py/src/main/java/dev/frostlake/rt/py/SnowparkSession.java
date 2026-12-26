@@ -18,11 +18,14 @@ package dev.frostlake.rt.py;
 
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.ExecutionResult;
+import dev.frostlake.LentScope;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.commands.FailureCode;
+import dev.frostlake.executor.udf.HandlerCall;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
+import dev.frostlake.transaction.ScriptedRequest;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
@@ -30,6 +33,27 @@ import java.util.Locale;
 public class SnowparkSession {
     private final DatabaseEngine engine;
     private final boolean ownersRights;
+    /**
+     * The thread the session was made on, the one running the procedure's statement: a statement another thread
+     * sends, a {@code threading.Thread} the handler hands the session to and joins, runs under what that statement
+     * holds (see {@link DatabaseEngine#beginLentStatement}).
+     */
+    private final Thread owner;
+
+    /**
+     * The request the session's thread runs beside other sessions' requests, or null: a statement another thread
+     * sends takes nothing of the engine for itself, so it runs only while that request holds the engine alone.
+     */
+    private final ScriptedRequest ownerRequest;
+
+    /** What the owner had bound of its session when it last ran a statement: a lent statement runs in it. */
+    private volatile LentScope lentScope;
+
+    /**
+     * The run of the handler the session was made for, or null for a session made outside one: a statement another
+     * thread sends is taken only while that handler runs.
+     */
+    private final HandlerCall call;
 
     public SnowparkSession(final DatabaseEngine engine) {
         this(engine, false);
@@ -38,6 +62,10 @@ public class SnowparkSession {
     public SnowparkSession(final DatabaseEngine engine, final boolean ownersRights) {
         this.engine = engine;
         this.ownersRights = ownersRights;
+        this.owner = Thread.currentThread();
+        this.ownerRequest = ScriptedRequest.bound();
+        this.call = HandlerCall.current();
+        this.lentScope = engine.lendableScope();
     }
 
     public PythonResultSet sql(final String sqlText) {
@@ -45,7 +73,7 @@ public class SnowparkSession {
         try {
             // General execute, not executeQuery: handler code runs DDL and DML (CREATE OR REPLACE
             // TABLE, TRUNCATE, MERGE, DELETE, ...) through session.sql exactly as it does queries.
-            final ExecutionResult result = engine.execute(sqlText);
+            final ExecutionResult result = run(sqlText);
             if (!result.isSuccess()) {
                 throw new RuntimeException(result.getErrorMessage());
             }
@@ -56,6 +84,53 @@ public class SnowparkSession {
             return new PythonResultSet(rs);
         } catch (final Exception e) {
             throw new RuntimeException("Error executing SQL: " + e.getMessage(), e);
+        }
+    }
+
+    /**
+     * Runs one statement: on the procedure's own thread as any statement it sends, on another thread inside a lent
+     * statement, since the procedure's statement holds the engine while the handler waits for that thread.
+     */
+    private ExecutionResult run(final String sqlText) {
+        final boolean lent = lendIfForeign();
+        // The handler held nothing of the engine while it ran code of its own: it reads again for the statement.
+        final boolean parked = ScriptedRequest.resume();
+        try {
+            return engine.execute(sqlText);
+        } finally {
+            ScriptedRequest.parkAgain(parked);
+            endLent(lent);
+        }
+    }
+
+    /**
+     * Begins a lent statement when the calling thread is not the session's own; answers whether it did. The engine
+     * admits it only while the handler runs: once it has returned, its statement no longer holds the engine. A
+     * session made outside a handler and outside a request has no statement that holds the engine, so another
+     * thread's statement is one of its own.
+     */
+    private boolean lendIfForeign() {
+        if (Thread.currentThread() == owner || call == null && ownerRequest == null) {
+            return false;
+        }
+        engine.beginLentStatement(lentScope);
+        if (ownerRequest != null && !ownerRequest.holdsEngineAlone()) {
+            engine.endLentStatement();
+            // The request went alone as the handler started its thread; a thread made some other way is not
+            // known to it, and its statement would run beside other sessions' with nothing held.
+            throw new IllegalStateException("A statement sent from a thread the procedure's handler did not"
+                + " start through threading cannot run beside other sessions' statements");
+        }
+        return true;
+    }
+
+    /** Ends what {@link #lendIfForeign} began. */
+    private void endLent(final boolean lent) {
+        if (lent) {
+            engine.endLentStatement();
+        } else if (Thread.currentThread() == owner) {
+            // A USE or a BEGIN the statement ran is where the next lent statement stands.
+            lentScope = engine.lendableScope();
         }
     }
 
@@ -78,14 +153,20 @@ public class SnowparkSession {
             if (refused.getCause() == null) {
                 return SnowparkOutcome.refusedWith(refused.toString());
             }
-            final String queryId = engine.lastQueryId();
+            final boolean parked = ScriptedRequest.resume();
+            final String queryId;
+            try {
+                queryId = engine.lastQueryId();
+            } finally {
+                ScriptedRequest.parkAgain(parked);
+            }
             final Throwable failure = refused.getCause();
             final FailureCode client = FailureCode.ofClient(failure);
             final FailureCode code = client != null ? client : FailureCode.of(failure);
             final String message = String.format(Locale.ROOT, "%06d", Integer.valueOf(code.code())) + " ("
                 + code.state() + "): " + failure.getMessage();
             return SnowparkOutcome.refusedWith("(1304): " + queryId + ": " + message, queryId, code.code(), message,
-                failure.getMessage());
+                failure.getMessage(), code.state());
         }
     }
 
@@ -110,6 +191,10 @@ public class SnowparkSession {
      * failing probe query would.
      */
     public boolean tableExists(final String tableName) {
+        // On a thread the handler started the probe reads where the session stands, as a statement it sends does,
+        // and only while the handler runs: the refusal of a thread that outlived it is not an answer of "missing".
+        final boolean lent = lendIfForeign();
+        final boolean parked = ScriptedRequest.resume();
         try {
             // The shim hands over the name the handler wrote — save_as_table('shim_target') — which is
             // an identifier reference, not a resolved name. Catalog resolution matches exactly, so the
@@ -118,13 +203,22 @@ public class SnowparkSession {
             return engine.getCatalog().resolveTable(SqlIdentifiers.canonicalText(tableName)) != null;
         } catch (final RuntimeException e) {
             return false;
+        } finally {
+            ScriptedRequest.parkAgain(parked);
+            endLent(lent);
         }
     }
 
     public List<Row> table(final String tableName) {
         try {
-            final ResultSet rs = engine.executeQuery("SELECT * FROM " + tableName);
-            return rs.getRows();
+            final boolean lent = lendIfForeign();
+            final boolean parked = ScriptedRequest.resume();
+            try {
+                return engine.executeQuery("SELECT * FROM " + tableName).getRows();
+            } finally {
+                ScriptedRequest.parkAgain(parked);
+                endLent(lent);
+            }
         } catch (final Exception e) {
             throw new RuntimeException("Error reading table: " + e.getMessage(), e);
         }

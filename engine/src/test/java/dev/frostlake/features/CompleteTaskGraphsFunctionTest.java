@@ -124,8 +124,8 @@ public class CompleteTaskGraphsFunctionTest extends BaseDatabaseTest {
             engine.executeQuery(head + "10000))");
         }
         assertEquals(1, graphs(ok, ", RESULT_LIMIT => 1").getRowCount());
-        assertEquals(1, graphs(ok, ", RESULT_LIMIT => 0").getRowCount(), "a limit of none still answers the latest run");
+        assertEquals(0, graphs(ok, ", RESULT_LIMIT => 0").getRowCount(), "a limit of none answers no row");
         assertEquals(0, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.TASK_HISTORY(TASK_NAME => '" + ok
-            + "', RESULT_LIMIT => 0))").getRowCount(), "where the run history answers no row");
+            + "', RESULT_LIMIT => 0))").getRowCount(), "as the run history does");
     }
 }

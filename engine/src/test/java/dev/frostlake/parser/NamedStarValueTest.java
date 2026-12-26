@@ -33,13 +33,13 @@ public class NamedStarValueTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aStarGivenAName() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '*'.",
@@ -71,13 +71,13 @@ public class NamedStarValueTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatFollowsTheStar() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '*'. | syntax error "
@@ -117,13 +117,13 @@ public class NamedStarValueTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theListReadOn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt2 (n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO rt2 VALUES (1), (NULL), (3)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected '*'. | syntax error "

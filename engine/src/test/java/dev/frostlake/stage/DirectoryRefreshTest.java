@@ -258,4 +258,18 @@ public class DirectoryRefreshTest extends BaseDatabaseTest {
         assertEquals(rows(), listed("late"));
         assertEquals(rows("x1.csv REGISTERED_NEW File registered successfully."), refreshed("late", ""));
     }
+
+    @Test
+    public void aSubpathMatchesNoPathThatMerelyHoldsIt() {
+        stageLocalFile("rd/sub", "b1.csv", "1,b\n");
+        stageLocalFile("rd/deep/sub", "e1.csv", "1,e\n");
+        assertEquals(rows("sub/b1.csv REGISTERED_NEW File registered successfully."),
+            refreshed("rd", " SUBPATH = 'sub/'"));
+        assertEquals(rows("sub/b1.csv"), listed("rd"), "a path that holds the subpath further in is not registered");
+        assertEquals(rows("deep/sub/e1.csv REGISTERED_NEW File registered successfully."), refreshed("rd", ""));
+        engine.execute("REMOVE @rd/deep/sub/e1.csv");
+        assertEquals(rows(), refreshed("rd", " SUBPATH = 'sub/'"));
+        assertEquals(rows("deep/sub/e1.csv", "sub/b1.csv"), listed("rd"), "nor is it unregistered");
+        assertEquals(rows("deep/sub/e1.csv UNREGISTERED File unregistered successfully."), refreshed("rd", ""));
+    }
 }

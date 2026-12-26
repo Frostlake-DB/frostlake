@@ -18,6 +18,7 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -83,8 +84,8 @@ public class ExpressionFeaturesTest extends BaseDatabaseTest {
 
     @Test
     public void testLikeMultipleWildcards() {
-        final ResultSet rs = engine.executeQuery("SELECT name FROM employees WHERE email LIKE '%@%'");
-        assertEquals(2, rs.getRowCount());
+        // A pattern with wildcards on both sides of a literal: only the .org address matches.
+        assertEquals("Bob Wilson", names("SELECT name FROM employees WHERE email LIKE '%@%.org' ORDER BY id"));
     }
 
     @Test
@@ -108,6 +109,7 @@ public class ExpressionFeaturesTest extends BaseDatabaseTest {
         // ILIKE should match case-insensitively
         final ResultSet rs1 = engine.executeQuery("SELECT name FROM employees WHERE name ILIKE 'ALICE%'");
         assertEquals(1, rs1.getRowCount());
+        assertEquals("Alice Brown", rowsInAnyOrder(rs1));
 
         // LIKE should not match due to case
         final ResultSet rs2 = engine.executeQuery("SELECT name FROM employees WHERE name LIKE 'ALICE%'");
@@ -116,8 +118,8 @@ public class ExpressionFeaturesTest extends BaseDatabaseTest {
 
     @Test
     public void testNotILike() {
-        final ResultSet rs = engine.executeQuery("SELECT name FROM employees WHERE name NOT ILIKE 'john%'");
-        assertEquals(3, rs.getRowCount());
+        assertEquals("Jane Smith|Bob Wilson|Alice Brown",
+            names("SELECT name FROM employees WHERE name NOT ILIKE 'john%' ORDER BY id"));
     }
 
     @Test
@@ -159,14 +161,13 @@ public class ExpressionFeaturesTest extends BaseDatabaseTest {
 
     @Test
     public void testNotWithIsNull() {
-        final ResultSet rs = engine.executeQuery("SELECT name FROM employees WHERE NOT (email IS NULL)");
-        assertEquals(2, rs.getRowCount());
+        assertEquals("John Doe|Bob Wilson", names("SELECT name FROM employees WHERE NOT (email IS NULL) ORDER BY id"));
     }
 
     @Test
     public void testNotWithComparison() {
-        final ResultSet rs = engine.executeQuery("SELECT name FROM employees WHERE NOT id = 1 AND NOT id = 2");
-        assertEquals(2, rs.getRowCount());
+        assertEquals("Bob Wilson|Alice Brown",
+            names("SELECT name FROM employees WHERE NOT id = 1 AND NOT id = 2 ORDER BY id"));
     }
 
     @Test
@@ -190,18 +191,22 @@ public class ExpressionFeaturesTest extends BaseDatabaseTest {
         // Match literal % using ESCAPE. The string-literal decode consumes single backslashes
         // ('\%' -> '%'), so the escape must be written doubled: SQL '%\\%%' ESCAPE '\\' — the
         // decoded pattern is %\%% with escape \.
-        final ResultSet rs = engine.executeQuery("SELECT text FROM patterns WHERE text LIKE '%\\\\%%' ESCAPE '\\\\'");
+        final ResultSet rs = engine.executeQuery(
+            "SELECT text FROM patterns WHERE text LIKE '%\\\\%%' ESCAPE '\\\\' ORDER BY id");
         assertEquals(2, rs.getRowCount());
+        assertEquals("50% off", rs.getRows().get(0).getValue(0));
+        assertEquals("100% guaranteed", rs.getRows().get(1).getValue(0));
     }
 
     @Test
     public void testComplexWhereClause() {
-        final ResultSet rs = engine.executeQuery("""
+        // The salary predicate keeps Jane, Bob and Alice; the NOT LIKE then removes Jane.
+        assertEquals("Bob Wilson|Alice Brown", names("""
             SELECT name FROM employees
             WHERE (salary IS NULL OR salary > 55000)
-            AND name NOT LIKE '%Doe'
-            """);
-        assertEquals(3, rs.getRowCount());
+            AND name NOT LIKE '%Smith'
+            ORDER BY id
+            """));
     }
 
     @Test
@@ -223,5 +228,17 @@ public class ExpressionFeaturesTest extends BaseDatabaseTest {
         assertEquals(true, rs.getRows().get(1).getValue(1));
         assertEquals(false, rs.getRows().get(2).getValue(1));
         assertEquals(false, rs.getRows().get(3).getValue(1));
+    }
+
+    private String names(final String sql) {
+        final ResultSet rs = engine.executeQuery(sql);
+        final StringBuilder joined = new StringBuilder();
+        for (final Row row : rs.getRows()) {
+            if (joined.length() > 0) {
+                joined.append('|');
+            }
+            joined.append(row.getValue(0));
+        }
+        return joined.toString();
     }
 }

@@ -33,7 +33,7 @@ public class IcebergColumnListOrderTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWordThatNamesNoTypeInItsTurn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE ICEBERG TABLE nf_ice (a INT)");
         assertAnswer(
             "REFUSED SQL Compilation error: | For Iceberg tables, only max length (134,217,728) is supported for "
@@ -238,7 +238,8 @@ public class IcebergColumnListOrderTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected ')'.",
             "CREATE ICEBERG TABLE nf_i58 (n)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected ','.",
             "CREATE ICEBERG TABLE nf_i59 (n, m INT)");
         assertAnswer(
             "REFUSED SQL Compilation error: | For Iceberg tables, only max length (134,217,728) is supported for "
@@ -271,7 +272,9 @@ public class IcebergColumnListOrderTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL Compilation error: | Unsupported data type 'nosuch' for iceberg tables.",
             "ALTER ICEBERG TABLE nf_ice ADD COLUMN y nosuch, a INT");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected '('. | syntax error line "
+                + "1 at position 41 unexpected 'VARCHAR'.",
             "ALTER ICEBERG TABLE nf_ice ADD COLUMN (x VARCHAR(10), y nosuch)");
         assertAnswer(
             "REFUSED SQL Compilation error: | Unsupported data type 'CHAR' for iceberg tables.",
@@ -316,7 +319,7 @@ public class IcebergColumnListOrderTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theStepsTheListIsJudgedIn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE ICEBERG TABLE nf_ice (a INT)");
         assertAnswer(
             "REFUSED SQL Compilation error: | Unsupported data type 'CHAR' for iceberg tables.",
@@ -450,7 +453,8 @@ public class IcebergColumnListOrderTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL Compilation error: | Unsupported data type 'nosuch' for iceberg tables.",
             "ALTER ICEBERG TABLE nf_ice ADD COLUMN x VARIANT, y nosuch");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL Compilation error: | Unsupported data type 'nosuch' for iceberg tables.",
             "ALTER ICEBERG TABLE nf_ice ADD COLUMN y nosuch, z other");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 47 unexpected 'nosuchword'.",

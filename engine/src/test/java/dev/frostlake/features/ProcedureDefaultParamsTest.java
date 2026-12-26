@@ -20,28 +20,28 @@ import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class ProcedureDefaultParamsTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     @Test
     public void testProcedureDefaultIntegerParam() {
         engine.execute(
-            "CREATE OR REPLACE PROCEDURE add_rows(n INTEGER DEFAULT 1) " +
-            "RETURNS VARCHAR " +
+            "CREATE OR REPLACE PROCEDURE add_rows(n INTEGER DEFAULT 7) " +
+            "RETURNS INTEGER " +
             "LANGUAGE SQL " +
-            "AS $$ BEGIN RETURN 'ok'; END $$"
+            "AS $$ BEGIN RETURN n + 1; END $$"
         );
-        // Calling without arg should use default (no error)
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("CALL add_rows()");
-            }
-        });
+        assertEquals("8", answerOf("CALL add_rows()"));
+        assertEquals("3", answerOf("CALL add_rows(2)"));
     }
 
     @Test
@@ -50,20 +50,10 @@ public class ProcedureDefaultParamsTest extends BaseDatabaseTest {
             "CREATE OR REPLACE PROCEDURE greet(name VARCHAR DEFAULT 'World') " +
             "RETURNS VARCHAR " +
             "LANGUAGE SQL " +
-            "AS $$ BEGIN RETURN 'hello'; END $$"
+            "AS $$ BEGIN RETURN 'hello ' || name; END $$"
         );
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("CALL greet()");
-            }
-        });
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("CALL greet('Alice')");
-            }
-        });
+        assertEquals("hello World", answerOf("CALL greet()"));
+        assertEquals("hello Alice", answerOf("CALL greet('Alice')"));
     }
 
     @Test
@@ -72,21 +62,11 @@ public class ProcedureDefaultParamsTest extends BaseDatabaseTest {
             "CREATE OR REPLACE PROCEDURE compute(x INTEGER, y INTEGER DEFAULT 10) " +
             "RETURNS INTEGER " +
             "LANGUAGE SQL " +
-            "AS $$ BEGIN RETURN x; END $$"
+            "AS $$ BEGIN RETURN x * 100 + y; END $$"
         );
         // x is required, y has default
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("CALL compute(5)");
-            }
-        });
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("CALL compute(5, 20)");
-            }
-        });
+        assertEquals("510", answerOf("CALL compute(5)"));
+        assertEquals("520", answerOf("CALL compute(5, 20)"));
     }
 
     @Test
@@ -97,12 +77,12 @@ public class ProcedureDefaultParamsTest extends BaseDatabaseTest {
             "LANGUAGE SQL " +
             "AS $$ BEGIN RETURN x; END $$"
         );
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 0 at position -1\nInvalid argument types for function 'STRICT_PROC': ()", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 engine.execute("CALL strict_proc()");
             }
-        });
+        }).getMessage());
     }
 
     @Test

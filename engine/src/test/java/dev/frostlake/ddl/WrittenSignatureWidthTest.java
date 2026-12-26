@@ -32,61 +32,61 @@ public class WrittenSignatureWidthTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWrittenWidthNamesAParameterDeclaredWithIt() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv0(p VARCHAR) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv1(p VARCHAR(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv2(p VARCHAR(16777216)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv3(p STRING) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv4(p TEXT) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv5(p CHAR) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv6(p VARCHAR(134217728)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv7(p CHAR(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sv8(p STRING(16777216)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sn0(p NUMBER) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sn1(p NUMBER(38,0)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sn2(p NUMBER(5,2)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sn3(p INT) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sn4(p NUMBER(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sn5(p DECIMAL(38,0)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sb0(p BINARY) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sb1(p BINARY(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sb2(p BINARY(8388608)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sb3(p VARBINARY) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION st0(p TIMESTAMP_NTZ) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION st1(p TIMESTAMP_NTZ(3)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION st2(p TIMESTAMP_NTZ(9)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION st3(p TIMESTAMP_LTZ(9)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION st4(p TIMESTAMP_TZ) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sm0(p TIME) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sm1(p TIME(3)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sm2(p TIME(9)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION sf0(p FLOAT) RETURNS INT AS '1'");
         assertAnswer(
             "signature|(P VARCHAR) ;; returns|NUMBER(38,0) ;; language|SQL ;; body|1",
@@ -1271,79 +1271,79 @@ public class WrittenSignatureWidthTest extends MeasuredCellsTestSupport {
 
     @Test
     public void everyStatementThatWritesASignatureReadsItAlike() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv00(p VARCHAR) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv01(p VARCHAR(16777216)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv02(p VARCHAR(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv03(p VARCHAR(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv04(p VARCHAR(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv05(p VARCHAR) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv06(p VARCHAR(16777216)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv07(p VARCHAR(16777216)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv08(p VARCHAR) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv09(p VARCHAR(134217728)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv10(p VARCHAR) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv11(p VARCHAR(134217728)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv12(p NUMBER(5,2)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv13(p NUMBER(5,2)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv14(p NUMBER(5,2)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv15(p NUMBER(5,2)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv16(p NUMBER) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv17(p NUMBER) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv18(p NUMBER(38,0)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv19(p INT) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv20(p INT) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv21(p BINARY) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv22(p BINARY(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv23(p BINARY(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv24(p BINARY) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv25(p TIMESTAMP_NTZ) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv26(p TIMESTAMP_NTZ(3)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv27(p TIMESTAMP_NTZ(3)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv28(p TIMESTAMP_NTZ) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv29(p TIME) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv30(p TIME(3)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION dv31(p TIME(3)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION av0(p VARCHAR) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION av1(p VARCHAR(10)) RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pv0(p VARCHAR) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END;'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pv1(p VARCHAR(10)) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END;'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pn2(p NUMBER(5,2)) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END;'");
         assertAnswer(
             "REFUSED SQL compilation error: | Function 'TEST_DB.TEST_SCHEMA.DV00' does not exist or not "

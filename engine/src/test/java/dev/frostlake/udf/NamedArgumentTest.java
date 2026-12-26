@@ -82,11 +82,11 @@ public class NamedArgumentTest extends BaseDatabaseTest {
 
     @Test
     public void unknownArgumentNameThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 1 at position 7\nnamed arguments [A, Z] do not match any signature for function SUB_IT", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT sub_it(a => 10, z => 3)");
             }
-        });
+        }).getMessage());
     }
 }

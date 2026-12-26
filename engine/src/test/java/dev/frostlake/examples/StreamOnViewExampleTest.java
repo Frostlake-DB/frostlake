@@ -21,6 +21,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 public class StreamOnViewExampleTest {
     private static final Logger logger = LoggerFactory.getLogger(StreamOnViewExampleTest.class);
 
@@ -71,6 +73,8 @@ public class StreamOnViewExampleTest {
             logger.info("Stream shows changes that match view criteria:");
             logger.info("  - Only INSERT of Thingamajig appears (300.00 > 100)");
             logger.info("  - INSERT of Whatsit does NOT appear (75.00 < 100)");
+            assertEquals("4|Thingamajig|INSERT",
+                ExampleRows.of(engine, "SELECT id, product, METADATA$ACTION FROM sales_stream ORDER BY id"));
 
             logger.info("\n=== STREAM on VIEW with SHOW_INITIAL_ROWS ===");
 
@@ -90,6 +94,8 @@ public class StreamOnViewExampleTest {
             logger.info("Stream immediately shows existing rows from view:");
             logger.info("  - Item A (stock: 5)");
             logger.info("  - Item C (stock: 3)");
+            assertEquals("1|Item A|INSERT ;; 3|Item C|INSERT",
+                ExampleRows.of(engine, "SELECT id, item, METADATA$ACTION FROM inventory_stream ORDER BY id"));
 
             logger.info("\n=== STREAM on VIEW with APPEND_ONLY ===");
 
@@ -101,6 +107,10 @@ public class StreamOnViewExampleTest {
             logger.info("Created APPEND_ONLY stream: audit_stream");
             logger.info("This stream only captures INSERT operations");
             logger.info("UPDATEs and DELETEs on the base table are not tracked");
+            engine.execute("INSERT INTO audit_log VALUES (1, 'DELETE', 't1'), (2, 'SELECT', 't2')");
+            engine.execute("DELETE FROM audit_log");
+            assertEquals("1|INSERT",
+                ExampleRows.of(engine, "SELECT id, METADATA$ACTION FROM audit_stream ORDER BY id"));
 
             logger.info("\n=== Use Cases ===");
             logger.info("Streams on views are useful for:");

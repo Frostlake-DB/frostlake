@@ -46,9 +46,10 @@ public class AlterSessionInBlockTest extends MeasuredCellsTestSupport {
             "EXECUTE IMMEDIATE $$BEGIN ALTER SESSION SET WEEK_START = 1; RETURN DAYOFWEEK('2024-01-07'::date); END$$");
         assertAnswer("7", "SELECT DAYOFWEEK('2024-01-07'::date)");
         assertAnswer("Statement executed successfully.", "ALTER SESSION SET TIMEZONE = 'UTC'");
-        answer("EXECUTE IMMEDIATE $$BEGIN ALTER SESSION SET TIMEZONE = 'Asia/Tokyo'; RETURN '2024-01-01 00:00:00 "
-            + "+00:00'::timestamp_tz::timestamp_ltz::varchar; END$$");
-        answer("SELECT '2024-01-01 00:00:00 +00:00'::timestamp_tz::timestamp_ltz::varchar");
+        assertEngineListing("<TIME>",
+            "EXECUTE IMMEDIATE $$BEGIN ALTER SESSION SET TIMEZONE = 'Asia/Tokyo'; RETURN '2024-01-01 00:00:00 "
+                + "+00:00'::timestamp_tz::timestamp_ltz::varchar; END$$");
+        assertEngineListing("<TIME>", "SELECT '2024-01-01 00:00:00 +00:00'::timestamp_tz::timestamp_ltz::varchar");
         assertAnswer("31/01/2024",
             "EXECUTE IMMEDIATE $$BEGIN ALTER SESSION SET DATE_OUTPUT_FORMAT = 'DD/MM/YYYY'; RETURN "
                 + "'2024-01-31'::date::varchar; END$$");

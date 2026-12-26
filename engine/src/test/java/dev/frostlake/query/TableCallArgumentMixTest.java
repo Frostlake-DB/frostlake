@@ -28,21 +28,21 @@ public class TableCallArgumentMixTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTableFunctionsArgumentsAreNamedOrPositional() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x INT) RETURNS INT AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION pick(x VARCHAR) RETURNS VARCHAR AS 'x'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, v VARIANT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', PARSE_JSON('[1,2]')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pa(a INT, b VARCHAR) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END;'");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | illegal mixing of named and positional "
@@ -66,26 +66,28 @@ public class TableCallArgumentMixTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 20 | illegal mixing of named and positional "
                 + "arguments for function TOV",
             "SELECT v FROM TABLE(\"TOV\"(a => 1, 'x'))");
-        answer(
-            "SELECT * FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[1]'), 'x'))");
+        assertEngineAnswer("", "SELECT * FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[1]'), 'x'))");
         assertAnswer(
             "1|null|[0]|0|1|[1]",
             "SELECT * FROM TABLE(FLATTEN(PARSE_JSON('[1]'), PATH => ''))");
-        answer(
+        assertEngineAnswer(
+            "1|null|null|null|null|null",
             "SELECT * FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[1]'), 'x', OUTER => TRUE))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function "
+                + "[SPLIT_TO_TABLE] unexpected argument [X] at position 1,",
             "SELECT * FROM TABLE(SPLIT_TO_TABLE(x => 'a', ','))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | invalid argument for function "
                 + "[SPLIT_TO_TABLE] unexpected argument [Y] at position 2,",
             "SELECT * FROM TABLE(SPLIT_TO_TABLE('a', y => ','))");
-        answer(
-            "SELECT * FROM t1, LATERAL FLATTEN(INPUT => t1.v, 'x')");
+        assertEngineAnswer("", "SELECT * FROM t1, LATERAL FLATTEN(INPUT => t1.v, 'x')");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 24 | illegal mixing of named and positional "
                 + "arguments for function TOV",
             "SELECT * FROM t1, TABLE(tov(a => t1.c, 'x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unknown table function NOSUCHTF",
             "SELECT * FROM TABLE(nosuchtf(a => 1, 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 5 | illegal mixing of named and positional "
@@ -145,48 +147,49 @@ public class TableCallArgumentMixTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theMixIsRefusedInEitherOrderAndAfterLateral() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f2() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION jsf() RETURNS FLOAT LANGUAGE JAVASCRIPT AS 'return 1;'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, v VARIANT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', PARSE_JSON('[1,2]'), TRUE");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 27 | missing required argument [INPUT] for "
+                + "function [FLATTEN]",
             "SELECT COUNT(*) FROM TABLE(FLATTEN(PATH => '', PARSE_JSON('[1]')))");
-        answer(
-            "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[1]'), ''))");
-        answer(
-            "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[1,2]}'), 'a'))");
-        answer(
-            "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[1,2]}'), 'a', TRUE))");
-        answer(
-            "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[]}'), 'a', TRUE))");
-        answer(
-            "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[]}'), 'a', FALSE))");
-        answer(
-            "SELECT COUNT(*) FROM TABLE(FLATTEN(PARSE_JSON('{\"a\":[1,2]}'), PATH => 'a', TRUE))");
-        answer(
+        assertEngineAnswer("1", "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[1]'), ''))");
+        assertEngineAnswer("2", "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[1,2]}'), 'a'))");
+        assertEngineAnswer("2", "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[1,2]}'), 'a', TRUE))");
+        assertEngineAnswer("1", "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[]}'), 'a', TRUE))");
+        assertEngineAnswer("0", "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[]}'), 'a', FALSE))");
+        assertEngineAnswer("2", "SELECT COUNT(*) FROM TABLE(FLATTEN(PARSE_JSON('{\"a\":[1,2]}'), PATH => 'a', TRUE))");
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [VARCHAR(1)] for parameter '3'",
             "SELECT COUNT(*) FROM TABLE(FLATTEN(PARSE_JSON('{\"a\":[1,2]}'), OUTER => TRUE, 'a'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [VARCHAR(1)] for parameter '3'",
             "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[1,2]}'), PATH => 'a', 'b'))");
-        answer(
+        // Must answer; what it answers is left open, as the account's answer is not known.
+        engine.execute(
             "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('{\"a\":[1,2]}'), 'a', PATH => 'a'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 27 | too many arguments for function [FLATTEN] "
+                + "expected 5, got 6",
             "SELECT COUNT(*) FROM TABLE(FLATTEN(INPUT => PARSE_JSON('[1]'), 'x', TRUE, TRUE, 'ARRAY', 6))");
-        answer(
-            "SELECT COUNT(*) FROM t1, LATERAL FLATTEN(INPUT => t1.v, '')");
-        answer(
-            "SELECT COUNT(*) FROM t1, LATERAL FLATTEN(INPUT => t1.v, '', TRUE)");
+        assertEngineAnswer("2", "SELECT COUNT(*) FROM t1, LATERAL FLATTEN(INPUT => t1.v, '')");
+        assertEngineAnswer("2", "SELECT COUNT(*) FROM t1, LATERAL FLATTEN(INPUT => t1.v, '', TRUE)");
         assertAnswer(
             "2",
             "SELECT COUNT(*) FROM TABLE(SPLIT_TO_TABLE('a,b', ','))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 27 | invalid argument for function "
+                + "[STRTOK_SPLIT_TO_TABLE] unexpected argument [X] at position 1,",
             "SELECT COUNT(*) FROM TABLE(STRTOK_SPLIT_TO_TABLE(x => 'a b', ' '))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 27 | illegal mixing of named and positional "

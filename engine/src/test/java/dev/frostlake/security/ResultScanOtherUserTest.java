@@ -24,6 +24,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -96,6 +97,16 @@ public class ResultScanOtherUserTest {
         assertEquals("Statement " + queryId + " not found",
             refusal("SELECT * FROM TABLE(RESULT_SCAN('" + queryId + "'))"));
         assertEquals("Statement " + queryId + " not found", refusal("DESCRIBE RESULT '" + queryId + "'"));
+    }
+
+    /** The text of a statement is given out by its ID to the user who ran it, and to nobody else. */
+    @Test
+    public void theTextOfAnotherUsersStatementIsNotReadByItsId() {
+        engine.execute("SELECT * FROM d1.s1.t");
+        final String queryId = lastQueryId();
+        assertEquals("SELECT * FROM d1.s1.t", engine.getQueryResultCache().getSql(queryId));
+        as("u1", "r1");
+        assertNull(engine.getQueryResultCache().getSql(queryId));
     }
 
     @Test

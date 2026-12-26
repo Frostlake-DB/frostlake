@@ -32,7 +32,7 @@ public class IcebergTimeScaleParameterTest extends MeasuredCellsTestSupport {
     @Test
     public void theScaleIsSixUnderEitherValue() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE ICEBERG TABLE nf_ice (a INT)");
             assertAnswer(
                 "ICEBERG_TIMESTAMP_DEFAULT_PRECISION|6|6||Default precision for iceberg timestamps when no "
@@ -209,16 +209,16 @@ public class IcebergTimeScaleParameterTest extends MeasuredCellsTestSupport {
                     + "precision is specified. Valid values are 6 (microseconds) and 9 (nanoseconds).|NUMBER",
                 "SHOW PARAMETERS LIKE 'ICEBERG_TIMESTAMP_DEFAULT_PRECISION'");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET ICEBERG_TIMESTAMP_DEFAULT_PRECISION");
         }
     }
 
     @Test
     public void aSessionsParameterIsNoPropertyOfTheTable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE ICEBERG TABLE nf_ice (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE nf_p (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | cannot set parameter 'TIMEZONE' at 'ICEBERG_TABLE'",

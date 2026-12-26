@@ -45,10 +45,10 @@ final class LateralCallRanges {
      */
     LateralCallRanges(final Table shape) {
         this.shape = shape;
-        final int width = shape.getColumns().size();
+        final int width = shape.columnCount();
         this.planned = new ValueRange[width];
         for (int i = 0; i < width; i++) {
-            planned[i] = shape.getColumns().get(i).getValueRange();
+            planned[i] = shape.columnsView().get(i).getValueRange();
         }
         this.united = new ValueRange[width];
         this.unknown = new boolean[width];
@@ -72,7 +72,7 @@ final class LateralCallRanges {
      * @param rows the rows the call answered
      */
     void add(final Table call, final List<Row> rows) {
-        if (call == null || call.getColumns().size() != united.length) {
+        if (call == null || call.columnCount() != united.length) {
             for (int i = 0; i < unknown.length; i++) {
                 unknown[i] = true;
             }
@@ -81,7 +81,33 @@ final class LateralCallRanges {
         called = true;
         for (int i = 0; i < united.length; i++) {
             final ValueRange range = onlyNulls(rows, i) ? ValueRange.EMPTY.withNullable(true)
-                : call.getColumns().get(i).getValueRange();
+                : call.columnsView().get(i).getValueRange();
+            if (range == null) {
+                unknown[i] = true;
+            } else {
+                united[i] = united[i] == null ? range : united[i].union(range);
+            }
+        }
+    }
+
+    /**
+     * Adds the columns of one call whose rows were not kept apart: as {@link #add(Table, List)}, told for each
+     * column whether a row of the call holds a value there.
+     *
+     * @param call       the relation the call answered
+     * @param holdsValue for each column, whether a row of the call holds a value in it
+     */
+    void add(final Table call, final boolean[] holdsValue) {
+        if (call == null || call.columnCount() != united.length || holdsValue.length != united.length) {
+            for (int i = 0; i < unknown.length; i++) {
+                unknown[i] = true;
+            }
+            return;
+        }
+        called = true;
+        for (int i = 0; i < united.length; i++) {
+            final ValueRange range = !holdsValue[i] ? ValueRange.EMPTY.withNullable(true)
+                : call.columnsView().get(i).getValueRange();
             if (range == null) {
                 unknown[i] = true;
             } else {
@@ -102,11 +128,11 @@ final class LateralCallRanges {
      * @param typed the relation the typing answered
      */
     void addTyped(final Table typed) {
-        if (!called || typed.getColumns().size() != united.length) {
+        if (!called || typed.columnCount() != united.length) {
             return;
         }
         for (int i = 0; i < united.length; i++) {
-            final ValueRange range = typed.getColumns().get(i).getValueRange();
+            final ValueRange range = typed.columnsView().get(i).getValueRange();
             if (unknown[i] || united[i] == null || range == null || range.isEmpty() || range.getMin() == null
                     || range.getMax() == null) {
                 continue;
@@ -143,7 +169,7 @@ final class LateralCallRanges {
             return;
         }
         for (int i = 0; i < united.length; i++) {
-            shape.getColumns().get(i).setValueRange(called && !unknown[i] && united[i] != null ? united[i]
+            shape.columnsView().get(i).setValueRange(called && !unknown[i] && united[i] != null ? united[i]
                 : planned[i]);
         }
     }

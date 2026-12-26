@@ -21,6 +21,7 @@ import dev.frostlake.executor.ClonePoint;
 import dev.frostlake.executor.ClusteringKeySpelling;
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.DynamicTableRefreshOutcome;
+import dev.frostlake.executor.EngineDemand;
 import dev.frostlake.executor.ExpressionColumns;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.ParseTreeText;
@@ -31,6 +32,8 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.WrittenInteger;
+import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
 import dev.frostlake.metastore.DroppedObject;
@@ -49,6 +52,7 @@ import dev.frostlake.metastore.model.ContainerType;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.Function;
+import dev.frostlake.metastore.model.IcebergTableMetadata;
 import dev.frostlake.metastore.model.MaterializedView;
 import dev.frostlake.metastore.model.ObjectParameters;
 import dev.frostlake.metastore.model.Parameter;
@@ -72,6 +76,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.metastore.model.WarehouseState;
+import dev.frostlake.parser.ClauseWords;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.storage.ResultSet;
@@ -82,6 +87,7 @@ import dev.frostlake.storage.TableStorage;
 import dev.frostlake.storage.TableVersion;
 import dev.frostlake.stream.StreamManager;
 import dev.frostlake.task.TaskScheduler;
+import dev.frostlake.transaction.StaleComputation;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
@@ -243,6 +249,8 @@ public class DDLCommandHandler implements CommandHandler {
             // Live-verified Snowflake rejection, for every object type.
             throw new RuntimeException(SqlCompilationError.of("options IF NOT EXISTS and OR REPLACE are incompatible."));
         }
+        // A database's, a schema's or a sequence's property written twice is refused before anything is resolved.
+        WrittenPropertyRepeats.require(ctx);
         // A template's query must read a table function, which is judged ahead of the properties (live-verified).
         if (ctx.TABLE() != null && ctx.TEMPLATE() != null) {
             CreateTableHandler.requireTemplateTableFunction(ctx);
@@ -250,8 +258,11 @@ public class DDLCommandHandler implements CommandHandler {
         // A table's properties are judged first of all: before its name, and before an Iceberg table's column types;
         // an event table's too.
         if (ctx.TABLE() != null && ctx.DYNAMIC() == null && ctx.STREAM() == null) {
+            // What an interactive table must be written with is judged ahead of a table's properties.
+            InteractiveTables.requireCreatable(ctx, catalog);
             CreatedObjectProperties.requireTableProperties(ctx);
         }
+        CreateTableHandler.refuseIndexOutsideHybrid(ctx);
         // An Iceberg table's column types are judged before anything else the statement names (live-verified).
         if (ctx.ICEBERG() != null && ctx.TABLE() != null) {
             IcebergColumnTypes.validate(ctx.columnList(), columnParser);
@@ -259,6 +270,7 @@ public class DDLCommandHandler implements CommandHandler {
         requireExactContainer(ctx);
 
         try {
+            refuseHiddenName(ctx);
             if (ctx.ALERT() != null) {
                 return new AlertCommandHandler(queryExecutor).create(ctx, ifNotExists);
             }
@@ -279,6 +291,9 @@ public class DDLCommandHandler implements CommandHandler {
             } else if (ctx.DYNAMIC() != null && ctx.TABLE() != null
                     && (ctx.dynamicTableOptions() != null || ctx.CLONE() != null)) {
                 return relationalHandler.handleCreateDynamicTable(ctx, ifNotExists);
+            } else if (InteractiveDynamicTables.createsOne(ctx)) {
+                return new InteractiveDynamicTables(this, relationalHandler, createTableHandler, queryExecutor)
+                    .create(ctx, ifNotExists);
             } else if (ctx.TABLE() != null) {
                 return createTableHandler.handleCreateTable(ctx, ifNotExists);
             } else if (ctx.VIEW() != null && ctx.MATERIALIZED() == null) {
@@ -335,12 +350,107 @@ public class DDLCommandHandler implements CommandHandler {
             } else if (ctx.ROLE() != null) {
                 return securityHandler.handleCreateRole(ctx, ifNotExists);
             }
+        } catch (final StaleComputation stale) {
+            // No failure: the statement runs again (see ScriptedRequest#publish).
+            throw stale;
         } catch (final RuntimeException e) {
             logger.error("Error in CREATE statement", e);
             throw e;
         }
 
         return null;
+    }
+
+    /**
+     * A name an object the session does not know holds is refused before anything else of the CREATE is asked (see
+     * {@link QueryExecutor#refuseHiddenName}); a function's and a procedure's by their own handler, by signature.
+     */
+    private void refuseHiddenName(final FrostlakeParser.CreateStatementContext ctx) {
+        final String kind = createdKind(ctx);
+        if (kind == null) {
+            return;
+        }
+        final FrostlakeParser.ObjectNameContext created = QueryExecutor.createdName(ctx);
+        final String[] written = created != null ? queryExecutor.resolveObjectNameParts(created)
+            : ctx.qualifiedName() != null ? ParseTreeText.qualifiedNameParts(ctx.qualifiedName()) : null;
+        // OR REPLACE and IF NOT EXISTS ask the privilege to create a policy, a stream or a task before they look at the
+        // name; a plain CREATE of any kind is refused for the name first.
+        final boolean plain = ctx.or_replace() == null && ctx.or_alter() == null && ctx.if_not_exists() == null;
+        final boolean privilegeFirst = !plain
+            && (kind.endsWith("_POLICY") || "STREAM".equals(kind) || "TASK".equals(kind));
+        queryExecutor.refuseHiddenName(kind, written, TemporaryObjectStatements.isTemporary(ctx),
+            privilegeFirst ? Privilege.valueOf("CREATE_" + kind) : null);
+    }
+
+    /**
+     * The kind a CREATE makes, as privileges record it, or null for a routine, an object of no schema and a tag, whose
+     * name answers for itself (live-verified). Asked in the order {@link #handleCreateStatement} tells them apart.
+     */
+    private static String createdKind(final FrostlakeParser.CreateStatementContext ctx) {
+        if (ctx.ALERT() != null) {
+            return "ALERT";
+        }
+        if (ctx.DBT() != null || ctx.DATABASE() != null || ctx.FUNCTION() != null || ctx.PROCEDURE() != null
+                || ctx.GIT() != null || ctx.SCHEMA() != null && ctx.STREAM() == null) {
+            return null;
+        }
+        if (ctx.SEMANTIC() != null) {
+            return "SEMANTIC_VIEW";
+        }
+        if (ctx.STREAM() != null) {
+            return "STREAM";
+        }
+        if (ctx.EVENT() != null) {
+            return "EVENT_TABLE";
+        }
+        if (ctx.DYNAMIC() != null && ctx.TABLE() != null) {
+            return "DYNAMIC_TABLE";
+        }
+        if (ctx.TABLE() != null) {
+            return "TABLE";
+        }
+        if (ctx.VIEW() != null) {
+            return ctx.MATERIALIZED() == null ? "VIEW" : "MATERIALIZED_VIEW";
+        }
+        if (ctx.TASK() != null) {
+            return "TASK";
+        }
+        if (ctx.PIPE() != null) {
+            return "PIPE";
+        }
+        if (ctx.SEQUENCE() != null) {
+            return "SEQUENCE";
+        }
+        if (ctx.CORTEX() != null) {
+            return "CORTEX_SEARCH_SERVICE";
+        }
+        if (ctx.STAGE() != null) {
+            return "STAGE";
+        }
+        if (ctx.FILE() != null && ctx.FORMAT() != null) {
+            return "FILE_FORMAT";
+        }
+        return ctx.POLICY() != null ? createdPolicyKind(ctx) : ctx.CONTACT() != null ? "CONTACT" : null;
+    }
+
+    /** The kind of policy a CREATE … POLICY makes, as privileges record it. */
+    private static String createdPolicyKind(final FrostlakeParser.CreateStatementContext ctx) {
+        if (ctx.ROW() != null) {
+            return "ROW_ACCESS_POLICY";
+        }
+        if (ctx.MASKING() != null) {
+            return "MASKING_POLICY";
+        }
+        if (ctx.PROJECTION() != null) {
+            return "PROJECTION_POLICY";
+        }
+        if (ctx.AGGREGATION() != null) {
+            return "AGGREGATION_POLICY";
+        }
+        if (ctx.JOIN() != null) {
+            return "JOIN_POLICY";
+        }
+        return ctx.PRIVACY() != null ? "PRIVACY_POLICY" : ctx.lifecycle != null ? "STORAGE_LIFECYCLE_POLICY" : null;
     }
 
     /**
@@ -601,6 +711,9 @@ public class DDLCommandHandler implements CommandHandler {
                 throw new RuntimeException(SqlCompilationError.doesNotExist("Dynamic table", sourceQualified));
             }
             sourceDynamicTable = sourceSchema.getDynamicTable(sourceObjectName);
+            if (sourceDynamicTable.isInteractive()) {
+                throw new RuntimeException(InteractiveTables.refusal("CREATE STREAM", sourceObjectName));
+            }
             // A table its every refresh rewrites whole has no changes to track, append-only or not (live-verified).
             if (sourceDynamicTable.refreshesFull()) {
                 throw new RuntimeException("Change tracking is not supported on dynamic tables with 'FULL' REFRESH_MODE"
@@ -612,6 +725,10 @@ public class DDLCommandHandler implements CommandHandler {
         } else if (sourceType == StreamSourceType.TABLE) {
             if (kind.EVENT() != null && !sourceSchema.hasTable(sourceObjectName)) {
                 throw new RuntimeException(SqlCompilationError.doesNotExist("Event table", sourceQualified));
+            }
+            if (!sourceSchema.hasTable(sourceObjectName)
+                    && InteractiveDynamicTables.holds(sourceSchema, sourceObjectName)) {
+                throw new RuntimeException(InteractiveTables.refusal("CREATE STREAM", sourceObjectName));
             }
             if (!sourceSchema.hasTable(sourceObjectName) && sourceSchema.hasDynamicTable(sourceObjectName)) {
                 throw new RuntimeException(SqlCompilationError.objectOfOtherType("DYNAMIC_TABLE", "TABLE"));
@@ -633,9 +750,16 @@ public class DDLCommandHandler implements CommandHandler {
             if (kind.EVENT() != null && !table.isEventTable()) {
                 throw new RuntimeException(SqlCompilationError.objectOfOtherType("TABLE", "EVENT_TABLE"));
             }
+            if (table.isInteractive()) {
+                // An interactive table takes no stream (documented).
+                throw new RuntimeException(InteractiveTables.refusal("CREATE STREAM", table));
+            }
+            // An Iceberg table an external catalog manages has no rows here for a stream to follow.
+            IcebergTableMetadata.requireReadable(table);
             // A stream reads its table: SELECT on it is asked of the role that creates the stream.
-            queryExecutor.requirePrivilege(Privilege.SELECT, "TABLE",
-                new String[] {sourceSchema.getDatabaseName(), sourceSchema.getName(), table.getName()}, null);
+            queryExecutor.requirePrivilege(Privilege.SELECT, "TABLE", writtenSourceParts.length == 1
+                ? QualifiedName.join(table.getName())
+                : QualifiedName.join(sourceSchema.getDatabaseName(), sourceSchema.getName(), table.getName()), "Table");
             if (!table.isChangeTracking()) {
                 queryExecutor.requireChangeTrackingAllowed(
                     new String[] {sourceSchema.getDatabaseName(), sourceSchema.getName(), table.getName()});
@@ -681,7 +805,7 @@ public class DDLCommandHandler implements CommandHandler {
                 + "Iceberg tables with an external catalog integration.");
         }
         if (sourceView != null) {
-            requireViewStreamSource(sourceView, sourceSchema, viewBaseTables);
+            requireViewStreamSource(sourceView, sourceSchema, writtenSourceParts.length == 1, viewBaseTables);
         }
 
         try {
@@ -731,7 +855,13 @@ public class DDLCommandHandler implements CommandHandler {
                 start.forDynamicTable(stream, sourceSchema, sourceDynamicTable, ctx.streamPoint(), showInitialRows);
             } else if (sourceView != null) {
                 // A stream on a view turns change tracking on for the view, for the views below it and for the
-                // tables it reads (live-verified), each read where the view lives.
+                // tables it reads (live-verified), each read where the view lives. A table of another database is
+                // read there meanwhile by its queries: a statement that holds its own database alone takes the
+                // engine before it changes anything.
+                if (readsAnotherDatabase(StreamSources.viewBases(catalog, sourceSchema, viewBaseTables),
+                        queryExecutor.viewStreamInnerViews(sourceView, sourceSchema), sourceSchema.getDatabaseName())) {
+                    EngineDemand.demand();
+                }
                 sourceView.setChangeTracking(true);
                 for (final View inner : queryExecutor.viewStreamInnerViews(sourceView, sourceSchema)) {
                     inner.setChangeTracking(true);
@@ -749,7 +879,7 @@ public class DDLCommandHandler implements CommandHandler {
                 start.forView(stream, viewBaseTables, ctx.streamPoint(), showInitialRows);
             }
             if (orReplace) {
-                queryExecutor.requireOwnership("STREAM", streamParts, null);
+                queryExecutor.requireOwnershipToReplace("STREAM", streamParts);
                 // OR REPLACE replaces the stream of EXACTLY this name: "s" and S are two streams.
                 if (schema.hasStreamExact(streamName)) {
                     schema.dropStream(streamName);
@@ -777,11 +907,14 @@ public class DDLCommandHandler implements CommandHandler {
      *
      * @param view       the view
      * @param home       the schema the view lives in
+     * @param bare       whether the statement writes the view's name alone, as a refusal of a hidden one spells it
      * @param baseTables the names of the tables the view reads, as its query writes them
      */
-    private void requireViewStreamSource(final View view, final Schema home, final List<String> baseTables) {
+    private void requireViewStreamSource(final View view, final Schema home, final boolean bare,
+                                         final List<String> baseTables) {
         final String[] viewParts = {home.getDatabaseName(), home.getName(), view.getName()};
-        queryExecutor.requirePrivilege(Privilege.SELECT, "VIEW", viewParts, null);
+        queryExecutor.requirePrivilege(Privilege.SELECT, "VIEW", bare ? QualifiedName.join(view.getName())
+            : QualifiedName.join(viewParts), "View");
         if (!view.isChangeTracking()) {
             queryExecutor.requireChangeTrackingAllowed(viewParts);
         }
@@ -836,8 +969,26 @@ public class DDLCommandHandler implements CommandHandler {
         throw new RuntimeException("Unsupported ALTER target in handleAlterStatement");
     }
 
+    /** Whether an ALTER sets a routine's packages, of its own or of its artifact repository. */
+    private static boolean altersPackages(final FrostlakeParser.RoutineAlterActionContext action) {
+        if (action.packagesClause() != null) {
+            return true;
+        }
+        for (final FrostlakeParser.RoutineSetPropertyContext property : action.routineSetProperty()) {
+            if (!property.identifier().isEmpty()
+                    && ClauseWords.isWord(property.identifier(0).getStart(), "ARTIFACT_REPOSITORY_PACKAGES")) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     private Object handleAlterRoutine(final FrostlakeParser.AlterStatementContext ctx, final boolean isFunction) {
         requireSignatureForm(ctx);
+        if (altersPackages(ctx.routineAlterAction())) {
+            throw new RuntimeException("Unsupported feature 'ALTER " + (isFunction ? "FUNCTION" : "PROCEDURE")
+                + " SET PACKAGES'.");
+        }
         // A secrets list naming a variable twice is refused before the routine is looked up.
         for (final FrostlakeParser.RoutineSetPropertyContext property
                 : ctx.routineAlterAction().routineSetProperty()) {
@@ -870,6 +1021,11 @@ public class DDLCommandHandler implements CommandHandler {
             final String newSimple = newParts[newParts.length - 1];
             final Schema destination = renameDestination(schema, newParts, isFunction);
             destination.requireCreatable(isFunction ? Privilege.CREATE_FUNCTION : Privilege.CREATE_PROCEDURE);
+            if (isFunction) {
+                queryExecutor.refuseHiddenFunction(destination, newSimple, ((Function) routine).getParameters());
+            } else {
+                queryExecutor.refuseHiddenProcedure(destination, newSimple, ((Procedure) routine).getParameters());
+            }
             // A routine of that name already carrying this signature holds it, the routine itself
             // included: live refuses ALTER FUNCTION f() RENAME TO f (live-verified).
             if (isFunction
@@ -1046,7 +1202,7 @@ public class DDLCommandHandler implements CommandHandler {
                 new RoutineEnvironments(catalog, queryExecutor).integrations(property.routineIntegrationList()));
             return;
         }
-        final String name = getText(property.identifier()).toUpperCase(Locale.ROOT);
+        final String name = getText(property.identifier(0)).toUpperCase(Locale.ROOT);
         if ("COMMENT".equals(name) && property.literal() != null
                 && property.literal().DOLLAR_QUOTED_STRING() != null) {
             // A comment written between dollar signs is the comment all the same.
@@ -1056,6 +1212,12 @@ public class DDLCommandHandler implements CommandHandler {
         }
         RoutineParameters.requireLevel(name, isFunction);
         requireRoutineProperty(name, isFunction);
+        if (property.literal() == null) {
+            // A word: a level's name, or the reserved word ALL.
+            RoutineParameters.setWord(ownParametersOf(routine, isFunction), name,
+                property.valueWord != null ? property.valueWord.getText() : property.valueName.getText());
+            return;
+        }
         RoutineParameters.set(ownParametersOf(routine, isFunction), name, property.literal());
     }
 
@@ -1248,16 +1410,16 @@ public class DDLCommandHandler implements CommandHandler {
             : target.length == 2 ? target[0] : catalog.getCurrentSchema();
         final String newName = target[target.length - 1];
         final Schema destination = catalog.getDatabase(targetDatabase).getSchema(targetSchema);
-        queryExecutor.requireCreatePrivilege(Privilege.CREATE_DYNAMIC_TABLE, "SCHEMA",
-            new String[] {targetDatabase, targetSchema});
+        queryExecutor.refuseHiddenName("DYNAMIC_TABLE", destination, target, false, null);
+        queryExecutor.requireCreatePrivilege(dt.isInteractive() ? Privilege.CREATE_INTERACTIVE_TABLE
+            : Privilege.CREATE_DYNAMIC_TABLE, "SCHEMA", new String[] {targetDatabase, targetSchema});
         if (destination.relationKindOf(newName) != null) {
             throw namedAsWritten(new NameTakenException(SqlCompilationError.of(
                 "Object '" + SqlIdentifiers.spellCanonical(newName) + "' already exists.")), target);
         }
         final String was = schema.getDatabaseName() + "." + schema.getName() + "." + dt.getName();
         final List<Stream> streams = queryExecutor.getStreamManager() == null ? new ArrayList<Stream>()
-            : queryExecutor.getStreamManager().streamsOver(schema.getDatabaseName(), StreamSourceType.DYNAMIC_TABLE,
-                was);
+            : queryExecutor.getStreamManager().streamsOver(StreamSourceType.DYNAMIC_TABLE, was);
         final String grantedBefore = schema.qualifiedName(dt.getName());
         if (destination != schema) {
             dt.keepDefinitionHome(schema.getDatabaseName(), schema.getName());
@@ -1365,6 +1527,9 @@ public class DDLCommandHandler implements CommandHandler {
     }
 
     public void alterDynamicTableAsTable(final DynamicTable dt, final FrostlakeParser.TableActionContext action) {
+        if (dt.isInteractive()) {
+            InteractiveTables.refuseColumnChange(dt.getName(), action);
+        }
         if (action.SWAP() != null) {
             throw new RuntimeException(SqlCompilationError.objectOfOtherType("TABLE", "DYNAMIC_TABLE"));
         }
@@ -1388,7 +1553,8 @@ public class DDLCommandHandler implements CommandHandler {
             throw new RuntimeException("Cannot rename column '" + SqlIdentifiers.canonical(action.identifier(0))
                 + "' which belongs to a clustering key\n");
         } else {
-            throw new RuntimeException(SqlCompilationError.objectOfOtherType("DYNAMIC_TABLE", "TABLE"));
+            throw new RuntimeException(SqlCompilationError.objectOfOtherType(
+                dt.isInteractive() ? "INTERACTIVE_TABLE" : "DYNAMIC_TABLE", "TABLE"));
         }
         dt.markDdl(catalog.currentUserForDdl());
     }
@@ -1429,6 +1595,10 @@ public class DDLCommandHandler implements CommandHandler {
             throw new RuntimeException(SqlCompilationError.objectOfOtherType("TABLE", "DYNAMIC_TABLE"));
         }
         final DynamicTable dt = schema.getDynamicTable(dtName);
+        if (dt.isInteractive()) {
+            // An interactive table that refreshes itself is altered under its own kind.
+            throw new RuntimeException(SqlCompilationError.objectOfOtherType("INTERACTIVE_TABLE", "DYNAMIC_TABLE"));
+        }
 
         if (action.RECLUSTER() != null) {
             // Only a table with a clustering key reclusters, as for a plain table.
@@ -1448,21 +1618,13 @@ public class DDLCommandHandler implements CommandHandler {
             swapDynamicTables(schema, dt, action.qualifiedName());
             logger.trace("Swapped dynamic table {} with {}", qn, getText(action.qualifiedName()));
         } else if (action.SUSPEND() != null) {
-            dt.setState(State.SUSPENDED);
-            dt.setSchedulingState("SUSPENDED");
-            dt.setLastSuspendedOn(StatementClock.instant());
+            schedule(dt, false);
             logger.trace("Suspended dynamic table: {}", qn);
         } else if (action.RESUME() != null) {
-            dt.setState(State.RUNNING);
-            dt.setSchedulingState("ACTIVE");
-            dt.setLastSuspendedOn(null);
+            schedule(dt, true);
             logger.trace("Resumed dynamic table: {}", qn);
         } else if (action.REFRESH() != null) {
-            // What the refresh holds is what a listing counts from now on, and what the next refresh compares.
-            final DynamicTableRefreshOutcome outcome = queryExecutor.refreshDynamicTableManually(schema, dt);
-            final long[] changed = outcome.getChanged();
-            logger.trace("Refreshed dynamic table: {}", qn);
-            return refreshResult(schema.qualifiedName(dt.getName()), changed, outcome.getRefreshedCount());
+            return refresh(schema, dt);
         } else if (action.SET() != null) {
             for (final FrostlakeParser.DynamicTableSettingContext setting : action.dynamicTableSetting()) {
                 applyDynamicTableSetting(dt, setting);
@@ -1475,12 +1637,37 @@ public class DDLCommandHandler implements CommandHandler {
         return null;
     }
 
+    /** Resumes or suspends a dynamic table's refreshes on the schedule. */
+    void schedule(final DynamicTable dt, final boolean resumed) {
+        dt.setState(resumed ? State.RUNNING : State.SUSPENDED);
+        dt.setSchedulingState(resumed ? "ACTIVE" : "SUSPENDED");
+        dt.setLastSuspendedOn(resumed ? null : StatementClock.instant());
+    }
+
+    /**
+     * Refreshes a dynamic table by hand, the tables it reads first, and answers what the statement does.
+     *
+     * @param schema the table's schema
+     * @param dt     the table
+     * @return the statement's row (see {@link #refreshResult})
+     */
+    ResultSet refresh(final Schema schema, final DynamicTable dt) {
+        // What the refresh holds is what a listing counts from now on, and what the next refresh compares.
+        final DynamicTableRefreshOutcome outcome = queryExecutor.refreshDynamicTableManually(schema, dt);
+        logger.trace("Refreshed dynamic table: {}", dt.getName());
+        // The table refreshed is the one the statement names, which a swap may have made another meanwhile.
+        return refreshResult(schema.qualifiedName(outcome.getRefreshed().getName()), outcome.getChanged(),
+            outcome.getRefreshedCount(), outcome.getRefreshed().getLastRefreshedTime());
+    }
+
     /**
      * What ALTER DYNAMIC TABLE … REFRESH answers: the table, what the refresh changed — {@code No new data}, or
      * the rows it inserted, copied and deleted — how many dynamic tables it refreshed, and the moment its data is as
-     * of.
+     * of: the statement's instant, or for a table refreshed after the statement let the engine go for a refresh
+     * before it, the moment that refresh looked at its input.
      */
-    private static ResultSet refreshResult(final String name, final long[] changed, final int refreshedCount) {
+    private static ResultSet refreshResult(final String name, final long[] changed, final int refreshedCount,
+                                           final Instant dataTime) {
         final List<ResultSetColumn> columns = Arrays.asList(
             new ResultSetColumn("dt_name", StringType.VARCHAR),
             new ResultSetColumn("statistics", StringType.VARCHAR),
@@ -1490,7 +1677,7 @@ public class DDLCommandHandler implements CommandHandler {
             + ",\"copiedRows\":" + changed[1] + ",\"deletedRows\":" + changed[2] + "}";
         final List<Row> rows = new ArrayList<>();
         rows.add(new Row(Arrays.<Object>asList(name, statistics, Long.valueOf(refreshedCount),
-            ShowResultHelpers.createdOn(StatementClock.instant()))));
+            ShowResultHelpers.createdOn(dataTime != null ? dataTime : StatementClock.instant()))));
         return new ResultSet(columns, rows);
     }
 
@@ -1503,6 +1690,8 @@ public class DDLCommandHandler implements CommandHandler {
         final String[] otherParts = qualifiedNameParts(otherName);
         final Schema otherSchema = dynamicTableSchema(otherParts);
         final DynamicTable other = otherSchema.getDynamicTable(otherParts[otherParts.length - 1]);
+        // The swap needs OWNERSHIP of both dynamic tables (documented); the altered one's is asked by the caller.
+        queryExecutor.requireOwnership("DYNAMIC_TABLE", otherParts, null);
         if (other == dt) {
             return;
         }
@@ -1537,7 +1726,7 @@ public class DDLCommandHandler implements CommandHandler {
             dt.setComment(ListValues.PROPERTY_LIST);
         } else if ("DATA_RETENTION_TIME_IN_DAYS".equals(name) && setting.INTEGER_LITERAL() != null
                 && setting.MINUS() == null) {
-            dt.setDataRetentionDays(Integer.parseInt(setting.INTEGER_LITERAL().getText()));
+            dt.setDataRetentionDays(WrittenInteger.ofParameter(setting.INTEGER_LITERAL().getText(), name));
         } else if (DynamicTableParameters.takes(name)) {
             DynamicTableParameters.set(dt, name, setting);
         } else {
@@ -1590,8 +1779,8 @@ public class DDLCommandHandler implements CommandHandler {
         }
         final FrostlakeParser.SequenceActionContext action = ctx.sequenceAction();
         if (action.RENAME() == null) {
-            queryExecutor.requirePrivilege(Privilege.MODIFY, "SEQUENCE",
-                new String[] {schema.getDatabaseName(), schema.getName(), sequence.getName()}, null);
+            queryExecutor.requireToAlter("SEQUENCE",
+                new String[] {schema.getDatabaseName(), schema.getName(), sequence.getName()});
         }
         if (CreatedObjectProperties.namesSequenceParameter(action)) {
             throw new RuntimeException(SqlAccessControlError.insufficientPrivileges("sequence", sequence.getName()));
@@ -1642,7 +1831,7 @@ public class DDLCommandHandler implements CommandHandler {
             if (option.START() != null) {
                 throw new RuntimeException(SqlCompilationError.of("invalid property 'SEQUENCE_START' for 'SEQUENCE'"));
             }
-            if (option.INCREMENT() != null && Long.parseLong(option.INTEGER_LITERAL().getText()) == 0) {
+            if (option.INCREMENT() != null && sequenceStep(option) == 0) {
                 throw new RuntimeException(
                     SqlCompilationError.of("invalid value '0' for property 'SEQUENCE_INCREMENT'"));
             }
@@ -1652,8 +1841,7 @@ public class DDLCommandHandler implements CommandHandler {
         }
         for (final FrostlakeParser.SequenceAlterOptionContext option : options) {
             if (option.INCREMENT() != null) {
-                final long value = Long.parseLong(option.INTEGER_LITERAL().getText());
-                sequence.setIncrement(option.MINUS() != null ? -value : value);
+                sequence.setIncrement(sequenceStep(option));
             } else if (option.NOORDER() != null) {
                 sequence.setOrder(false);
             } else if (option.propertyName() != null && option.parenOptionList() != null) {
@@ -1672,6 +1860,12 @@ public class DDLCommandHandler implements CommandHandler {
                 }
             }
         }
+    }
+
+    /** The step an ALTER SEQUENCE sets. */
+    private static long sequenceStep(final FrostlakeParser.SequenceAlterOptionContext option) {
+        return WrittenInteger.longOfProperty((option.MINUS() != null ? "-" : "") + option.INTEGER_LITERAL().getText(),
+            "SEQUENCE_INCREMENT");
     }
 
     /**
@@ -1705,6 +1899,7 @@ public class DDLCommandHandler implements CommandHandler {
         final String schemaName = target.length >= 2 ? target[target.length - 2] : catalog.getCurrentSchema();
         final Schema destination = catalog.databaseExact(database).schemaExact(schemaName);
         final String newName = target[target.length - 1];
+        queryExecutor.refuseHiddenName("SEQUENCE", destination, target, false, null);
         if (destination.hasSequenceExact(newName)) {
             final StringBuilder written = new StringBuilder();
             for (final String part : target) {
@@ -1828,31 +2023,20 @@ public class DDLCommandHandler implements CommandHandler {
                 + (ctx.SESSION() != null ? "SESSION" : ctx.AUTHENTICATION() != null ? "AUTHENTICATION" : "PACKAGES")
                 + "_POLICY'.");
         }
-        if (ctx.DYNAMIC() != null) {
+        if (ctx.ALERT() != null) {
+            // No dropped alert is kept either: a name an alert holds is taken, and any other is refused as the kind
+            // no UNDROP restores (live-verified).
             final String[] parts = undroppedParts(ctx);
-            final String name = QualifiedName.join(parts);
-            final String databaseName = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
-            final Schema schema = undropSchema(parts);
-            final String tableName = parts[parts.length - 1];
-            if (schema.hasDynamicTable(tableName)) {
+            final Schema owner = catalog.requireOwningSchema(QualifiedName.of(parts));
+            final String alertName = parts[parts.length - 1];
+            if (owner.hasAlertExact(alertName)) {
                 throw new RuntimeException(SqlCompilationError.of(
-                    "Object '" + SqlIdentifiers.spellCanonical(tableName) + "' already exists."));
+                    "Object '" + SqlIdentifiers.spellCanonical(alertName) + "' already exists."));
             }
-            final String key = "DYNAMIC TABLE:" + QualifiedName.key(databaseName, schema.getName(), tableName);
-            final DroppedObject dropped = catalog.takeDropped(key);
-            if (dropped == null || dropped.getObject() == null) {
-                throw new RuntimeException("Dynamic_table " + tableName + " did not exist or was purged.");
-            }
-            try {
-                schema.addDynamicTable((DynamicTable) dropped.getObject());
-            } catch (final RuntimeException taken) {
-                // Another kind holds the name: the dropped version stays for a later UNDROP.
-                catalog.recordDropped(key, dropped);
-                throw taken;
-            }
-            // UNDROP is a DDL: LAST_DDL and LAST_DDL_BY move to it.
-            ((DynamicTable) dropped.getObject()).markDdl(catalog.currentUserForDdl());
-            logger.trace("Undropped dynamic table: {}", name);
+            throw new RuntimeException("Unsupported feature 'UNDROP not supported for objects of type ALERT'.");
+        }
+        if (ctx.DYNAMIC() != null || ctx.TABLE() != null && ctx.ICEBERG() == null && restoresInteractive(ctx)) {
+            undropDynamicTable(undroppedParts(ctx), ctx.DYNAMIC() == null);
         } else if (ctx.TABLE() != null) {
             final String[] parts = undroppedParts(ctx);
             final String name = QualifiedName.join(parts);
@@ -1870,6 +2054,8 @@ public class DDLCommandHandler implements CommandHandler {
                 throw new RuntimeException("Table " + tableName + " did not exist or was purged.");
             }
             final Table table = (Table) dropped.getObject();
+            requireRestorable("TABLE", table, schema.qualifiedName(tableName), "TABLE:" + fqName, dropped, schema,
+                table.isSessionTemporary() ? null : Privilege.CREATE_TABLE);
             if (table.isSessionTemporary() && schema.tableExact(tableName) != null) {
                 // A session's temporary table comes back only to a name no table holds, a permanent one it hid
                 // included, as any table does (live-verified): the dropped version stays for a later UNDROP.
@@ -1910,6 +2096,12 @@ public class DDLCommandHandler implements CommandHandler {
                 throw NoCurrentDatabaseRefusal.forStatement();
             }
             final Database database = catalog.databaseExact(databaseName);
+            if (database != null && database.hasSchemaExact(schemaName)) {
+                // A schema of the name exists, and the restored one would replace it: refused before any dropped
+                // version is looked for, as for a database (live-verified).
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Object '" + SqlIdentifiers.spellCanonical(schemaName) + "' already exists."));
+            }
             final String key = "SCHEMA:" + QualifiedName.key(databaseName, schemaName);
             final DroppedObject dropped = catalog.takeDropped(key);
             if (dropped == null || dropped.getObject() == null) {
@@ -1917,9 +2109,12 @@ public class DDLCommandHandler implements CommandHandler {
             }
             final Schema restoredSchema = (Schema) dropped.getObject();
             try {
+                checkCreatePrivilege(Privilege.CREATE_SCHEMA, ContainerType.DATABASE, databaseName);
+                requireRestoredOwnership("SCHEMA", restoredSchema, QualifiedName.join(databaseName, schemaName));
                 database.addSchema(restoredSchema);
             } catch (final RuntimeException taken) {
-                // A schema of the name exists: the dropped version stays for a later UNDROP.
+                // A schema of the name exists, or the session may not restore this one: the dropped version stays for
+                // a later UNDROP.
                 catalog.recordDropped(key, dropped);
                 throw taken;
             }
@@ -1939,6 +2134,8 @@ public class DDLCommandHandler implements CommandHandler {
             if (dropped == null || dropped.getObject() == null) {
                 throw new RuntimeException("Tag " + tagName + " did not exist or was purged.");
             }
+            requireRestorable("TAG", (Tag) dropped.getObject(), schema.qualifiedName(tagName), key, dropped, schema,
+                Privilege.CREATE_TAG);
             if (hasTagExact(schema, tagName)) {
                 // A tag of the name exists, and the restored one would replace it: refused, and the dropped version
                 // stays for a later UNDROP.
@@ -1964,6 +2161,13 @@ public class DDLCommandHandler implements CommandHandler {
                 throw new RuntimeException("Database " + name + " did not exist or was purged.");
             }
             final Database restoredDb = (Database) dropped.getObject();
+            try {
+                AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_DATABASE);
+                requireRestoredOwnership("DATABASE", restoredDb, restoredDb.getName());
+            } catch (final RuntimeException refused) {
+                catalog.recordDropped("DATABASE:" + name, dropped);
+                throw refused;
+            }
             catalog.restoreDatabase(restoredDb);
             restoreTableStorage(name, restoredDb.getAllSchemas(), dropped);
             queryExecutor.bringBackStages("DATABASE:" + name, dropped);
@@ -1971,6 +2175,106 @@ public class DDLCommandHandler implements CommandHandler {
             logger.trace("Undropped database: {}", name);
         }
         return null;
+    }
+
+    /**
+     * UNDROP DYNAMIC TABLE, and UNDROP TABLE of an interactive table that refreshes itself.
+     *
+     * @param parts       the name's parts
+     * @param interactive whether the statement restores an interactive table
+     */
+    private void undropDynamicTable(final String[] parts, final boolean interactive) {
+        final String name = QualifiedName.join(parts);
+        final String databaseName = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
+        final Schema schema = undropSchema(parts);
+        final String tableName = parts[parts.length - 1];
+        if (schema.hasDynamicTable(tableName)) {
+            throw new RuntimeException(SqlCompilationError.of(
+                "Object '" + SqlIdentifiers.spellCanonical(tableName) + "' already exists."));
+        }
+        final String key = "DYNAMIC TABLE:" + QualifiedName.key(databaseName, schema.getName(), tableName);
+        if (!interactive && newestInteractive(key) != null) {
+            // An interactive table is restored as a table is, by UNDROP TABLE.
+            throw new RuntimeException("Dynamic_table " + tableName + " did not exist or was purged.");
+        }
+        final DroppedObject dropped = catalog.takeDropped(key);
+        if (dropped == null || dropped.getObject() == null) {
+            throw new RuntimeException("Dynamic_table " + tableName + " did not exist or was purged.");
+        }
+        requireRestorable("DYNAMIC_TABLE", (DynamicTable) dropped.getObject(), schema.qualifiedName(tableName),
+            key, dropped, schema, interactive ? Privilege.CREATE_INTERACTIVE_TABLE
+                : Privilege.CREATE_DYNAMIC_TABLE);
+        try {
+            schema.addDynamicTable((DynamicTable) dropped.getObject());
+        } catch (final RuntimeException taken) {
+            // Another kind holds the name: the dropped version stays for a later UNDROP.
+            catalog.recordDropped(key, dropped);
+            throw taken;
+        }
+        // UNDROP is a DDL: LAST_DDL and LAST_DDL_BY move to it.
+        ((DynamicTable) dropped.getObject()).markDdl(catalog.currentUserForDdl());
+        logger.trace("Undropped dynamic table: {}", name);
+    }
+
+    /** The version of a dropped dynamic table an UNDROP would bring back, where it is an interactive table; or null. */
+    private DroppedObject newestInteractive(final String key) {
+        final List<DroppedObject> versions = catalog.droppedVersions().get(key);
+        final DroppedObject newest = versions == null || versions.isEmpty() ? null : versions.get(versions.size() - 1);
+        return newest != null && newest.getObject() instanceof DynamicTable
+            && ((DynamicTable) newest.getObject()).isInteractive() ? newest : null;
+    }
+
+    /**
+     * Whether an UNDROP TABLE brings back an interactive table that refreshes itself: the version of the name dropped
+     * last, among the tables' and these.
+     */
+    private boolean restoresInteractive(final FrostlakeParser.UndropStatementContext ctx) {
+        final String[] parts = undroppedParts(ctx);
+        final String databaseName = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
+        final Schema schema = undropSchema(parts);
+        final String key = QualifiedName.key(databaseName, schema.getName(), parts[parts.length - 1]);
+        final DroppedObject interactive = newestInteractive("DYNAMIC TABLE:" + key);
+        if (interactive == null) {
+            return false;
+        }
+        final List<DroppedObject> tables = catalog.droppedVersions().get("TABLE:" + key);
+        return tables == null || tables.isEmpty()
+            || interactive.getDroppedOn().isAfter(tables.get(tables.size() - 1).getDroppedOn());
+    }
+
+    /**
+     * Refuses an UNDROP of a schema's object the session may not make, the dropped version kept for a later one:
+     * restoring an object needs the privilege to create its kind in the schema, asked first (live-verified), and
+     * OWNERSHIP of it, as dropping it does.
+     *
+     * @param kind     the object's kind as ownership refusals name it
+     * @param object   the dropped object
+     * @param fullName its name in full
+     * @param key      the key the dropped version is kept under
+     * @param dropped  the dropped version, taken already
+     * @param schema   the schema it returns to
+     * @param create   the privilege creating the kind asks, or null for an object that asks none
+     */
+    private void requireRestorable(final String kind, final SqlObject object, final String fullName, final String key,
+                                   final DroppedObject dropped, final Schema schema, final Privilege create) {
+        try {
+            if (create != null) {
+                checkCreatePrivilege(create, schema);
+            }
+            requireRestoredOwnership(kind, object, fullName);
+        } catch (final RuntimeException refused) {
+            catalog.recordDropped(key, dropped);
+            throw refused;
+        }
+    }
+
+    private void requireRestoredOwnership(final String kind, final SqlObject object, final String fullName) {
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        if (security == null || security.actsAsOwner(object.getOwner())) {
+            return;
+        }
+        throw new RuntimeException(SqlAccessControlError.ownershipRequired(kind, object.getName(),
+            security.getSessionContext().getCurrentRole(), fullName));
     }
 
     /**
@@ -2233,19 +2537,22 @@ public class DDLCommandHandler implements CommandHandler {
     /**
      * Copies a schema's rows into its clone: the rows now, or, with a point, the rows each table held then, in the
      * columns it had then (documented). A table that did not exist yet at the point is left out of the clone
-     * (documented).
+     * (documented). The clone is not in the catalog yet, and its rows wait beside it until {@link #storeClonedData}.
      *
-     * @param point the clone's AT | BEFORE point, or null for now
+     * @param src    the schema cloned
+     * @param tgt    its clone
+     * @param point  the clone's AT | BEFORE point, or null for now
+     * @param cloned the clone's rows, by the storage name each table is to have
      */
-    void cloneSchemaData(final String sourceDb, final String sourceSchema,
-                                  final String targetDb, final String targetSchema, final ClonePoint point) {
-        final Schema src = catalog.databaseExact(sourceDb).schemaExact(sourceSchema);
-        final Schema tgt = catalog.databaseExact(targetDb).schemaExact(targetSchema);
+    void cloneSchemaData(final Schema src, final Schema tgt, final ClonePoint point,
+                         final Map<String, TableStorage> cloned) {
+        final String sourceDb = src.getDatabaseName();
+        final String sourceSchema = src.getName();
         final StorageEngine storage = queryExecutor.getStorageEngine();
 
         for (final Table table : tgt.getTables()) {
             final String srcKey = QualifiedName.key(sourceDb, sourceSchema, table.getName());
-            final String tgtKey = QualifiedName.key(targetDb, targetSchema, table.getName());
+            final String tgtKey = QualifiedName.key(tgt.getDatabaseName(), tgt.getName(), table.getName());
             // The clone copies the permanent table a temporary one hides, not the temporary table: neither one the
             // engine set beneath its own temporary table nor one the cloning session's temporary table hides, whose
             // rows the session's own lookups would reach first.
@@ -2266,19 +2573,34 @@ public class DDLCommandHandler implements CommandHandler {
                 // A storage made before the clone took its shape starts its history with that shape too.
                 table.recordStructure();
             }
-            if (!storage.hasTable(tgtKey)) {
-                storage.createTable(tgtKey, table);
-            }
+            final TableStorage copy = storage.detachedTable(table);
+            cloned.put(tgtKey, copy);
             if (source == null) {
                 continue;
             }
             final List<Long> ids = new ArrayList<>();
             final List<Row> rows = version == null ? source.scanWithIds(ids) : version.getRows();
             // Each row keeps its source identity (see TableStorage#insertCloned).
-            storage.getTableStorage(tgtKey).insertCloned(rows, version == null ? ids : version.getRowIds());
+            copy.insertCloned(rows, version == null ? ids : version.getRowIds(), source);
         }
         if (point != null) {
-            cloneDroppedTables(sourceDb, sourceSchema, tgt, targetDb, targetSchema, point);
+            cloneDroppedTables(sourceDb, sourceSchema, tgt, point, cloned);
+        }
+    }
+
+    /**
+     * Gives a cloned schema's rows their tables' names, once the schema is in the catalog.
+     *
+     * @param tgt    the clone
+     * @param cloned its rows, as {@link #cloneSchemaData} left them
+     */
+    void storeClonedData(final Schema tgt, final Map<String, TableStorage> cloned) {
+        for (final Table table : tgt.getTables()) {
+            final String key = QualifiedName.key(tgt.getDatabaseName(), tgt.getName(), table.getName());
+            final TableStorage rows = cloned.get(key);
+            if (rows != null) {
+                queryExecutor.getStorageEngine().createTable(key, table, rows);
+            }
         }
     }
 
@@ -2289,7 +2611,7 @@ public class DDLCommandHandler implements CommandHandler {
      * that stood at the point and stands still - is not displaced.
      */
     private void cloneDroppedTables(final String sourceDb, final String sourceSchema, final Schema tgt,
-                                    final String targetDb, final String targetSchema, final ClonePoint point) {
+                                    final ClonePoint point, final Map<String, TableStorage> cloned) {
         final StorageEngine storage = queryExecutor.getStorageEngine();
         for (final Map.Entry<String, List<DroppedObject>> entry : catalog.droppedVersions().entrySet()) {
             if (!entry.getKey().startsWith("TABLE:")) {
@@ -2313,8 +2635,8 @@ public class DDLCommandHandler implements CommandHandler {
                 final Table copy = dropped.copyAs(dropped.getName(), false, dropped.isTransient());
                 copy.setOwner(dropped.getOwner());
                 tgt.addTable(copy);
-                final String tgtKey = QualifiedName.key(targetDb, targetSchema, copy.getName());
-                storage.createTable(tgtKey, copy);
+                final TableStorage copied = storage.detachedTable(copy);
+                cloned.put(QualifiedName.key(tgt.getDatabaseName(), tgt.getName(), copy.getName()), copied);
                 final String kept = version.getStorageSetAside() != null ? version.getStorageSetAside()
                     : version.keptStorageOf(fqn);
                 final TableStorage history = kept == null ? null : storage.retiredStorage(kept);
@@ -2322,7 +2644,7 @@ public class DDLCommandHandler implements CommandHandler {
                     ? queryExecutor.versionAtClonePoint(dropped, history, point) : null;
                 final List<Row> rows = atPoint != null ? atPoint.getRows() : version.getRows();
                 if (rows != null) {
-                    storage.getTableStorage(tgtKey).insertCloned(rows, atPoint != null ? atPoint.getRowIds() : null);
+                    copied.insertCloned(rows, atPoint != null ? atPoint.getRowIds() : null, history);
                 }
                 break;
             }
@@ -2339,11 +2661,13 @@ public class DDLCommandHandler implements CommandHandler {
      * Copies a database's rows into its clone, schema by schema; with a point, a schema created after it is left
      * out of the clone, as a table is.
      *
-     * @param point the clone's AT | BEFORE point, or null for now
+     * @param source the database cloned
+     * @param tgt    its clone, not in the catalog yet
+     * @param point  the clone's AT | BEFORE point, or null for now
+     * @param cloned the clone's rows, by the storage name each table is to have
      */
-    void cloneDatabaseData(final String sourceDb, final String targetDb, final ClonePoint point) {
-        final Database source = catalog.databaseExact(sourceDb);
-        final Database tgt = catalog.databaseExact(targetDb);
+    void cloneDatabaseData(final Database source, final Database tgt, final ClonePoint point,
+                           final Map<String, TableStorage> cloned) {
         for (final Schema schema : tgt.getAllSchemas()) {
             if ("INFORMATION_SCHEMA".equals(schema.getName())) continue;
             if (point != null && source.hasSchemaExact(schema.getName())
@@ -2351,7 +2675,7 @@ public class DDLCommandHandler implements CommandHandler {
                 tgt.dropSchema(schema.getName(), true);
                 continue;
             }
-            cloneSchemaData(sourceDb, schema.getName(), targetDb, schema.getName(), point);
+            cloneSchemaData(source.schemaExact(schema.getName()), schema, point, cloned);
         }
     }
 
@@ -2403,6 +2727,10 @@ public class DDLCommandHandler implements CommandHandler {
      * (e.g. {@code XSMALL}), or a session variable ({@code $var}) resolved to its value. Without covering
      * all three, WAREHOUSE_SIZE = XSMALL / $var throws an NPE (STRING_LITERAL is null).
      */
+    String warehouseSizeText(final FrostlakeParser.WarehousePropertyContext prop) {
+        return warehouseSizeValue(prop);
+    }
+
     private String warehouseSizeValue(final FrostlakeParser.WarehousePropertyContext prop) {
         if (prop.SESSION_VAR_REF() != null) {
             final String varName = prop.SESSION_VAR_REF().getText().substring(1).toUpperCase(Locale.ROOT);
@@ -2527,8 +2855,21 @@ public class DDLCommandHandler implements CommandHandler {
             keys.add(prop.getStart().getText());
         }
         PropertyDuplicates.reject(keys);
-        requireResourceConstraintFits(warehouse, ctx.warehouseProperty());
-        for (final FrostlakeParser.WarehousePropertyContext prop : ctx.warehouseProperty()) {
+        applyCreatedWarehouseProperties(warehouse, ctx.warehouseProperty());
+    }
+
+    /**
+     * Judges and applies the properties a CREATE writes for a warehouse, each given once.
+     *
+     * @param warehouse  the warehouse being created
+     * @param properties the properties, in the order written
+     */
+    void applyCreatedWarehouseProperties(final Warehouse warehouse,
+                                         final List<FrostlakeParser.WarehousePropertyContext> properties) {
+        InteractiveWarehouses.requireProperties(warehouse, properties, false, this, catalog);
+        requireResourceConstraintFits(warehouse, properties);
+        requireWarehouseLimits(warehouse, properties);
+        for (final FrostlakeParser.WarehousePropertyContext prop : properties) {
             // WAIT_FOR_COMPLETION belongs to ALTER WAREHOUSE … SET only: a CREATE resizes nothing.
             if (prop.WAIT_FOR_COMPLETION() != null) {
                 throw new RuntimeException(SqlCompilationError.of(
@@ -2538,11 +2879,58 @@ public class DDLCommandHandler implements CommandHandler {
         }
     }
 
+    /**
+     * Judges the cluster counts and the resource monitor a CREATE or an ALTER WAREHOUSE … SET writes, before any
+     * property is applied: MIN_CLUSTER_COUNT is at least 1 and at most MAX_CLUSTER_COUNT, each read from the
+     * statement or else from the warehouse as it stands, and the monitor is one the account has (documented).
+     *
+     * @param warehouse  the warehouse as it stands
+     * @param properties the properties the statement writes
+     */
+    void requireWarehouseLimits(final Warehouse warehouse,
+                                final List<FrostlakeParser.WarehousePropertyContext> properties) {
+        Integer minWritten = null;
+        Integer maxWritten = null;
+        for (final FrostlakeParser.WarehousePropertyContext prop : properties) {
+            if (prop.MIN_CLUSTER_COUNT() != null) {
+                minWritten = Integer.valueOf(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                    "MIN_CLUSTER_COUNT"));
+            } else if (prop.MAX_CLUSTER_COUNT() != null) {
+                maxWritten = Integer.valueOf(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                    "MAX_CLUSTER_COUNT"));
+            } else if (prop.RESOURCE_MONITOR() != null) {
+                final String monitor = getText(prop.identifier());
+                if (catalog.getResourceMonitors().find(monitor) == null) {
+                    throw new RuntimeException(SqlCompilationError.doesNotExist("Resource monitor", monitor));
+                }
+            }
+        }
+        if (minWritten != null && minWritten.intValue() < 1) {
+            throw new RuntimeException(SqlCompilationError.invalidValueForProperty(
+                String.valueOf(minWritten), "MIN_CLUSTER_COUNT"));
+        }
+        if (maxWritten != null && maxWritten.intValue() < 1) {
+            throw new RuntimeException(SqlCompilationError.invalidValueForProperty(
+                String.valueOf(maxWritten), "MAX_CLUSTER_COUNT"));
+        }
+        final int min = minWritten != null ? minWritten.intValue() : warehouse.getMinClusterCount();
+        final int max = maxWritten != null ? maxWritten.intValue() : warehouse.getMaxClusterCount();
+        if (min > max && (minWritten != null || maxWritten != null)) {
+            // The property the statement writes is the one refused, the lower bound first.
+            throw new RuntimeException(minWritten != null
+                ? SqlCompilationError.invalidValueForProperty(String.valueOf(minWritten), "MIN_CLUSTER_COUNT")
+                : SqlCompilationError.invalidValueForProperty(String.valueOf(maxWritten), "MAX_CLUSTER_COUNT"));
+        }
+    }
+
     public void applyWarehousePropertyPublic(final Warehouse warehouse, final FrostlakeParser.WarehousePropertyContext prop) {
         applyWarehouseProperty(warehouse, prop);
     }
 
     private void applyWarehouseProperty(final Warehouse warehouse, final FrostlakeParser.WarehousePropertyContext prop) {
+        if (InteractiveWarehouses.apply(warehouse, prop, this)) {
+            return;
+        }
         if (prop.WAREHOUSE_TYPE() != null) {
             final String type = prop.STANDARD() != null ? "STANDARD"
                 : prop.ADAPTIVE() != null ? "ADAPTIVE" : extractStringLiteral(prop.STRING_LITERAL());
@@ -2564,13 +2952,20 @@ public class DDLCommandHandler implements CommandHandler {
         } else if (prop.WAREHOUSE_SIZE() != null) {
             warehouse.setSize(parseWarehouseSizeString(warehouseSizeValue(prop)));
         } else if (prop.AUTO_SUSPEND() != null) {
+            if (prop.NULL() != null) {
+                // NULL turns automatic suspension off (documented).
+                warehouse.setAutoSuspendSeconds(null);
+                return;
+            }
             // A negative suspend interval is ACCEPTED on a real account, so it parses and stores.
-            final int suspendSeconds = Integer.parseInt(prop.INTEGER_LITERAL().getText());
+            final int suspendSeconds = WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "AUTO_SUSPEND");
             warehouse.setAutoSuspendSeconds(prop.MINUS() != null ? -suspendSeconds : suspendSeconds);
         } else if (prop.AUTO_RESUME() != null) {
             warehouse.setAutoResume(prop.booleanValue().TRUE() != null);
         } else if (prop.MIN_CLUSTER_COUNT() != null) {
-            final int minCount = Integer.parseInt(prop.INTEGER_LITERAL().getText());
+            final int minCount = WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "MIN_CLUSTER_COUNT");
             // Zero clusters refuses with the single-quoted property shape, live-verified.
             if (minCount < 1) {
                 throw new RuntimeException(SqlCompilationError.invalidValueForProperty(
@@ -2578,7 +2973,8 @@ public class DDLCommandHandler implements CommandHandler {
             }
             warehouse.setMinClusterCount(minCount);
         } else if (prop.MAX_CLUSTER_COUNT() != null) {
-            warehouse.setMaxClusterCount(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setMaxClusterCount(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "MAX_CLUSTER_COUNT"));
         } else if (prop.SCALING_POLICY() != null) {
             warehouse.setScalingPolicy(scalingPolicyValue(prop));
         } else if (prop.INITIALLY_SUSPENDED() != null) {
@@ -2590,17 +2986,21 @@ public class DDLCommandHandler implements CommandHandler {
             warehouse.setResourceMonitor(getText(prop.identifier()));
         } else if (prop.MAX_CONCURRENCY_LEVEL() != null) {
             warehouse.markParameterSet("MAX_CONCURRENCY_LEVEL");
-            warehouse.setMaxConcurrencyLevel(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setMaxConcurrencyLevel(WrittenInteger.ofParameter(prop.INTEGER_LITERAL().getText(),
+                "MAX_CONCURRENCY_LEVEL"));
         } else if (prop.STATEMENT_QUEUED_TIMEOUT_IN_SECONDS() != null) {
             warehouse.markParameterSet("STATEMENT_QUEUED_TIMEOUT_IN_SECONDS");
-            warehouse.setStatementQueuedTimeoutSeconds(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setStatementQueuedTimeoutSeconds(WrittenInteger.ofParameter(prop.INTEGER_LITERAL().getText(),
+                "STATEMENT_QUEUED_TIMEOUT_IN_SECONDS"));
         } else if (prop.STATEMENT_TIMEOUT_IN_SECONDS() != null) {
             warehouse.markParameterSet("STATEMENT_TIMEOUT_IN_SECONDS");
-            warehouse.setStatementTimeoutSeconds(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setStatementTimeoutSeconds(WrittenInteger.ofParameter(prop.INTEGER_LITERAL().getText(),
+                "STATEMENT_TIMEOUT_IN_SECONDS"));
         } else if (prop.ENABLE_QUERY_ACCELERATION() != null) {
             warehouse.setEnableQueryAcceleration(prop.booleanValue().TRUE() != null);
         } else if (prop.QUERY_ACCELERATION_MAX_SCALE_FACTOR() != null) {
-            warehouse.setQueryAccelerationMaxScaleFactor(Integer.parseInt(prop.INTEGER_LITERAL().getText()));
+            warehouse.setQueryAccelerationMaxScaleFactor(WrittenInteger.ofProperty(prop.INTEGER_LITERAL().getText(),
+                "QUERY_ACCELERATION_MAX_SCALE_FACTOR"));
         } else if (prop.GENERATION() != null) {
             warehouse.setGeneration(prop.STRING_LITERAL() != null
                 ? extractStringLiteral(prop.STRING_LITERAL())
@@ -2618,4 +3018,41 @@ public class DDLCommandHandler implements CommandHandler {
         return extractComment(commentClauses.get(0));
     }
 
+
+    /**
+     * Whether a stream on a view may reach into another database than its view's: a table the view reads, or a view
+     * below it, is another database's, or a name the view reads finds no table where the view lives, which is then
+     * looked for as the session reads it.
+     */
+    private boolean readsAnotherDatabase(final List<Table> bound, final List<View> inner, final String database) {
+        if (bound == null) {
+            return true;
+        }
+        for (final Table table : bound) {
+            final Schema holder = StreamSources.holderOf(catalog, table);
+            if (holder != null && !holder.getDatabaseName().equals(database)) {
+                return true;
+            }
+        }
+        if (inner.isEmpty()) {
+            return false;
+        }
+        if (!catalog.hasDatabaseExact(database)) {
+            return true;
+        }
+        final Database home = catalog.databaseExact(database);
+        for (final View view : inner) {
+            boolean held = false;
+            for (final Schema schema : home.getAllSchemas()) {
+                if (schema.getViews().contains(view)) {
+                    held = true;
+                    break;
+                }
+            }
+            if (!held) {
+                return true;
+            }
+        }
+        return false;
+    }
 }

@@ -35,8 +35,14 @@ public class ContainerVariableAssignmentTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 29 : SQL "
                 + "compilation error: | invalid type [CAST(TO_TIME('10:00:00') AS OBJECT)] for parameter 'TO_OBJECT'",
             "DECLARE o OBJECT; BEGIN o := '10:00:00'::TIME; RETURN o; END;");
-        answer("DECLARE o OBJECT; BEGIN o := '2024-01-02 03:04:05'::TIMESTAMP_NTZ; RETURN o; END;");
-        answer("DECLARE o OBJECT; BEGIN o := '2024-01-02 03:04:05 +05:00'::TIMESTAMP_TZ; RETURN o; END;");
+        assertEngineAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 29 : SQL "
+                + "compilation error: | invalid type [CAST(TO_TIMESTAMP_NTZ('2024-01-02 03:04:05') AS OBJECT)] for "
+                + "parameter 'TO_OBJECT'",
+            "DECLARE o OBJECT; BEGIN o := '2024-01-02 03:04:05'::TIMESTAMP_NTZ; RETURN o; END;");
+        assertEngineAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 29 : SQL "
+                + "compilation error: | invalid type [CAST(TO_TIMESTAMP_TZ('2024-01-02 03:04:05 +05:00') AS OBJECT)] "
+                + "for parameter 'TO_OBJECT'",
+            "DECLARE o OBJECT; BEGIN o := '2024-01-02 03:04:05 +05:00'::TIMESTAMP_TZ; RETURN o; END;");
         assertAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 29 : SQL "
                 + "compilation error: | invalid type [CAST(TO_DATE('2024-01-02') AS OBJECT)] for parameter 'TO_OBJECT'",
             "DECLARE o OBJECT; BEGIN o := '2024-01-02'::DATE; RETURN o; END;");

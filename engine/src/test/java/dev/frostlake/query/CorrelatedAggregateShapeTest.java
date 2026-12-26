@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -25,12 +27,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * The correlated subquery shapes live refuses as an unsupported subquery type, and their neighbours it answers:
- * an outer name beside the aggregates of a select list is answered only beside COUNT, or MIN and MAX over a
- * value that is not text, over one plain relation with no filter; an EXISTS whose body reads the outer row is
- * refused inside a subquery's filter; a window call or a windowed QUALIFY is refused in a correlated scalar
- * subquery. A window inside any subquery is that subquery's own. Every cell is live-verified.
+ * A correlated scalar subquery whose select list reads the outer row beside its aggregates is computed for each outer
+ * row, whatever the aggregates, the relations, the filter or the limit; so are an EXISTS reading the outer row inside a
+ * subquery's filter and a window call or a windowed QUALIFY in a correlated scalar subquery. A window inside any
+ * subquery is that subquery's own. Beside a table function the outer name stays refused. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedAggregateShapeTest extends BaseDatabaseTest {
 
     private static final String UNSUPPORTED =
@@ -93,43 +96,68 @@ public class CorrelatedAggregateShapeTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anyOtherShapeBesideTheOuterNameIsRefused() {
-        final String[] refused = {
-            "(SELECT SUM(v) + fz.id FROM g)",
-            "(SELECT AVG(v) + fz.id FROM g)",
-            "(SELECT COUNT(DISTINCT v) + fz.id FROM g)",
-            "(SELECT ANY_VALUE(v) * 0 + fz.id FROM g)",
-            "(SELECT MEDIAN(v) + fz.id FROM g)",
-            "(SELECT COUNT_IF(v > 0) + fz.id FROM g)",
-            "(SELECT MAX_BY(v, id) + fz.id FROM g)",
-            "(SELECT MAX(v) + SUM(v) * 0 + fz.id FROM g)",
-            "(SELECT MAX(s) || fz.s FROM g)",
-            "(SELECT MAX(TO_VARCHAR(v)) || fz.s FROM g)",
-            "(SELECT MAX(v) + fz.id FROM g WHERE TRUE)",
-            "(SELECT COUNT(*) + fz.id FROM g WHERE g.id < 100)",
-            "(SELECT MAX(g.v) + fz.id FROM g, h)",
-            "(SELECT MAX(g.v) + fz.id FROM g JOIN g g2 ON g.id = g2.id)",
-            "(SELECT MAX(v) + fz.id FROM (SELECT v FROM g WHERE v > 0))",
-            "(SELECT MAX(x) + fz.id FROM (SELECT 1 AS x))",
-            "(SELECT COUNT(*) + fz.id FROM TABLE(FLATTEN(input => [1,2])))",
-            "(SELECT MAX(v) + fz.id FROM g SAMPLE (100))",
-            "(SELECT MAX(v) + fz.id FROM g LIMIT 0)",
-            "(SELECT TOP 0 MAX(v) + fz.id FROM g)",
-            "(SELECT MAX(v) + fz.id AS m FROM g HAVING m > 66)",
-        };
-        for (final String subquery : refused) {
-            assertEquals(UNSUPPORTED + "12", perRow(subquery), subquery);
-        }
+    public void anOuterNameBesideAnAggregateOverATableFunctionIsRefused() {
+        final String subquery = "(SELECT COUNT(*) + fz.id FROM TABLE(FLATTEN(input => [1,2])))";
+        assertEquals(UNSUPPORTED + "12", perRow(subquery), subquery);
     }
 
     @Test
-    public void aNestedExistsReadingTheOuterRowIsRefused() {
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM g WHERE EXISTS (SELECT 1 FROM h WHERE h.k = fz.id))"));
-        assertEquals(UNSUPPORTED + "12",
-            perRow("(SELECT MAX(v) FROM g WHERE NOT EXISTS (SELECT 1 FROM h WHERE h.k = fz.id))"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM g HAVING EXISTS (SELECT 1 FROM h WHERE h.k = fz.id))"));
-        assertEquals(UNSUPPORTED + "11",
-            perRow("EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM h WHERE h.k = fz.id))"));
+    public void anOuterNameBesideAnyOtherAggregateIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|115 ;; 7|117",
+            "SELECT id, (SELECT SUM(v) + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60.000000 ;; 7|62.000000",
+            "SELECT id, (SELECT AVG(v) + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|7 ;; 7|9",
+            "SELECT id, (SELECT COUNT(DISTINCT v) + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 7|7",
+            "SELECT id, (SELECT ANY_VALUE(v) * 0 + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60.000 ;; 7|62.000",
+            "SELECT id, (SELECT MEDIAN(v) + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|7 ;; 7|9",
+            "SELECT id, (SELECT COUNT_IF(v > 0) + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX_BY(v, id) + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(v) + SUM(v) * 0 + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|ca ;; 7|cb",
+            "SELECT id, (SELECT MAX(s) || fz.s FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60a ;; 7|60b",
+            "SELECT id, (SELECT MAX(TO_VARCHAR(v)) || fz.s FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(v) + fz.id FROM g WHERE TRUE) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|7 ;; 7|9",
+            "SELECT id, (SELECT COUNT(*) + fz.id FROM g WHERE g.id < 100) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(g.v) + fz.id FROM g, h) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(g.v) + fz.id FROM g JOIN g g2 ON g.id = g2.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(v) + fz.id FROM (SELECT v FROM g WHERE v > 0)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|6 ;; 7|8",
+            "SELECT id, (SELECT MAX(x) + fz.id FROM (SELECT 1 AS x)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(v) + fz.id FROM g SAMPLE (100)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT MAX(v) + fz.id FROM g LIMIT 0) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT TOP 0 MAX(v) + fz.id FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|67",
+            "SELECT id, (SELECT MAX(v) + fz.id AS m FROM g HAVING m > 66) FROM fz ORDER BY id");
+    }
+
+    @Test
+    public void aNestedExistsReadingTheOuterRowIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|60",
+            "SELECT id, (SELECT MAX(v) FROM g WHERE EXISTS (SELECT 1 FROM h WHERE h.k = fz.id)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM g WHERE NOT EXISTS (SELECT 1 FROM h WHERE h.k = fz.id)) FROM fz ORDER "
+            + "BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|60",
+            "SELECT id, (SELECT MAX(v) FROM g HAVING EXISTS (SELECT 1 FROM h WHERE h.k = fz.id)) FROM fz ORDER BY "
+            + "id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM h WHERE h.k = fz.id)) FROM fz ORDER BY "
+            + "id");
         assertEquals("5:50|7:null",
             perRow("(SELECT MAX(v) FROM g WHERE g.id = fz.id AND EXISTS (SELECT 1 FROM h WHERE h.k = g.id))"));
         assertEquals("5:50|7:50", perRow("(SELECT MAX(v) FROM g WHERE EXISTS (SELECT 1 FROM h WHERE h.k = g.id))"));
@@ -140,13 +168,18 @@ public class CorrelatedAggregateShapeTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aWindowInACorrelatedScalarSubqueryIsRefused() {
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) OVER () FROM g WHERE g.id = fz.id)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT ROW_NUMBER() OVER (ORDER BY v) FROM g WHERE g.id = fz.id)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) OVER () + fz.id FROM g LIMIT 1)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(MAX(v)) OVER () FROM g WHERE g.id = fz.id)"));
-        assertEquals(UNSUPPORTED + "12",
-            perRow("(SELECT COUNT(*) FROM g WHERE g.id = fz.id QUALIFY ROW_NUMBER() OVER (ORDER BY 1) = 1)"));
+    public void aWindowInACorrelatedScalarSubqueryIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT MAX(v) OVER () FROM g WHERE g.id = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|null",
+            "SELECT id, (SELECT ROW_NUMBER() OVER (ORDER BY v) FROM g WHERE g.id = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(v) OVER () + fz.id FROM g LIMIT 1) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT MAX(MAX(v)) OVER () FROM g WHERE g.id = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|0",
+            "SELECT id, (SELECT COUNT(*) FROM g WHERE g.id = fz.id QUALIFY ROW_NUMBER() OVER (ORDER BY 1) = 1) "
+            + "FROM fz ORDER BY id");
         assertEquals("5:true|7:false", perRow("EXISTS (SELECT ROW_NUMBER() OVER (ORDER BY v) FROM g WHERE g.id = fz.id)"));
     }
 

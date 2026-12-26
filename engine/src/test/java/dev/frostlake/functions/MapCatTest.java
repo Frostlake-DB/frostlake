@@ -31,6 +31,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class MapCatTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -59,18 +70,10 @@ public class MapCatTest extends BaseDatabaseTest {
     public void bareMapCastIsRejected() {
         // Live-verified: MAP is a STRUCTURED type that must carry its key and value types, so a bare
         // `::MAP` / `CAST(… AS MAP)` is a syntax error — only `MAP(<keyType>, <valueType>)` parses.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT NULL::MAP");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT CAST(OBJECT_CONSTRUCT('a','1') AS MAP)");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 16 unexpected '<EOF>'.",
+            refusal("SELECT NULL::MAP"));
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 44 unexpected ')'.",
+            refusal("SELECT CAST(OBJECT_CONSTRUCT('a','1') AS MAP)"));
     }
 
     @Test

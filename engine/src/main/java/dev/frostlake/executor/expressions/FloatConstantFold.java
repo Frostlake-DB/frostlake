@@ -32,7 +32,8 @@ import java.util.Set;
  *       ABS, GREATEST, LEAST, COALESCE, NVL, NVL2, NULLIF, ZEROIFNULL, IFF, DECODE, TO_DOUBLE, TO_NUMBER and PI over
  *       them: {@code 0.1::FLOAT::DECFLOAT} is 1.0000000000000000555111512312578270212e-1; and a column of a derived
  *       relation the plan merges into the query over it that stands for a folded item ({@link MergedDerivedColumn}):
- *       {@code x::DECFLOAT} over {@code (SELECT 0.1::FLOAT x FROM t)} converts exactly too;</li>
+ *       {@code x::DECFLOAT} over {@code (SELECT 0.1::FLOAT x FROM t)} converts exactly too, and so does one over a FROM-less
+ *       select, {@code (SELECT 0.1::FLOAT x)}, a common table expression's alike;</li>
  *   <li>computed — a column, a quotient ({@code (1::FLOAT / 10)::DECFLOAT} is 0.100000000000000006, and so is a
  *       quotient of exact numbers made a FLOAT), MOD, DIV0, ROUND, TRUNC, CEIL, POWER, SQUARE, SQRT, EXP, LN, SIN,
  *       an aggregate, a subquery, a column of a relation the plan keeps whole (a VALUES clause, a UNION ALL) and any
@@ -136,8 +137,12 @@ final class FloatConstantFold {
             return true;
         }
         if (expression instanceof ColumnReferenceExpression) {
-            final MergedDerivedColumn merged = MergedDerivedColumn.of((ColumnReferenceExpression) expression, scope);
-            return merged != null && !merged.isColumn() && folds(merged.getItem(), merged.getScope());
+            final ColumnReferenceExpression ref = (ColumnReferenceExpression) expression;
+            final MergedDerivedColumn merged = MergedDerivedColumn.of(ref, scope);
+            if (merged != null) {
+                return folds(merged.getItem(), merged.getScope());
+            }
+            return scope.readsFromlessDouble(ref);
         }
         if (expression instanceof CastExpression) {
             return folds(((CastExpression) expression).getExpression(), scope);

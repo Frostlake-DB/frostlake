@@ -370,6 +370,16 @@ public class User implements Taggable {
         grants.revokeGrantedBy(grantor);
     }
 
+    /**
+     * Carries a renamed role into what is recorded here: the role held, and the grants it made.
+     *
+     * @param from the role's name before
+     * @param to   its name now
+     */
+    public void renameRoleInGrants(final String from, final String to) {
+        grants.renameRole(from, to);
+    }
+
     public void grantColumnPrivilege(final String objectType, final String objectName, final String columnName, final Privilege privilege) {
         grants.grantColumnPrivilege(objectType, objectName, columnName, privilege);
     }

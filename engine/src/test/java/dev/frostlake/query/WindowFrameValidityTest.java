@@ -176,7 +176,7 @@ public class WindowFrameValidityTest extends MeasuredCellsTestSupport {
                 "SELECT v, SUM(v) OVER (ORDER BY d RANGE BETWEEN INTERVAL '-1 day' PRECEDING AND CURRENT ROW) AS "
                     + "s FROM ev WHERE 1 = 0");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ev");
         }
     }
@@ -290,9 +290,9 @@ public class WindowFrameValidityTest extends MeasuredCellsTestSupport {
                 "SELECT AVG(v) OVER (ORDER BY v RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS a "
                     + "FROM ev");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS av");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ev");
         }
     }

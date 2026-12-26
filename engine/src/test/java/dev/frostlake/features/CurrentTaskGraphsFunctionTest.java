@@ -16,6 +16,7 @@
 package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.functions.StatementAnswers;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 
@@ -61,5 +62,80 @@ public class CurrentTaskGraphsFunctionTest extends BaseDatabaseTest {
             engine.execute("ALTER TASK c_hourly SUSPEND");
         }
         assertEquals(0, coming("C_HOURLY").getRowCount());
+    }
+
+    @Test
+    public void theLimitKeepsTheGraphRunsFurthestAhead() {
+        for (final String[] task : new String[][] {{"t_one", "1 HOUR"}, {"t_two", "2 HOURS"}, {"t_three", "3 HOURS"}}) {
+            engine.execute("CREATE TASK " + task[0] + " SCHEDULE = '" + task[1] + "' AS SELECT 1");
+            engine.execute("ALTER TASK " + task[0] + " RESUME");
+        }
+        try {
+            final ResultSet two = engine.executeQuery("SELECT root_task_name FROM "
+                + "TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 2))");
+            assertEquals(2, two.getRowCount());
+            if (!isLiveSnowflake()) {
+                assertEquals("T_THREE", two.getRows().get(0).getValue(0));
+                assertEquals("T_TWO", two.getRows().get(1).getValue(0));
+            }
+        } finally {
+            for (final String task : new String[] {"t_one", "t_two", "t_three"}) {
+                engine.execute("ALTER TASK " + task + " SUSPEND");
+            }
+        }
+    }
+
+    /** RESULT_LIMIT is a number of at most 10,000, and the function lives in INFORMATION_SCHEMA. */
+    @Test
+    public void aLimitBeyondTheWidestOrOfNoNumberIsRefused() {
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Value for parameter RESULT_LIMIT exceeds maximum allowable value (10,000).",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 10001))"));
+        assertEquals(
+            "SQL compilation error:\n"
+                + "invalid type [VARCHAR(1)] for parameter 'RESULT_LIMIT'",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 'x'))"));
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Invalid identifier CURRENT_TASK_GRAPHS",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(CURRENT_TASK_GRAPHS())"));
+    }
+
+    /** The function takes its two arguments by name: any other name is refused, and a quoted one is no name of it. */
+    @Test
+    public void anArgumentOfAnotherNameIsRefused() {
+        assertEquals("SQL compilation error: error line 1 at position 20\n"
+            + "invalid argument for function [CURRENT_TASK_GRAPHS] unexpected argument [BOGUS] at position 1,",
+            StatementAnswers.refusalOf(engine,
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(BOGUS => 1))"));
+        assertEquals("SQL compilation error: error line 1 at position 20\n"
+            + "invalid argument for function [CURRENT_TASK_GRAPHS] unexpected argument [BOGUS] at position 2,",
+            StatementAnswers.refusalOf(engine,
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(RESULT_LIMIT => 1, BOGUS => 1))"));
+        assertEquals("SQL compilation error: error line 1 at position 20\n"
+            + "invalid argument for function [CURRENT_TASK_GRAPHS] unexpected argument [\"RESULT_LIMIT\"] at position 1,",
+            StatementAnswers.refusalOf(engine,
+                "SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS(\"RESULT_LIMIT\" => 1))"));
+        assertEquals(0, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+            + "result_limit => 1, root_task_name => 'c_no_such_root'))").getRowCount(), "the names in any case");
+    }
+
+    /** A root name or a limit given as NULL is one not given. */
+    @Test
+    public void aNullArgumentIsAnArgumentNotGiven() {
+        engine.execute("CREATE TASK c_nulled SCHEDULE = '60 MINUTE' AS SELECT 1");
+        engine.execute("ALTER TASK c_nulled RESUME");
+        try {
+            final String mine = " WHERE ROOT_TASK_NAME = 'C_NULLED'";
+            assertEquals(1, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+                + "ROOT_TASK_NAME => NULL))" + mine).getRowCount());
+            assertEquals(1, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+                + "RESULT_LIMIT => NULL))" + mine).getRowCount());
+            assertEquals(1, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.CURRENT_TASK_GRAPHS("
+                + "RESULT_LIMIT => NULL, ROOT_TASK_NAME => NULL))" + mine).getRowCount());
+        } finally {
+            engine.execute("ALTER TASK c_nulled SUSPEND");
+        }
     }
 }

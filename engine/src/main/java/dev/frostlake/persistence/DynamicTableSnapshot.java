@@ -75,6 +75,9 @@ public class DynamicTableSnapshot implements Serializable {
     public HashMap<String, String> parameters;
     public boolean reclusterSuspended;
     public boolean clone;
+    /** Whether the table is an interactive table that refreshes itself, and the warehouse of its first refresh. */
+    public boolean interactive;
+    public String initializationWarehouse;
     // When the object was created. Null on snapshots written before it was saved, which restore it as new.
     public Instant createdAt;
     /** INFORMATION_SCHEMA's LAST_DDL. Null on snapshots written before it was saved, which report the CREATE. */

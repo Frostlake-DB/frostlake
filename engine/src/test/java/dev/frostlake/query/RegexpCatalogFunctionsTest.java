@@ -259,4 +259,11 @@ public class RegexpCatalogFunctionsTest extends MeasuredCellsTestSupport {
             "null",
             "SELECT REGEXP_COUNT('aaa', 'a', NULL)");
     }
+
+    @Test
+    public void aGroupPastThePatternsGroupsIsFoundNowhere() {
+        assertAnswer("0", "SELECT REGEXP_INSTR('abc','(a)(b)',1,1,0,'e',3)");
+        assertEngineAnswer("0|2", "SELECT REGEXP_INSTR('abc', '(a)(b)', 1, 1, 1, 'e', 3),"
+            + " REGEXP_INSTR('abc', '(a)(b)', 1, 1, 0, 'e', 2)");
+    }
 }

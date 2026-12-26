@@ -56,17 +56,4 @@ public final class HllStateAccumulator implements AggregateFunction.Accumulator,
     public Object getResult() {
         return sawValue ? counted.sketch().toBinary() : BinaryValue.of(new byte[0]);
     }
-
-    @Override
-    public void reset() {
-        counted.reset();
-        sawValue = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final HllStateAccumulator source = (HllStateAccumulator) other;
-        counted.merge(source.counted);
-        sawValue |= source.sawValue;
-    }
 }

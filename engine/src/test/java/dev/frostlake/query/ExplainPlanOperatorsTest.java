@@ -58,6 +58,10 @@ public class ExplainPlanOperatorsTest extends MeasuredCellsTestSupport {
         assertAnswer(operators, "EXPLAIN " + statement + OPERATORS);
     }
 
+    private void assertEnginePlan(final String operators, final String statement) {
+        assertEngineAnswer(operators, "EXPLAIN " + statement + OPERATORS);
+    }
+
     @Test
     public void aStatementThatWrites() {
         assertPlan(
@@ -150,8 +154,8 @@ public class ExplainPlanOperatorsTest extends MeasuredCellsTestSupport {
         assertPlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
                 + "Merge|TEST_DB.TEST_SCHEMA.ET|null|null|null|[0] ;; AntiJoin|null|null|null|null|[1] ;; "
-                + "TableScan|TEST_DB.TEST_SCHEMA.EU|1|1|1024|[2] ;; Aggregate|null|null|null|null|[2] ;; "
-                + "JoinFilter|null|null|null|null|[4] ;; TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[5]",
+                + "TableScan|TEST_DB.TEST_SCHEMA.EU|1|1|1024|[2] ;; JoinFilter|null|null|null|null|[4] ;; "
+                + "TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[5]",
             "MERGE INTO et USING eu ON et.a = eu.a WHEN NOT MATCHED THEN INSERT (a, b) VALUES (eu.a, eu.c)");
         assertPlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
@@ -213,8 +217,8 @@ public class ExplainPlanOperatorsTest extends MeasuredCellsTestSupport {
         assertPlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
                 + "Merge|TEST_DB.TEST_SCHEMA.EB|null|null|null|[0] ;; AntiJoin|null|null|null|null|[1] ;; "
-                + "TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[2] ;; Aggregate|null|null|null|null|[2] ;; "
-                + "JoinFilter|null|null|null|null|[4] ;; TableScan|TEST_DB.TEST_SCHEMA.EB|1|1|1024|[5]",
+                + "TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[2] ;; JoinFilter|null|null|null|null|[4] ;; "
+                + "TableScan|TEST_DB.TEST_SCHEMA.EB|1|1|1024|[5]",
             "MERGE INTO eb USING et ON et.a = eb.a WHEN NOT MATCHED THEN INSERT (a) VALUES (et.a)");
         assertPlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
@@ -238,9 +242,9 @@ public class ExplainPlanOperatorsTest extends MeasuredCellsTestSupport {
                 + "VALUES (eb.a)");
         assertPlan(
             "GlobalStats|null|1|1|1024|null ;; Result|null|null|null|null|null ;; "
-                + "Merge|TEST_DB.TEST_SCHEMA.ET|null|null|null|[0] ;; InnerJoin|null|null|null|null|[1] ;; "
-                + "ValuesClause|null|null|null|null|[2] ;; JoinFilter|null|null|null|null|[2] ;; "
-                + "TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[4]",
+                + "Merge|TEST_DB.TEST_SCHEMA.ET|null|null|null|[0] ;; CartesianJoin|null|null|null|null|[1] ;; "
+                + "Filter|null|null|null|null|[2] ;; TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[3] ;; "
+                + "ValuesClause|null|null|null|null|[2]",
             "MERGE INTO et USING (VALUES (1, 'k')) s (a, c) ON et.a = s.a WHEN MATCHED THEN UPDATE SET b = s.c");
         assertPlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
@@ -248,11 +252,11 @@ public class ExplainPlanOperatorsTest extends MeasuredCellsTestSupport {
                 + "TableScan|TEST_DB.TEST_SCHEMA.EU|1|1|1024|[2] ;; JoinFilter|null|null|null|null|[2] ;; "
                 + "TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[4]",
             "MERGE INTO et USING eu ON et.a = eu.a WHEN MATCHED AND eu.a > 1 THEN UPDATE SET b = eu.c");
-        assertPlan(
+        assertEnginePlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
                 + "Merge|TEST_DB.TEST_SCHEMA.ET|null|null|null|[0] ;; AntiJoin|null|null|null|null|[1] ;; "
-                + "TableScan|TEST_DB.TEST_SCHEMA.EU|1|1|1024|[2] ;; Aggregate|null|null|null|null|[2] ;; "
-                + "JoinFilter|null|null|null|null|[4] ;; TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[5]",
+                + "TableScan|TEST_DB.TEST_SCHEMA.EU|1|1|1024|[2] ;; JoinFilter|null|null|null|null|[4] ;; "
+                + "TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[5]",
             "MERGE INTO et USING eu ON et.a = eu.a WHEN NOT MATCHED AND eu.a > 1 THEN INSERT (a) VALUES (eu.a)");
         assertPlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
@@ -496,11 +500,11 @@ public class ExplainPlanOperatorsTest extends MeasuredCellsTestSupport {
             "GlobalStats|null|0|0|0|null ;; Result|null|null|null|null|null ;; "
                 + "Insert|TEST_DB.TEST_SCHEMA.EE|null|null|null|[0] ;; ValuesClause|null|null|null|null|[1]",
             "INSERT OVERWRITE INTO ee VALUES (1)");
-        assertPlan(
+        assertEnginePlan(
             "GlobalStats|null|2|2|2048|null ;; Result|null|null|null|null|null ;; "
                 + "Merge|TEST_DB.TEST_SCHEMA.ET|null|null|null|[0] ;; AntiJoin|null|null|null|null|[1] ;; "
-                + "TableScan|TEST_DB.TEST_SCHEMA.EU|1|1|1024|[2] ;; Aggregate|null|null|null|null|[2] ;; "
-                + "JoinFilter|null|null|null|null|[4] ;; TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[5]",
+                + "TableScan|TEST_DB.TEST_SCHEMA.EU|1|1|1024|[2] ;; JoinFilter|null|null|null|null|[4] ;; "
+                + "TableScan|TEST_DB.TEST_SCHEMA.ET|1|1|1024|[5]",
             "MERGE INTO et USING (SELECT a FROM eu) s ON et.a = s.a WHEN NOT MATCHED THEN INSERT (a) VALUES (s.a)");
     }
 

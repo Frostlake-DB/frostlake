@@ -66,6 +66,13 @@ public class NonTableDdlPrivilegeEnforcementTest {
         engine.setCurrentRole("app_role");
     }
 
+    /** The refusal of an object the role holds no privilege on, which it does not know to be there. */
+    private static String hidden(final String noun, final String grantedKind, final String name) {
+        return "SQL compilation error:\n" + noun + " '" + name + "' does not exist or not authorized. Your primary role "
+            + "APP_ROLE or one of your secondary roles must have at least one privilege granted on " + grantedKind + " "
+            + name + ".";
+    }
+
     // ── DROP (non-table) ─────────────────────────────────────────────────────────────────────────
 
     @Test
@@ -78,8 +85,7 @@ public class NonTableDdlPrivilegeEnforcementTest {
                 engine.execute("DROP VIEW v");
             }
         });
-        assertEquals("SQL access control error:\nInsufficient privileges to operate on view 'V'. "
-            + "Your primary role APP_ROLE must have OWNERSHIP granted on TABLE DB.PUBLIC.V.", refused.getMessage());
+        assertEquals(hidden("View", "TABLE", "DB.PUBLIC.V"), refused.getMessage());
     }
 
     @Test
@@ -133,8 +139,7 @@ public class NonTableDdlPrivilegeEnforcementTest {
                 engine.execute("DROP STAGE stg");
             }
         });
-        assertEquals("SQL access control error:\nInsufficient privileges to operate on stage 'STG'. "
-            + "Your primary role APP_ROLE must have OWNERSHIP granted on STAGE DB.PUBLIC.STG.", refused.getMessage());
+        assertEquals(hidden("Stage", "STAGE", "DB.PUBLIC.STG"), refused.getMessage());
     }
 
     @Test
@@ -156,12 +161,12 @@ public class NonTableDdlPrivilegeEnforcementTest {
     public void nonOwnerCustomRoleCannotAlterTable() {
         engine.execute("CREATE TABLE t (id INTEGER)");
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals(hidden("Table", "TABLE", "DB.PUBLIC.T"), assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE t ADD COLUMN c INTEGER");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -194,24 +199,24 @@ public class NonTableDdlPrivilegeEnforcementTest {
     public void nonOwnerCustomRoleCannotAlterView() {
         engine.execute("CREATE VIEW vv AS SELECT 1 AS x");
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals(hidden("View", "TABLE", "DB.PUBLIC.VV"), assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER VIEW vv SET COMMENT = 'nope'");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void nonOwnerCustomRoleCannotAlterSchema() {
         engine.execute("CREATE SCHEMA sch2");
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'SCH2'. Your primary role APP_ROLE or one of your secondary roles must have MODIFY granted on SCHEMA DB.SCH2.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER SCHEMA sch2 SET COMMENT = 'nope'");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -219,24 +224,24 @@ public class NonTableDdlPrivilegeEnforcementTest {
         engine.execute("CREATE TABLE base2 (id INTEGER)");
         engine.execute("CREATE STREAM strm2 ON TABLE base2");
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals(hidden("Stream", "STREAM", "DB.PUBLIC.STRM2"), assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER STREAM strm2 SET COMMENT = 'nope'");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void nonOwnerCustomRoleCannotAlterWarehouse() {
         engine.execute("CREATE WAREHOUSE wh");
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on warehouse 'WH'. Your primary role APP_ROLE or one of your secondary roles must have OPERATE granted on WAREHOUSE WH.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER WAREHOUSE wh SUSPEND");
             }
-        });
+        }).getMessage());
     }
 
     // The SYSTEM user (default) bypasses all of this — a regression guard for the 3000-test suite.

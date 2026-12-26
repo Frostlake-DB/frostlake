@@ -41,6 +41,33 @@ public final class BuildInfo {
         return VERSION;
     }
 
+    /**
+     * One of a version's numbers: the major for 0, the minor for 1, as {@code 0.7.1-SNAPSHOT} holds 0 and 7.
+     *
+     * @param version a version text
+     * @param index   which of its dot-separated numbers, from 0
+     * @return the number, or 0 where the text holds none there, as {@link #FALLBACK_VERSION} holds none
+     */
+    public static int versionPart(final String version, final int index) {
+        int part = 0;
+        int value = 0;
+        boolean digits = false;
+        for (int i = 0; version != null && i <= version.length(); i++) {
+            final char c = i < version.length() ? version.charAt(i) : '.';
+            if (c >= '0' && c <= '9' && value < 100_000_000) {
+                value = value * 10 + (c - '0');
+                digits = true;
+            } else if (c == '.' && part < index && digits) {
+                part++;
+                value = 0;
+                digits = false;
+            } else {
+                return part == index && digits ? value : 0;
+            }
+        }
+        return 0;
+    }
+
     private static String loadVersion() {
         try (final InputStream in = BuildInfo.class.getResourceAsStream("/frostlake-version.properties")) {
             if (in == null) {

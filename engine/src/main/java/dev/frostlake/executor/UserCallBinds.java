@@ -206,6 +206,17 @@ final class UserCallBinds {
      * @param start      the number its blocks start from
      * @param parameters the names of the procedure's parameters, in their order
      */
+    /**
+     * Whether a text or a body is running on this thread now: a body that calls itself is running when its CALL
+     * begins.
+     *
+     * @param text the text as parsed
+     * @return whether {@link #textRuns} or {@link #bodyRuns} named it and {@link #textRan} has not
+     */
+    static boolean running(final ParseTree text) {
+        return TEXTS.get().containsKey(text);
+    }
+
     static void bodyRuns(final ParseTree body, final int start, final List<String> parameters) {
         TEXTS.get().put(body, Integer.valueOf(start));
         BODIES.get().put(body, parameters);

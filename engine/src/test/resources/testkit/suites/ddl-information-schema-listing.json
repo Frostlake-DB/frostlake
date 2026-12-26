@@ -4,16 +4,16 @@
   "tags": ["ddl", "converted"],
   "tests": [
     {"name": "information-schema-holds-sixty-four-views-and-no-tables", "steps": [
-      {"sql": "SHOW VIEWS IN SCHEMA test_db.INFORMATION_SCHEMA", "expect": {"rowCount": 64}},
+      {"sql": "SHOW VIEWS IN SCHEMA test_db.INFORMATION_SCHEMA", "expect": {"rowCount": 65}},
       {"sql": "SHOW TABLES IN SCHEMA test_db.INFORMATION_SCHEMA", "expect": {"rowCount": 0}},
-      {"sql": "SHOW OBJECTS IN SCHEMA test_db.INFORMATION_SCHEMA", "expect": {"rowCount": 64}}
+      {"sql": "SHOW OBJECTS IN SCHEMA test_db.INFORMATION_SCHEMA", "expect": {"rowCount": 65}}
     ]},
     {"name": "a-database-wide-listing-counts-them-too", "steps": [
       {"sql": "CREATE TABLE is_t (a NUMBER, b VARCHAR(10))"},
       {"sql": "CREATE VIEW is_v AS SELECT a FROM is_t"},
-      {"sql": "SHOW VIEWS IN DATABASE test_db", "expect": {"rowCount": 65}},
+      {"sql": "SHOW VIEWS IN DATABASE test_db", "expect": {"rowCount": 66}},
       {"sql": "SHOW TABLES IN DATABASE test_db", "expect": {"rowCount": 1}},
-      {"sql": "SHOW OBJECTS IN DATABASE test_db", "expect": {"rowCount": 66}}
+      {"sql": "SHOW OBJECTS IN DATABASE test_db", "expect": {"rowCount": 67}}
     ]},
     {"name": "the-schema-itself-is-listed", "steps": [
       {"sql": "SHOW SCHEMAS IN DATABASE test_db", "expect": {"rowCount": 3}},
@@ -25,9 +25,9 @@
     ]},
     {"name": "every-system-view-is-owned-by-nobody", "steps": [
       {"sql": "CREATE TABLE is_t (a NUMBER, b VARCHAR(10))"},
-      {"sql": "SHOW OBJECTS IN SCHEMA test_db.INFORMATION_SCHEMA", "expect": {"rowCount": 64}},
+      {"sql": "SHOW OBJECTS IN SCHEMA test_db.INFORMATION_SCHEMA", "expect": {"rowCount": 65}},
       {"sql": "SELECT COUNT(*) FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"kind\" = 'VIEW' AND \"owner\" = '' AND \"owner_role_type\" = ''",
-       "expect": {"value": "64"}},
+       "expect": {"value": "65"}},
       {"sql": "SHOW OBJECTS IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
       {"sql": "SELECT MIN(LENGTH(\"owner\")) > 0 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))",
        "expect": {"value": "true"}}

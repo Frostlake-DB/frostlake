@@ -117,7 +117,8 @@ public class PubSubNameTest {
 
     @Test
     public void anInboundIntegrationListsItsSubscriptionAndServiceAccount() {
-        subscription("projects/fl-ident-123/subscriptions/sub1");
+        assertEquals("Integration PS_S successfully created.",
+            subscription("projects/fl-ident-123/subscriptions/sub1"));
         final ResultSet rs = engine.executeQuery("DESC NOTIFICATION INTEGRATION ps_s");
         final List<String> rows = new ArrayList<>();
         for (final Row row : rs.getRows()) {

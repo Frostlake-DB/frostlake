@@ -33,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ToCharDateTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE TABLE dt (d DATE, ts TIMESTAMP)");
@@ -103,11 +114,18 @@ public class ToCharDateTest extends BaseDatabaseTest {
         // ("too many arguments for function [TO_CHAR('hello', 'YYYY-MM-DD')] expected 1, got 2",
         // live-verified), while the bare form passes the text through.
         assertEquals("hello", toChar("TO_CHAR('hello')"));
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                toChar("TO_CHAR('hello', 'YYYY-MM-DD')");
-            }
-        });
+        assertEquals("""
+            SQL compilation error: error line 1 at position 7
+            too many arguments for function [TO_CHAR('hello', 'YYYY-MM-DD')] expected 1, got 2""",
+            refusal("SELECT TO_CHAR('hello', 'YYYY-MM-DD') AS r FROM dt"));
+    }
+
+    /** The twelve-hour clock reads midnight and noon as 12, never as 00. */
+    @Test
+    public void midnightAndNoonAreTwelveOnTheTwelveHourClock() {
+        assertEquals("12:15 AM", toChar("TO_CHAR('2024-01-01 00:15:00'::TIMESTAMP_NTZ, 'HH12:MI AM')"));
+        assertEquals("12:15 PM", toChar("TO_CHAR('2024-01-01 12:15:00'::TIMESTAMP_NTZ, 'HH12:MI AM')"));
+        assertEquals("12 AM", toChar("TO_CHAR('00:15:00'::TIME, 'HH12 PM')"));
+        assertEquals("11 PM", toChar("TO_CHAR('23:15:00'::TIME, 'HH12 PM')"));
     }
 }

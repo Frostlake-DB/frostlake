@@ -282,7 +282,9 @@ public class RoutineParameterDefaultTest extends MeasuredCellsTestSupport {
             "Function NF_E22 successfully created.",
             "CREATE OR REPLACE FUNCTION nf_e22(p TIMESTAMP_NTZ DEFAULT '2020-01-01 00:00:00'::TIMESTAMP_NTZ) "
                 + "RETURNS VARCHAR AS '''x'''");
-        answer(
+        assertEngineAnswer(
+            "CREATE OR REPLACE FUNCTION \"NF_E22\"(\"P\" TIMESTAMP_NTZ(9) DEFAULT CAST('2020-01-01 00:00:00' AS "
+                + "TIMESTAMP_NTZ(9))) | RETURNS VARCHAR | LANGUAGE SQL | AS '''x''';",
             "SELECT GET_DDL('FUNCTION', 'nf_e22(TIMESTAMP_NTZ)')");
         assertAnswer(
             "Function NF_E23 successfully created.",
@@ -503,7 +505,9 @@ public class RoutineParameterDefaultTest extends MeasuredCellsTestSupport {
             "Function NF_E61 successfully created.",
             "CREATE OR REPLACE FUNCTION nf_e61(p TIMESTAMP_TZ DEFAULT '2020-01-01 00:00:00 +01:00'::TIMESTAMP_TZ) "
                 + "RETURNS VARCHAR AS '''x'''");
-        answer(
+        assertEngineAnswer(
+            "CREATE OR REPLACE FUNCTION \"NF_E61\"(\"P\" TIMESTAMP_TZ(9) DEFAULT CAST('2020-01-01 00:00:00 +01:00' AS "
+                + "TIMESTAMP_TZ(9))) | RETURNS VARCHAR | LANGUAGE SQL | AS '''x''';",
             "SELECT GET_DDL('FUNCTION', 'nf_e61(TIMESTAMP_TZ)')");
         assertAnswer(
             "Function NF_E62 successfully created.",

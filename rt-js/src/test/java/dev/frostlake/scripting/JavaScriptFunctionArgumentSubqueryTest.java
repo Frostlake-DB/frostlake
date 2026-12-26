@@ -16,29 +16,30 @@
 
 package dev.frostlake.scripting;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated scalar subquery the account cannot evaluate, written as the argument of a JavaScript function: the
- * refusal is placed, as it is under a built-in call, where the same subquery inside a SQL function's arguments is
- * refused in that function's name with no place given. Every answer is live-verified.
+ * A correlated subquery written as the argument of a JavaScript function is computed for each outer row and handed
+ * to the function as a value, as it is under a built-in call.
  */
+@AnyCorrelatedSubqueries
 public class JavaScriptFunctionArgumentSubqueryTest extends MeasuredCellsTestSupport {
 
     @Test
-    public void theRefusalIsPlaced() {
+    public void theSubqueryIsComputedForEachRow() {
         engine.execute("CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
         engine.execute("INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         engine.execute("CREATE OR REPLACE TABLE g (id INT, v INT)");
         engine.execute("INSERT INTO g VALUES (5, 50), (6, 60)");
         engine.execute("CREATE OR REPLACE FUNCTION fj(x FLOAT) RETURNS FLOAT LANGUAGE JAVASCRIPT AS 'return X + 1'");
-        assertAnswer(unsupportedAt(10),
-            "SELECT fj((SELECT MAX(fz.id + g.v) FROM g)) FROM fz");
-        assertAnswer(unsupportedAt(14),
-            "SELECT ABS(fj((SELECT MAX(fz.id + g.v) FROM g))) FROM fz");
-        assertAnswer(unsupportedAt(27),
-            "SELECT id FROM fz WHERE fj((SELECT MAX(fz.id + g.v) FROM g)) > 0");
+        assertEngineAnswer("66.0 ;; 68.0",
+            "SELECT fj((SELECT MAX(fz.id + g.v) FROM g)) FROM fz ORDER BY 1");
+        assertEngineAnswer("66.0 ;; 68.0",
+            "SELECT ABS(fj((SELECT MAX(fz.id + g.v) FROM g))) FROM fz ORDER BY 1");
+        assertEngineAnswer("5 ;; 7",
+            "SELECT id FROM fz WHERE fj((SELECT MAX(fz.id + g.v) FROM g)) > 0 ORDER BY 1");
     }
 }

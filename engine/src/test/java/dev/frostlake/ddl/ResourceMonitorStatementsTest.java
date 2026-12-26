@@ -110,4 +110,40 @@ public class ResourceMonitorStatementsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | options IF NOT EXISTS and OR REPLACE are incompatible.",
             "CREATE OR REPLACE RESOURCE MONITOR IF NOT EXISTS rm_c");
     }
+
+    @Test
+    public void aFrequencyAndAStartAreSetTogether() {
+        final String together = "REFUSED SQL compilation error: | FREQUENCY and START_TIMESTAMP of a resource monitor"
+            + " are set together.";
+        assertAnswer(together, "CREATE RESOURCE MONITOR rm_d WITH FREQUENCY = DAILY");
+        assertAnswer(together, "CREATE RESOURCE MONITOR rm_d WITH START_TIMESTAMP = IMMEDIATELY");
+        engine.execute("CREATE RESOURCE MONITOR rm_d");
+        assertAnswer(together, "ALTER RESOURCE MONITOR rm_d SET FREQUENCY = DAILY");
+        assertAnswer("Statement executed successfully.",
+            "ALTER RESOURCE MONITOR rm_d SET FREQUENCY = DAILY START_TIMESTAMP = IMMEDIATELY");
+        assertAnswer("Statement executed successfully.", "ALTER RESOURCE MONITOR rm_d SET FREQUENCY = WEEKLY");
+        engine.execute("DROP RESOURCE MONITOR rm_d");
+    }
+
+    @Test
+    public void theAccountHasOneMonitor() {
+        final String levels = "SHOW RESOURCE MONITORS ->> SELECT \"name\", \"level\" FROM $1 ORDER BY 1";
+        engine.execute("CREATE RESOURCE MONITOR rm_e");
+        engine.execute("CREATE RESOURCE MONITOR rm_f");
+        engine.execute("USE ROLE ACCOUNTADMIN");
+        assertAnswer("Statement executed successfully.", "ALTER ACCOUNT SET RESOURCE_MONITOR = rm_e");
+        assertEngineAnswer("RM_E|ACCOUNT ;; RM_F|null", levels);
+        assertAnswer("Statement executed successfully.", "ALTER ACCOUNT SET RESOURCE_MONITOR = \"RM_F\"");
+        assertEngineAnswer("RM_E|null ;; RM_F|ACCOUNT", levels);
+        assertAnswer("REFUSED SQL compilation error: | Resource monitor 'RM_NONE' does not exist or not authorized."
+            + " Your primary role <ROLE> must have at least one privilege granted on RESOURCE MONITOR RM_NONE.",
+            "ALTER ACCOUNT SET RESOURCE_MONITOR = rm_none");
+        assertAnswer("REFUSED SQL compilation error: | invalid value ''RM_E'' for property 'RESOURCE_MONITOR'",
+            "ALTER ACCOUNT SET RESOURCE_MONITOR = 'RM_E'");
+        assertEngineAnswer("RM_E|null ;; RM_F|ACCOUNT", levels);
+        assertAnswer("Statement executed successfully.", "ALTER ACCOUNT UNSET RESOURCE_MONITOR");
+        assertEngineAnswer("RM_E|null ;; RM_F|null", levels);
+        engine.execute("DROP RESOURCE MONITOR rm_e");
+        engine.execute("DROP RESOURCE MONITOR rm_f");
+    }
 }

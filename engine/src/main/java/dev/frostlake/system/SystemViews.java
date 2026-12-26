@@ -25,6 +25,7 @@ import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.RetentionChain;
+import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.SystemDatabase;
 import dev.frostlake.metastore.SystemSchema;
 import dev.frostlake.metastore.model.CheckConstraint;
@@ -40,6 +41,7 @@ import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.Role;
 import dev.frostlake.metastore.model.RoutineEnvironment;
 import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.SemanticView;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.Table;
@@ -66,23 +68,20 @@ import dev.frostlake.types.UuidType;
 import dev.frostlake.types.VectorType;
 import dev.frostlake.values.ValueRange;
 
+import java.math.BigDecimal;
 import java.time.Instant;
 import java.time.OffsetDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collection;
 import java.util.Collections;
+import java.util.Comparator;
 import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Set;
 
-import org.slf4j.Logger;
-import org.slf4j.LoggerFactory;
-
 public class SystemViews {
-
-    private static final Logger logger = LoggerFactory.getLogger(SystemViews.class);
 
     /** The YES / NO spelling INFORMATION_SCHEMA uses for booleans (SHOW output uses Y / N). */
     private static final String YES_NO_TRUE = "YES";
@@ -151,7 +150,7 @@ public class SystemViews {
             colLtz("CREATED"), colLtz("LAST_ALTERED"), colLong("RETENTION_TIME"), colText("TYPE", 19),
             col("REPLICABLE_WITH_FAILOVER_GROUPS"), col("OWNER_ROLE_TYPE")
         ));
-        for (final Database db : catalog.getAllDatabases()) {
+        for (final Database db : catalog.readAllDatabases()) {
             if (SystemDatabase.is(db.getName())) {
                 // The account's DATABASES view leaves the SNOWFLAKE database out (live-verified).
                 continue;
@@ -283,14 +282,14 @@ public class SystemViews {
                         // The retention SHOW TABLES reports: the table's own, else its container's; a temporary
                         // table keeps no history.
                         rowCount, 0L, table.isTemporary() ? Long.valueOf(0L)
-                            : Long.valueOf(RetentionChain.effectiveDays(db, schema, table)),
+                            : Long.valueOf(RetentionChain.effectiveDays(catalog, db, schema, table)),
                         null, null, null, null, null, YES_NO_TRUE, YES_NO_TRUE, null,
                         table.getCreatedTime(), table.getLastAlteredTime(), table.getLastDdlTime(),
                         // A table with a clustering key is reclustered unless that was suspended.
                         table.getLastDdlBy(), yesNo(!table.getClusterKeys().isEmpty()
                             && !table.isReclusterSuspended()), table.getComment(),
                         yesNo(table.isTemporary()), YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE,
-                        yesNo(table.isHybrid()), YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE
+                        yesNo(table.isHybrid()), YES_NO_FALSE, YES_NO_FALSE, yesNo(table.isInteractive())
                     ));
                 }
                 for (final View view : schema.getViews()) {
@@ -305,13 +304,13 @@ public class SystemViews {
                     final boolean keyed = !view.getClusterKeys().isEmpty();
                     result.addRow(shapedRow(db, schema, view.getName(), view.getOwner(), view.getLastDdlBy(),
                         "MATERIALIZED VIEW", view.getCreatedTime(), view.getLastDdlTime(), view.getComment(), null,
-                        Long.valueOf(RetentionChain.effectiveDays(db, schema, null)),
+                        Long.valueOf(RetentionChain.effectiveDays(catalog, db, schema, null)),
                         keyed ? "LINEAR(" + String.join(", ", view.getClusterKeys()) + ")" : null,
                         keyed && !view.isReclusterSuspended() ? YES_NO_TRUE : YES_NO_FALSE));
                 }
                 for (final DynamicTable dynamicTable : schema.getDynamicTables()) {
                     result.addRow(dynamicTableRow(db, schema, dynamicTable,
-                        Long.valueOf(RetentionChain.effectiveDays(db, schema, null))));
+                        Long.valueOf(RetentionChain.dynamicTableDays(catalog, db, schema, dynamicTable))));
                 }
             }
         }
@@ -343,7 +342,7 @@ public class SystemViews {
             table.getCreatedTime(), table.getLastDdlTime(), table.getLastDdlTime(), table.getLastDdlBy(),
             YES_NO_FALSE, table.getComment(),
             YES_NO_FALSE, YES_NO_FALSE, YES_NO_TRUE,
-            YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE
+            YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, YES_NO_FALSE, yesNo(table.isInteractive())
         );
     }
 
@@ -504,9 +503,17 @@ public class SystemViews {
     /**
      * COLUMN_DEFAULT's text: the default as DESCRIBE, SHOW COLUMNS and GET_DDL tell it — a string quoted, a boolean in
      * capitals, a clock as the account prints it, an expression as it is told back — and null for an explicit
-     * {@code DEFAULT NULL}, which leaves the column with no default (all live-verified).
+     * {@code DEFAULT NULL}, which leaves the column with no default (all live-verified). A floating-point default
+     * is spelled as a plain decimal, without an exponent: {@code 1e37} in full and {@code 1E2} as {@code 100}; one
+     * too large for the type reads {@code Infinity}.
      */
     private static String columnDefault(final Object stored) {
+        if (stored instanceof Double || stored instanceof Float) {
+            final double value = ((Number) stored).doubleValue();
+            if (!Double.isNaN(value) && !Double.isInfinite(value)) {
+                return new BigDecimal(Double.toString(value)).stripTrailingZeros().toPlainString();
+            }
+        }
         return "NULL".equals(stored) ? null : ShowResultHelpers.renderDefaultExpression(stored);
     }
 
@@ -742,20 +749,21 @@ public class SystemViews {
                        table.constraintCreatedTime(name), table.constraintLastAlteredTime(name), relyText);
     }
 
-    // The name of the PRIMARY KEY constraint a foreign key points at — REFERENTIAL_CONSTRAINTS reports it
-    // as the referenced (unique) constraint. Null when the referenced table is unknown or has no PK.
-    private String referencedPrimaryKeyName(final Schema schema, final String referencedTable) {
-        final String bare = QualifiedName.parse(referencedTable).last();
-        Table target = schema.hasTable(bare) ? schema.getTable(bare) : null;
-        if (target == null) {
-            try {
-                target = catalog.resolveTable(referencedTable);
-            } catch (final RuntimeException e) {
-                logger.debug("Referenced table {} not resolvable for REFERENTIAL_CONSTRAINTS", referencedTable);
-                return null;
-            }
-        }
-        return target != null ? target.primaryKeyConstraintName() : null;
+    /** The schema of the table a foreign key references, read from the child's; the child's own when it is gone. */
+    private Schema parentSchema(final Schema schema, final String referencedTable) {
+        final Schema parent = StreamSources.schemaNamed(catalog, schema, referencedTable);
+        return parent != null ? parent : schema;
+    }
+
+    /**
+     * The key a foreign key references, which REFERENTIAL_CONSTRAINTS reports as the referenced (unique) constraint:
+     * the UNIQUE key of the referenced columns or the primary key, as SHOW IMPORTED KEYS names it. Null when the
+     * referenced table is gone or has no such key.
+     */
+    private static String referencedKeyName(final Schema parent, final String referencedTable,
+                                            final List<String> referencedColumns) {
+        final String name = QualifiedName.parse(referencedTable).last();
+        return parent.hasTable(name) ? parent.getTable(name).referencedKeyName(referencedColumns) : null;
     }
 
     // ── CHECK_CONSTRAINTS ─────────────────────────────────────────────────────
@@ -807,10 +815,12 @@ public class SystemViews {
                     for (final TableColumn col : table.getColumns()) {
                         if (col.hasForeignKey()) {
                             final String name = table.columnForeignKeyConstraintName(col.getName());
+                            final Schema parent = parentSchema(schema, col.getReferencedTable());
                             result.addRow(new Row(
                                 db.getName(), schema.getName(), name,
-                                db.getName(), schema.getName(),
-                                referencedPrimaryKeyName(schema, col.getReferencedTable()),
+                                parent.getDatabaseName(), parent.getName(),
+                                referencedKeyName(parent, col.getReferencedTable(), col.getReferencedColumn() == null
+                                    ? null : Collections.singletonList(col.getReferencedColumn())),
                                 FOREIGN_KEY_MATCH, "NO ACTION", "NO ACTION", null,
                                 table.constraintCreatedTime(name), table.constraintLastAlteredTime(name)
                             ));
@@ -818,11 +828,12 @@ public class SystemViews {
                     }
                     // Table-level FOREIGN KEY constraints (one referential row per constraint).
                     for (final ForeignKeyConstraint fk : table.getForeignKeys()) {
+                        final Schema parent = parentSchema(schema, fk.getReferencedTable());
                         result.addRow(new Row(
                             db.getName(), schema.getName(),
                             fk.getConstraintName(),
-                            db.getName(), schema.getName(),
-                            referencedPrimaryKeyName(schema, fk.getReferencedTable()),
+                            parent.getDatabaseName(), parent.getName(),
+                            referencedKeyName(parent, fk.getReferencedTable(), fk.getReferencedColumns()),
                             FOREIGN_KEY_MATCH,
                             fk.getOnUpdate() != null ? fk.getOnUpdate() : "NO ACTION",
                             fk.getOnDelete() != null ? fk.getOnDelete() : "NO ACTION",
@@ -978,6 +989,41 @@ public class SystemViews {
                         String.valueOf(seq.getIncrement()), YES_NO_FALSE,
                         created, lastAltered, seq.isOrder() ? YES_NO_TRUE : YES_NO_FALSE, seq.getComment()
                     ));
+                }
+            }
+        }
+        return inSessionZone(result);
+    }
+
+    // ── SEMANTIC_* ────────────────────────────────────────────────────────────
+
+    /**
+     * One of the INFORMATION_SCHEMA SEMANTIC_* views filled from the database's semantic views (see
+     * SemanticViewRows), each schema's views by name.
+     *
+     * @param viewName     the view's name
+     * @param databaseName the database
+     * @param shape        the view's columns, with no rows
+     * @return the view
+     */
+    public ResultSet querySemanticViews(final String viewName, final String databaseName, final ResultSet shape) {
+        final ResultSet result = new ResultSet(shape.getColumns());
+        for (final Database db : databases(databaseName)) {
+            for (final Schema schema : schemas(db, null)) {
+                final List<SemanticView> views = new ArrayList<>(schema.getSemanticViews());
+                Collections.sort(views, new Comparator<SemanticView>() {
+                    @Override
+                    public int compare(final SemanticView a, final SemanticView b) {
+                        return a.getName().compareTo(b.getName());
+                    }
+                });
+                for (final SemanticView view : views) {
+                    if (!lists("SEMANTIC_VIEW", schema, view.getName(), view.getOwner())) {
+                        continue;
+                    }
+                    for (final Row row : SemanticViewRows.of(viewName, db.getName(), schema.getName(), view)) {
+                        result.addRow(row);
+                    }
                 }
             }
         }
@@ -1328,7 +1374,7 @@ public class SystemViews {
     private List<Database> databases(final String databaseName) {
         return databaseName != null
             ? Collections.singletonList(catalog.getDatabase(databaseName))
-            : catalog.getAllDatabases();
+            : catalog.readAllDatabases();
     }
 
     /** The schemas of a database a view walks: the named one or all of them, less those the rights do not enter. */
@@ -1442,12 +1488,13 @@ public class SystemViews {
 
     /**
      * A routine's PACKAGES cell: the packages it takes from its artifact repository - for a Python routine that
-     * writes ARTIFACT_REPOSITORY_PACKAGES those, told even when there are none - or null when it names none.
+     * writes ARTIFACT_REPOSITORY_PACKAGES those, told even when there are none - or null when it writes no PACKAGES
+     * clause.
      */
     private String packages(final RoutineEnvironment environment, final List<String> packages) {
         final RoutineEnvironment described = environment.copy();
         described.setPackages(packages);
-        if (described.getArtifactRepositoryPackages() != null) {
+        if (described.getArtifactRepositoryPackages() != null || described.isPackagesDeclared()) {
             return JsonTextList.of(described.repositoryPackages());
         }
         return listOrNull(packages);

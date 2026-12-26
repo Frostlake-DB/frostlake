@@ -145,35 +145,35 @@ public class HandlerAnswerScanTest extends MeasuredCellsTestSupport {
                 "ab",
                 "SELECT $1 FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r4()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r5()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r6()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r7()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r8()");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS r4t");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pi()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS abs(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS upper(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pi(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS coalesce(INT, INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nvl2x()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS round(FLOAT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS length(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS greatest(INT, INT)");
         }
     }
@@ -274,35 +274,35 @@ public class HandlerAnswerScanTest extends MeasuredCellsTestSupport {
                 "1",
                 "BEGIN CALL pi(); RETURN 1; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r4()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r5()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r6()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r7()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r8()");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS r4t");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pi()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS abs(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS upper(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pi(INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS coalesce(INT, INT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS nvl2x()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS round(FLOAT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS length(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS greatest(INT, INT)");
         }
     }
@@ -310,7 +310,7 @@ public class HandlerAnswerScanTest extends MeasuredCellsTestSupport {
     @Test
     public void readingTheScan() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE rt (v VARCHAR)");
             assertAnswer(
                 "Function R4 successfully created.",
@@ -409,13 +409,13 @@ public class HandlerAnswerScanTest extends MeasuredCellsTestSupport {
                 "0",
                 "SELECT COUNT(*) FROM rt");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r4()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS r9()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS rb()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS rv()");
         }
     }

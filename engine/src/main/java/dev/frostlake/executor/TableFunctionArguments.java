@@ -25,7 +25,6 @@ import java.util.Arrays;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 
@@ -56,6 +55,17 @@ public final class TableFunctionArguments {
     private static final String ALERT_HISTORY = "ALERT_HISTORY";
     private static final String COPY_HISTORY = "COPY_HISTORY";
     private static final String GENERATOR = "GENERATOR";
+    private static final String GET_CONTACTS = "GET_CONTACTS";
+    private static final String CURRENT_TASK_GRAPHS = "CURRENT_TASK_GRAPHS";
+    private static final String COMPLETE_TASK_GRAPHS = "COMPLETE_TASK_GRAPHS";
+    private static final String DYNAMIC_TABLE_REFRESH_HISTORY = "DYNAMIC_TABLE_REFRESH_HISTORY";
+
+    /** The database and the schema the SNOWFLAKE.CORE-only functions must be qualified with. */
+    private static final String SNOWFLAKE = "SNOWFLAKE";
+    private static final String CORE = "CORE";
+
+    /** The table functions that exist ONLY as SNOWFLAKE.CORE's. */
+    private static final Set<String> SNOWFLAKE_CORE_ONLY = new HashSet<>(Arrays.asList(GET_CONTACTS));
 
     /** The schema the INFORMATION_SCHEMA-only functions must be qualified with. */
     private static final String INFORMATION_SCHEMA = "INFORMATION_SCHEMA";
@@ -69,8 +79,8 @@ public final class TableFunctionArguments {
         new HashSet<>(Arrays.asList(QUERY_HISTORY, "QUERY_HISTORY_BY_SESSION", "QUERY_HISTORY_BY_USER",
             "QUERY_HISTORY_BY_WAREHOUSE", TASK_HISTORY, TAG_REFERENCES, "TAG_REFERENCES_ALL_COLUMNS",
             ALERT_HISTORY, COPY_HISTORY, "TASK_DEPENDENTS",
-            "CURRENT_TASK_GRAPHS", "COMPLETE_TASK_GRAPHS", "SERVERLESS_TASK_HISTORY",
-            "DYNAMIC_TABLE_REFRESH_HISTORY", "POLICY_REFERENCES", DATA_METRIC_FUNCTION_REFERENCES));
+            CURRENT_TASK_GRAPHS, COMPLETE_TASK_GRAPHS, "SERVERLESS_TASK_HISTORY",
+            DYNAMIC_TABLE_REFRESH_HISTORY, "POLICY_REFERENCES", DATA_METRIC_FUNCTION_REFERENCES));
 
     /**
      * How live NAMES a positional parameter, by function. Most report the 1-based position
@@ -106,6 +116,18 @@ public final class TableFunctionArguments {
         ACCEPTED_NAMES.put(SPLIT_TO_TABLE, new ArrayList<String>());
         ACCEPTED_NAMES.put(STRTOK_SPLIT_TO_TABLE, new ArrayList<String>());
         ACCEPTED_NAMES.put(InferSchemaArguments.FUNCTION, InferSchemaArguments.PARAMETERS);
+        // CURRENT_TASK_GRAPHS takes its two documented arguments by name and no other.
+        ACCEPTED_NAMES.put(CURRENT_TASK_GRAPHS, Arrays.asList("RESULT_LIMIT", "ROOT_TASK_NAME"));
+        // The history listings take their documented arguments by name and no other.
+        ACCEPTED_NAMES.put(TASK_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START", "SCHEDULED_TIME_RANGE_END",
+            "RESULT_LIMIT", "TASK_NAME", "ERROR_ONLY", "ROOT_TASK_ID"));
+        ACCEPTED_NAMES.put(QUERY_HISTORY, Arrays.asList("END_TIME_RANGE_START", "END_TIME_RANGE_END",
+            "RESULT_LIMIT", "INCLUDE_CLIENT_GENERATED_STATEMENT"));
+        ACCEPTED_NAMES.put(ALERT_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START", "SCHEDULED_TIME_RANGE_END",
+            "RESULT_LIMIT", "ALERT_NAME"));
+        ACCEPTED_NAMES.put(COMPLETE_TASK_GRAPHS, Arrays.asList("RESULT_LIMIT", "ROOT_TASK_NAME", "ERROR_ONLY"));
+        ACCEPTED_NAMES.put(DYNAMIC_TABLE_REFRESH_HISTORY, Arrays.asList("DATA_TIMESTAMP_START",
+            "DATA_TIMESTAMP_END", "RESULT_LIMIT", "NAME", "NAME_PREFIX", "ERROR_ONLY"));
         // TO_QUERY is deliberately absent: beyond SQL it takes ARBITRARY names, which bind to the
         // :name placeholders inside the text, so there is no list to check against.
 
@@ -137,6 +159,7 @@ public final class TableFunctionArguments {
 
         POSITIONAL_PARAMETER_NAMES.put(QUERY_HISTORY, Arrays.asList("END_TIME_RANGE_START"));
         POSITIONAL_PARAMETER_NAMES.put(TASK_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START"));
+        POSITIONAL_PARAMETER_NAMES.put(ALERT_HISTORY, Arrays.asList("SCHEDULED_TIME_RANGE_START"));
 
         final Map<String, TableFunctionParameterKind> generator = new HashMap<>();
         generator.put("ROWCOUNT", TableFunctionParameterKind.NUMBER);
@@ -171,6 +194,10 @@ public final class TableFunctionArguments {
         taskHistory.put("SCHEDULED_TIME_RANGE_START", TableFunctionParameterKind.TIMESTAMP);
         PARAMETER_KINDS.put(TASK_HISTORY, taskHistory);
 
+        final Map<String, TableFunctionParameterKind> alertHistory = new HashMap<>();
+        alertHistory.put("SCHEDULED_TIME_RANGE_START", TableFunctionParameterKind.TIMESTAMP);
+        PARAMETER_KINDS.put(ALERT_HISTORY, alertHistory);
+
         // COPY_HISTORY's table is a text and its range two timestamps, a positional call filling them in that order.
         final Map<String, TableFunctionParameterKind> copyHistory = new HashMap<>();
         copyHistory.put("TABLE_NAME", TableFunctionParameterKind.STRING);
@@ -191,6 +218,10 @@ public final class TableFunctionArguments {
      *                     the parse-tree reader), or null for a keyword-named call
      */
     public static void validateQualification(final String functionName, final String[] written) {
+        if (SNOWFLAKE_CORE_ONLY.contains(functionName)) {
+            requireSnowflakeCore(functionName, written);
+            return;
+        }
         if (!INFORMATION_SCHEMA_ONLY.contains(functionName)) {
             return;
         }
@@ -199,6 +230,23 @@ public final class TableFunctionArguments {
             throw new RuntimeException(SqlCompilationError.of("Invalid identifier " + spelledName(functionName,
                 written)));
         }
+    }
+
+    /**
+     * Refuse a function of SNOWFLAKE.CORE called by any other name as a table function no one declared: unqualified
+     * or under INFORMATION_SCHEMA {@code Unknown table function NOSUCH.INFORMATION_SCHEMA.GET_CONTACTS}, under any
+     * other schema {@code Unknown user-defined table function PUBLIC.GET_CONTACTS} (live-verified).
+     */
+    private static void requireSnowflakeCore(final String functionName, final String[] written) {
+        if (written != null && written.length == 3 && SNOWFLAKE.equals(written[0]) && CORE.equals(written[1])) {
+            return;
+        }
+        if (written == null || written.length < 2) {
+            throw new RuntimeException(SqlCompilationError.of("Unknown table function "
+                + SqlIdentifiers.spellCanonical(functionName)));
+        }
+        throw new RuntimeException(SqlCompilationError.of((INFORMATION_SCHEMA.equals(written[written.length - 2])
+            ? "Unknown table function " : "Unknown user-defined table function ") + spelledName(functionName, written)));
     }
 
     /**
@@ -239,7 +287,7 @@ public final class TableFunctionArguments {
      * @param namesInOrder one entry per argument in call order — the name as written and upper-cased,
      *                     or null where the argument was passed positionally
      */
-    public static void validateNames(final String functionName, final Token nameToken,
+    public static void validateNames(final String functionName, final Token nameToken, final boolean qualified,
                                      final List<String> namesInOrder) {
         final List<String> accepted = ACCEPTED_NAMES.get(functionName);
         if (accepted != null) {
@@ -247,10 +295,7 @@ public final class TableFunctionArguments {
                 final String written = namesInOrder.get(i);
                 // A quoted name matches no parameter, whatever it spells: FLATTEN("INPUT" => …) is refused.
                 if (written != null && !accepted.contains(written)) {
-                    // DATA_METRIC_FUNCTION_REFERENCES is named by the first part of the call's name, the schema
-                    // the function is read from.
-                    final String shown = DATA_METRIC_FUNCTION_REFERENCES.equals(functionName)
-                        ? nameToken.getText().toUpperCase(Locale.ROOT) : echoed(functionName, nameToken);
+                    final String shown = shown(functionName, nameToken, qualified);
                     throw new RuntimeException(at(nameToken, "invalid argument for function ["
                         + shown + "] unexpected argument [" + written + "] at position "
                         + (i + 1) + ","));
@@ -260,13 +305,13 @@ public final class TableFunctionArguments {
         final String required = REQUIRED_PARAMETER.get(functionName);
         if (required != null && !namesInOrder.isEmpty() && !supplies(namesInOrder, required)) {
             throw new RuntimeException(at(nameToken, "missing required argument [" + required + "] for function ["
-                + echoed(functionName, nameToken) + "]"));
+                + shown(functionName, nameToken, qualified) + "]"));
         }
     }
 
     /**
      * COPY_HISTORY takes its table and its start time, by name or position: a call that gives fewer arguments is
-     * refused for the count, and a table given as NULL as missing, each naming the first part of the call's name;
+     * refused for the count, and a table given as NULL as missing, each naming the call as {@link #shown} does;
      * TO_QUERY's text given as {@code SQL => NULL} is missing too (live-verified).
      *
      * @param functionName  the function, unqualified and upper-cased
@@ -275,13 +320,14 @@ public final class TableFunctionArguments {
      * @param argumentTexts each argument's text as written
      */
     public static void validateRequiredArguments(final String functionName, final Token nameToken,
-                                                 final List<String> namesInOrder, final List<String> argumentTexts) {
+                                                 final boolean qualified, final List<String> namesInOrder,
+                                                 final List<String> argumentTexts) {
         if (TO_QUERY.equals(functionName)) {
             // TO_QUERY's text given as NULL by its name is missing; a NULL given positionally is no string.
             for (int i = 0; i < namesInOrder.size(); i++) {
                 if ("SQL".equals(namesInOrder.get(i)) && "NULL".equalsIgnoreCase(argumentTexts.get(i).trim())) {
                     throw new RuntimeException(at(nameToken, "missing required argument [SQL] for function ["
-                        + nameToken.getText().toUpperCase(Locale.ROOT) + "]"));
+                        + shown(functionName, nameToken, qualified) + "]"));
                 }
             }
             return;
@@ -289,7 +335,7 @@ public final class TableFunctionArguments {
         if (!COPY_HISTORY.equals(functionName)) {
             return;
         }
-        final String shown = nameToken.getText().toUpperCase(Locale.ROOT);
+        final String shown = shown(functionName, nameToken, qualified);
         if (namesInOrder.size() < 2) {
             throw new RuntimeException(at(nameToken, "not enough arguments for function [" + shown + "], expected 2,"
                 + " got " + namesInOrder.size()));
@@ -305,15 +351,12 @@ public final class TableFunctionArguments {
     }
 
     /**
-     * How a refusal names FLATTEN and SPLIT_TO_TABLE: by the first part of the call's name as it is written,
-     * whatever its case and quotes - {@code [flatten]}, {@code [FQ_S]}, {@code ["fq_s"]}, {@code [test_db]}. A
-     * qualifier before a built-in table function's name is not looked up - the built-in runs whatever schema the
-     * name is written under, one that holds a function of that name included - and is all the refusal echoes
-     * (live-verified). Every other function is named as its own rule measured it.
+     * How an argument refusal names a table function: an unqualified call by its name as written, whatever its case
+     * and quotes - {@code [flatten]}, {@code ["FLATTEN"]} - and a qualified one by the function's own name,
+     * {@code [FLATTEN]}, {@code [COPY_HISTORY]} for {@code information_schema.copy_history} (live-verified).
      */
-    private static String echoed(final String functionName, final Token nameToken) {
-        return FLATTEN.equals(functionName) || SPLIT_TO_TABLE.equals(functionName) ? nameToken.getText()
-            : functionName;
+    private static String shown(final String functionName, final Token nameToken, final boolean qualified) {
+        return qualified ? functionName : nameToken.getText();
     }
 
     /**
@@ -326,34 +369,39 @@ public final class TableFunctionArguments {
      *
      * @param argumentTexts the source text of each positional argument, in order
      */
-    public static void validateArity(final String functionName, final Token nameToken,
+    public static void validateArity(final String functionName, final Token nameToken, final boolean qualified,
                                      final List<String> argumentTexts) {
         if (TO_QUERY.equals(functionName) && argumentTexts.isEmpty()) {
             throw new RuntimeException(at(nameToken, "not enough arguments for function ["
-                + functionName + "], expected 1, got 0"));
+                + shown(functionName, nameToken, qualified) + "], expected 1, got 0"));
         }
         if (TO_QUERY.equals(functionName) && argumentTexts.size() == 1
                 && "NULL".equalsIgnoreCase(argumentTexts.get(0).trim())) {
             // The bare word NULL written for the text is no text at all: the argument is missing (live-verified).
             throw new RuntimeException(at(nameToken,
-                "missing required argument [" + REQUIRED_PARAMETER.get(TO_QUERY) + "] for function [" + functionName + "]"));
+                "missing required argument [" + REQUIRED_PARAMETER.get(TO_QUERY) + "] for function ["
+                    + shown(functionName, nameToken, qualified) + "]"));
         }
         if ((TAG_REFERENCES.equals(functionName) || TAG_REFERENCES_ALL_COLUMNS.equals(functionName))
                 && argumentTexts.size() > 2) {
-            // The refusal names the first part of the call's name, the schema the function is read from.
             throw new RuntimeException(at(nameToken, "too many arguments for function ["
-                + nameToken.getText().toUpperCase(Locale.ROOT) + "] expected 2, got " + argumentTexts.size()));
+                + shown(functionName, nameToken, qualified) + "] expected 2, got " + argumentTexts.size()));
+        }
+        if (GET_CONTACTS.equals(functionName) && argumentTexts.size() > 3) {
+            // The object, its domain and a contact are all a call takes.
+            throw new RuntimeException(at(nameToken, "too many arguments for function ["
+                + shown(functionName, nameToken, qualified) + "] expected 3, got " + argumentTexts.size()));
         }
         final int given = argumentTexts.size();
         if (FLATTEN.equals(functionName)) {
             // FLATTEN takes its input and up to four more by position (live-verified).
             if (given == 0) {
                 throw new RuntimeException(at(nameToken, "not enough arguments for function ["
-                    + nameToken.getText() + "], expected 1, got 0"));
+                    + shown(functionName, nameToken, qualified) + "], expected 1, got 0"));
             }
             if (given > FLATTEN_PARAMETERS.size()) {
                 throw new RuntimeException(at(nameToken, "too many arguments for function ["
-                    + nameToken.getText() + "] expected " + FLATTEN_PARAMETERS.size() + ", got " + given));
+                    + shown(functionName, nameToken, qualified) + "] expected " + FLATTEN_PARAMETERS.size() + ", got " + given));
             }
             return;
         }
@@ -362,7 +410,7 @@ public final class TableFunctionArguments {
         }
         if (given == 0) {
             throw new RuntimeException(at(nameToken, "not enough arguments for function ["
-                + nameToken.getText() + "], expected 1, got 0"));
+                + shown(functionName, nameToken, qualified) + "], expected 1, got 0"));
         }
         if (given == 1) {
             throw new RuntimeException(SqlCompilationError.at(0, -1, "not enough arguments for function"
@@ -370,7 +418,7 @@ public final class TableFunctionArguments {
         }
         if (given > 2) {
             throw new RuntimeException(at(nameToken, "too many arguments for function ["
-                + nameToken.getText() + "] expected 2, got " + given));
+                + shown(functionName, nameToken, qualified) + "] expected 2, got " + given));
         }
     }
 

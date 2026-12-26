@@ -166,6 +166,34 @@ public class SnowflakeDriverProtocolTest {
     }
 
     @Test
+    public void aLoginDatabaseEntersOnlyTheSchemaItNames() throws SQLException {
+        // Unlike USE DATABASE, a login's database enters no PUBLIC of its own: the session stands in the schema the
+        // login names when it is there, and in none otherwise; a database that is not there leaves it nowhere
+        // (live-verified).
+        for (final String[] login : new String[][] {{"sfp_db", null, "SFP_DB|null"},
+                {"sfp_db", "no_such_schema", "SFP_DB|null"}, {"sfp_db", "public", "SFP_DB|PUBLIC"},
+                {"SFP_DB", "PUBLIC", "SFP_DB|PUBLIC"}, {"no_such_db", "PUBLIC", "null|null"},
+                {null, "PUBLIC", "null|null"}}) {
+            final Properties properties = new Properties();
+            properties.put("user", "any_user");
+            properties.put("password", "any_password");
+            properties.put("disablePlatformDetection", "true");
+            if (login[0] != null) {
+                properties.put("db", login[0]);
+            }
+            if (login[1] != null) {
+                properties.put("schema", login[1]);
+            }
+            try (Connection connection = DriverManager.getConnection(url, properties);
+                 Statement statement = connection.createStatement()) {
+                assertEquals(List.of(login[2]),
+                    rows(statement.executeQuery("SELECT CURRENT_DATABASE(), CURRENT_SCHEMA()")),
+                    login[0] + "." + login[1]);
+            }
+        }
+    }
+
+    @Test
     public void statementsAnswerTheirCountsAndTheirValues() throws SQLException {
         try (Connection connection = connect("sfp_db");
              Statement statement = connection.createStatement()) {
@@ -254,6 +282,24 @@ public class SnowflakeDriverProtocolTest {
             statement.execute("SELECT 1; CREATE TABLE m (x INT); INSERT INTO m VALUES (1), (2); SELECT x FROM m "
                 + "ORDER BY x");
             assertEquals(List.of("1", "count 0", "count 2", "1,2"), answers(statement));
+        }
+    }
+
+    @Test
+    public void everyStatementOfALongTextStaysReadable() throws SQLException {
+        // The driver reads each statement's result by its query id once the text has run: a text of more statements
+        // than the server keeps requests for still answers every one, the earliest included.
+        final StringBuilder text = new StringBuilder();
+        final List<String> expected = new ArrayList<>();
+        for (int i = 1; i <= 1000; i++) {
+            text.append(i > 1 ? "; " : "").append("SELECT ").append(i);
+            expected.add(String.valueOf(i));
+        }
+        try (Connection connection = connect("sfp_db");
+             Statement statement = connection.createStatement()) {
+            statement.execute("ALTER SESSION SET MULTI_STATEMENT_COUNT = 0");
+            statement.execute(text.toString());
+            assertEquals(expected, answers(statement));
         }
     }
 
@@ -575,6 +621,18 @@ public class SnowflakeDriverProtocolTest {
 
     @Test
     public void resultsComeAsArrowUnlessTheSessionAsksForJson() throws SQLException {
+        // The driver reads a DATE and a wall clock out of Arrow and out of JSON in different zones, so the two agree only
+        // where the JVM's zone is the session's, UTC here.
+        final TimeZone jvmZone = TimeZone.getDefault();
+        TimeZone.setDefault(TimeZone.getTimeZone("UTC"));
+        try {
+            assertArrowReadsAsJson();
+        } finally {
+            TimeZone.setDefault(jvmZone);
+        }
+    }
+
+    private void assertArrowReadsAsJson() throws SQLException {
         try (Connection connection = connect("sfp_db");
              Statement statement = connection.createStatement()) {
             statement.execute("CREATE TABLE a (n NUMBER(38,0), d NUMBER(10,3), f FLOAT, b BOOLEAN, dt DATE, "
@@ -636,12 +694,11 @@ public class SnowflakeDriverProtocolTest {
                  Statement statement = connection.createStatement()) {
                 statement.execute("CREATE STAGE st");
                 try (ResultSet rs = statement.executeQuery("PUT 'file://" + source + "' @st/sub/")) {
-                    // The account's columns, the encryption marker among them; a local stage's files move
-                    // unencrypted, so the driver leaves the marker empty.
+                    // The account's columns, the encryption marker among them: the driver encrypts what it sends.
                     assertEquals("source|target|source_size|target_size|source_compression|target_compression|status"
                         + "|encryption|message", labels(rs));
                     assertTrue(rs.next());
-                    assertEquals("", rs.getString("encryption"));
+                    assertEquals("ENCRYPTED", rs.getString("encryption"));
                     assertEquals("p4.csv", rs.getString("source"));
                     assertEquals("p4.csv.gz", rs.getString("target"));
                     assertEquals("GZIP", rs.getString("target_compression"));
@@ -659,6 +716,7 @@ public class SnowflakeDriverProtocolTest {
                     assertTrue(rs.next());
                     assertEquals("sub/p4.csv.gz", rs.getString("file"));
                     assertEquals("DOWNLOADED", rs.getString("status"));
+                    assertEquals("DECRYPTED", rs.getString("encryption"));
                 }
                 try (InputStream in = new GZIPInputStream(Files.newInputStream(out.resolve("p4.csv.gz")))) {
                     assertEquals("1,a\n2,b\n", new String(in.readAllBytes(), StandardCharsets.UTF_8));
@@ -739,6 +797,22 @@ public class SnowflakeDriverProtocolTest {
             assertEquals(List.of("5"), rows(single));
             final String singleId = single.unwrap(SnowflakeResultSet.class).getQueryID();
             assertArrayEquals(new String[] {singleId}, snowflake.getChildQueryIds(singleId));
+        }
+    }
+
+    @Test
+    public void aSynchronousStatementOnItsOwnIsItsOwnOnlyChild() throws Exception {
+        try (Connection connection = connect("sfp_db");
+             Statement statement = connection.createStatement()) {
+            final SnowflakeConnection snowflake = connection.unwrap(SnowflakeConnection.class);
+            try (ResultSet five = statement.executeQuery("select 5")) {
+                assertEquals(List.of("5"), rows(five));
+            }
+            final String id = statement.unwrap(SnowflakeStatement.class).getQueryID();
+            // The statement is read back by its own ID, and its child query IDs are the statement itself
+            // (live-verified).
+            assertArrayEquals(new String[] {id}, snowflake.getChildQueryIds(id));
+            assertEquals(List.of("5"), rows(snowflake.createResultSet(id)));
         }
     }
 

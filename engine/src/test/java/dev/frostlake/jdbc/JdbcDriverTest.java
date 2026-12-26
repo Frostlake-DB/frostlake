@@ -16,6 +16,7 @@
 
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BuildInfo;
 import dev.frostlake.http.DatabaseHttpServer;
 import java.math.BigDecimal;
 import java.net.ServerSocket;
@@ -63,8 +64,9 @@ public class JdbcDriverTest {
         }
         JDBC_URL = "jdbc:frostlake://localhost:" + TEST_PORT;
         server = new DatabaseHttpServer(TEST_PORT);
+        // The server listens from its construction: a connection made before its dispatcher runs waits in the
+        // backlog, so the tests need not wait for it.
         server.start();
-        Thread.sleep(500);
     }
 
     @AfterAll
@@ -245,7 +247,7 @@ public class JdbcDriverTest {
 
             assertNotNull(meta);
             assertEquals("Frostlake SQL Engine", meta.getDatabaseProductName());
-            assertEquals("1.0.0", meta.getDatabaseProductVersion());
+            assertEquals(BuildInfo.version(), meta.getDatabaseProductVersion());
             assertEquals("Frostlake JDBC Driver", meta.getDriverName());
 
             assertTrue(meta.supportsOuterJoins());

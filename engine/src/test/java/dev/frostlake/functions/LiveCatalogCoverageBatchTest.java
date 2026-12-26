@@ -59,12 +59,12 @@ public class LiveCatalogCoverageBatchTest extends BaseDatabaseTest {
         assertEquals(-5L, ((Number) scalar("SELECT NEGATE(5)")).longValue());
         // DIV is listed in SHOW BUILTIN FUNCTIONS but not invocable in Snowflake ("Unsupported
         // feature 'DIV'", live-verified) — it is deliberately not registered here either.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Unsupported feature 'DIV'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT DIV(10, 4)");
             }
-        });
+        }).getMessage());
         assertEquals(7L, ((Number) scalar("SELECT REGR_VALX(1, 7)")).longValue());
         assertNull(scalar("SELECT REGR_VALX(NULL, 7)"));
         assertEquals(1L, ((Number) scalar("SELECT REGR_VALY(1, 7)")).longValue());
@@ -96,12 +96,14 @@ public class LiveCatalogCoverageBatchTest extends BaseDatabaseTest {
         assertEquals("123e4567-e89b-12d3-a456-426614174000",
             text("SELECT TO_UUID('123E4567-E89B-12D3-A456-426614174000')"));
         // Live-verified: only the hyphenated 8-4-4-4-12 form is a UUID — hyphenless input errors.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT TO_UUID('123E4567E89B12D3A456426614174000')");
-            }
-        });
+        assertEquals("UUID '123E4567E89B12D3A456426614174000' is invalid, expected format is"
+            + " xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx (8-4-4-4-12 hexadecimal digits with hyphens)",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("SELECT TO_UUID('123E4567E89B12D3A456426614174000')");
+                }
+            }).getMessage());
         assertNull(scalar("SELECT TRY_TO_UUID('123E4567E89B12D3A456426614174000')"));
         assertNull(scalar("SELECT TRY_TO_UUID('not-a-uuid')"));
         assertEquals("hi", text("SELECT BINARY_AS_STRING(STRING_AS_BINARY('hi'))"));

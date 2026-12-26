@@ -109,6 +109,8 @@ final class GroupBySelectListValidator {
 
     /** True while HAVING is walked: its refusal is always the bracketed family (live-verified). */
     private boolean insideHaving;
+    /** True while a QUALIFY predicate is walked outside its windows: a select item's name there reads the item. */
+    private boolean besideQualifyWindows;
     /** Whether the subquery being held to the grouping stands under a HAVING aggregate's argument. */
     private boolean underHavingAggregate;
     /** The grouped query being validated. */
@@ -247,6 +249,23 @@ final class GroupBySelectListValidator {
             if (rejection != null) {
                 throw new RuntimeException(rejection);
             }
+            if (!implicitAggregation) {
+                // Around its windows the predicate reads the groups, so a column there is a key or it is refused in
+                // HAVING's words; a name the select list gives an item is left to that item.
+                insideHaving = true;
+                besideQualifyWindows = true;
+                try {
+                    checkColumnsBesideWindows(ctx.qualifyClause().booleanExpr());
+                } catch (final RuntimeException unexpected) {
+                    return;   // never fail a query because the validator itself stumbled
+                } finally {
+                    insideHaving = false;
+                    besideQualifyWindows = false;
+                }
+                if (rejection != null) {
+                    throw new RuntimeException(rejection);
+                }
+            }
         }
         final FrostlakeParser.OrderByClauseContext orderBy = implicitAggregation ? ownOrderBy(ctx) : null;
         if (orderBy != null) {
@@ -347,6 +366,28 @@ final class GroupBySelectListValidator {
         }
         for (int i = 0; i < node.getChildCount(); i++) {
             checkWindowsWithin(node.getChild(i));
+        }
+    }
+
+    /**
+     * Holds to the grouping every column a QUALIFY predicate reads outside its window calls, its aggregates and its
+     * subqueries, which are judged on their own.
+     */
+    private void checkColumnsBesideWindows(final ParseTree node) {
+        if (node == null || rejection != null || node instanceof FrostlakeParser.SelectStatementContext
+                || node instanceof FrostlakeParser.LambdaFunctionContext || isAggregateOrWindowCall(node)) {
+            return;
+        }
+        if ((node instanceof FrostlakeParser.ExpressionContext || node instanceof FrostlakeParser.BooleanExprContext)
+                && matchesGroupingKey((ParserRuleContext) node)) {
+            return;
+        }
+        if (node instanceof FrostlakeParser.QualifiedNameExprContext) {
+            checkColumnReference((FrostlakeParser.QualifiedNameExprContext) node);
+            return;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            checkColumnsBesideWindows(node.getChild(i));
         }
     }
 
@@ -556,6 +597,9 @@ final class GroupBySelectListValidator {
                         : last) + "' in select clause is neither an aggregate nor in the group by clause.");
                 }
             }
+            return;
+        }
+        if (besideQualifyWindows && earlierAliases.contains(last)) {
             return;
         }
         if (namesAColumn(last)) {
@@ -983,7 +1027,7 @@ final class GroupBySelectListValidator {
         if (aliasToTable != null) {
             for (final Map.Entry<String, Table> entry : aliasToTable.entrySet()) {
                 if (entry.getKey() != null && entry.getValue() != null && entry.getValue().hasColumn(column)) {
-                    return entry.getKey().toUpperCase(Locale.ROOT);
+                    return "values".equals(entry.getKey()) ? "\"values\"" : entry.getKey().toUpperCase(Locale.ROOT);
                 }
             }
         }

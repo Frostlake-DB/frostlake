@@ -61,4 +61,13 @@ public final class WarehouseReference {
             throw new RuntimeException("Warehouse '" + warehouse + "' does not exist.");
         }
     }
+
+    /** The same phrasing for the warehouse a CREATE DYNAMIC TABLE names, under a code of its own (live-verified). */
+    public static void requireForDynamicTable(final Catalog catalog, final String warehouse) {
+        try {
+            require(catalog, warehouse);
+        } catch (final RuntimeException missing) {
+            throw new MissingRefreshWarehouse(missing);
+        }
+    }
 }

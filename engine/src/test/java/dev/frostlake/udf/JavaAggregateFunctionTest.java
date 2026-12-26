@@ -170,10 +170,10 @@ public class JavaAggregateFunctionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theCatalogTellsAnAggregateFunction() {
-        answer("SHOW USER FUNCTIONS LIKE 'AG_SUM'");
+        engine.execute("SHOW USER FUNCTIONS LIKE 'AG_SUM'");
         assertAnswer("AG_SUM|AG_SUM(NUMBER) RETURN NUMBER|Y|N|JAVA", "SELECT \"name\", \"arguments\", \"is_aggregate\","
             + " \"is_table_function\", \"language\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
-        answer("DESCRIBE FUNCTION ag_sum(NUMBER)");
+        engine.execute("DESCRIBE FUNCTION ag_sum(NUMBER)");
         assertAnswer("signature|(X NUMBER) ;; returns|NUMBER(38,0) ;; language|JAVA ;; null handling|CALLED ON NULL"
             + " INPUT ;; volatility|VOLATILE ;; imports|[] ;; handler|H ;; target_path|null ;; runtime_version|17"
             + " ;; packages|[]", "SELECT \"property\", \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))"
@@ -194,7 +194,10 @@ public class JavaAggregateFunctionTest extends MeasuredCellsTestSupport {
             {"ALTER FUNCTION ag_sum(NUMBER) RENAME TO ag_ren", "Statement executed successfully."},
             {"SELECT ag_ren(a) FROM ua", "35"},
         });
-        answer("SHOW USER FUNCTIONS LIKE 'AG_%'");
+        assertEngineListing("<TIME>|AG_REN|TEST_SCHEMA|N|Y|N|1|1|AG_REN(NUMBER) RETURN NUMBER|user-defined "
+                + "function|TEST_DB|N|N|N|||N|JAVA|N|N|N ;; <TIME>|AG_SEC|TEST_SCHEMA|N|Y|N|1|1|AG_SEC(NUMBER) RETURN "
+                + "NUMBER|user-defined function|TEST_DB|N|N|Y|||N|JAVA|N|N|N",
+            "SHOW USER FUNCTIONS LIKE 'AG_%'");
         assertAnswer("AG_REN|Y|N|AG_REN(NUMBER) RETURN NUMBER ;; AG_SEC|Y|Y|AG_SEC(NUMBER) RETURN NUMBER", SHOWN);
         assertCells(new String[][] {
             {"DROP FUNCTION ag_ren(NUMBER)", "AG_REN successfully dropped."},

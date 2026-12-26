@@ -46,6 +46,9 @@ public class CortexSearchServiceSnapshot implements Serializable {
     public List<String> primaryKeyColumns = new ArrayList<>();
     public Integer fullIndexBuildIntervalDays;
     public boolean requestLogging;
+    // What the CREATE set. False and null on snapshots written before they were saved.
+    public boolean inheritDataGovernancePolicies;
+    public String refreshMode;
     public Integer autoSuspend;
     public Map<String, String> tags = new LinkedHashMap<>();
     // The named scoring profiles, each its JSON text. Null on snapshots written before they were saved.

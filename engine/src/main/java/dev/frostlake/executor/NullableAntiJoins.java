@@ -115,9 +115,7 @@ final class NullableAntiJoins {
             return ((FrostlakeParser.InSubqueryExprContext) node).NOT() != null;
         }
         if (node instanceof FrostlakeParser.TupleInSubqueryExprContext) {
-            // One value in parentheses is no ROW: (2) NOT IN (…) is a value's membership, judged where it runs.
-            final FrostlakeParser.TupleInSubqueryExprContext tuple = (FrostlakeParser.TupleInSubqueryExprContext) node;
-            return tuple.NOT() != null && tuple.expressionList().expression().size() > 1;
+            return ((FrostlakeParser.TupleInSubqueryExprContext) node).NOT() != null;
         }
         if (node instanceof FrostlakeParser.QuantifiedComparisonExprContext) {
             final FrostlakeParser.QuantifiedComparisonExprContext quantified =
@@ -424,7 +422,8 @@ final class NullableAntiJoins {
     /**
      * Whether the statistics of the relations the statement reads make a subject NULL on every row, which folds its
      * anti-join to NULL as a NULL written there does: over ids 1 to 5, {@code IFF(id > 100, 1, NULL)}, {@code CASE
-     * WHEN id > 100 THEN 1 END} and a column holding nothing but NULLs. A condition over a column holding a NULL is
+     * WHEN id > 100 THEN 1 END} and a column holding nothing but NULLs, and {@code IFF(s > 'z', 1, NULL)} over texts
+     * below it. A condition over a column holding a NULL is
      * not settled, so {@code IFF(k > 100, 1, NULL)} over such a column is still refused (live-verified).
      */
     private boolean statisticsFoldToNull(final FrostlakeParser.ExpressionContext subject) {
@@ -433,7 +432,15 @@ final class NullableAntiJoins {
         }
         final ValueRange range =
             new CorrelatedFilterFold(executor, relations).rangeOf(ParseTreeText.getOriginalText(subject));
-        return range != null && range.isEmpty() && range.isNullable() && !range.isComputedNull();
+        if (range != null && range.isEmpty() && range.isNullable() && !range.isComputedNull()) {
+            return true;
+        }
+        try {
+            return StoredRangeComparisons.alwaysNull(executor, relations,
+                ExpressionEvaluator.parse(ParseTreeText.getOriginalText(subject)));
+        } catch (final RuntimeException unparsed) {
+            return false;
+        }
     }
 
     /**
@@ -505,7 +512,7 @@ final class NullableAntiJoins {
     /** The values a ROW anti-join compares. */
     private static List<FrostlakeParser.ExpressionContext> rowValues(final ParseTree node) {
         if (node instanceof FrostlakeParser.TupleInSubqueryExprContext) {
-            return ((FrostlakeParser.TupleInSubqueryExprContext) node).expressionList().expression();
+            return ((FrostlakeParser.TupleInSubqueryExprContext) node).rowElements().expression();
         }
         return ((FrostlakeParser.RowExprContext) ((FrostlakeParser.QuantifiedComparisonExprContext) node)
             .expression(0)).rowValues;
@@ -519,8 +526,7 @@ final class NullableAntiJoins {
     /** The refusal placed at a token of the text being compiled. */
     static UnsupportedSubqueryException placed(final Token at) {
         final SourcePosition place = ExpressionSource.place(at.getLine(), at.getCharPositionInLine());
-        return new UnsupportedSubqueryException(SqlCompilationError.of("Unsupported subquery type cannot be evaluated"
-            + " at line " + place.getLine() + ", position " + place.getCharPositionInLine()));
+        return UnsupportedSubqueryException.at(place.getLine(), place.getCharPositionInLine());
     }
 
     /**
@@ -632,9 +638,8 @@ final class NullableAntiJoins {
             return body != null && body.groupByClause() == null && expression.selectStatement().limitClause() == null
                 && readsOneRow(body);
         }
-        final Table table = catalogTable(source);
-        return table != null && executor.storedRowCount(table.getQualifiedName()) >= 0
-            && executor.storedRowCount(table.getQualifiedName()) <= 1;
+        final long rows = executor.storedRowCount(catalogTable(source));
+        return rows >= 0 && rows <= 1;
     }
 
     /** The common table expression of the statement a FROM source names, or null for any other source. */
@@ -651,13 +656,8 @@ final class NullableAntiJoins {
         if (source.tableQualifiedName() == null || source.timeTravelClause() != null) {
             return null;
         }
-        try {
-            final String name = ParseTreeText.getQualifiedName(source.tableQualifiedName());
-            final Table table = executor.getCatalog().resolveTableAsWritten(name, "Object");
-            return table != null && table.isCatalogResident() && table.getQualifiedName() != null ? table : null;
-        } catch (final RuntimeException unresolved) {
-            return null;
-        }
+        final Table table = executor.statisticsTable(source);
+        return table != null && table.isCatalogResident() ? table : null;
     }
 
     /** Whether a query's one item is a column of its one catalog table whose rows hold nothing but NULLs. */
@@ -829,7 +829,7 @@ final class NullableAntiJoins {
     }
 
     /** Whether the one column a query answers may hold NULL, read by the set operation's rule over its branches. */
-    private boolean answersNull(final FrostlakeParser.SelectStatementContext query) {
+    boolean answersNull(final FrostlakeParser.SelectStatementContext query) {
         final List<FrostlakeParser.SelectOperandContext> operands = query.selectOperand();
         if (operands.size() == 1) {
             return operandAnswersNull(operands.get(0), query);
@@ -907,7 +907,7 @@ final class NullableAntiJoins {
         return declared != null && answersNull(declared);
     }
 
-    private static boolean answersNull(final ResultSetColumn column) {
+    static boolean answersNull(final ResultSetColumn column) {
         final Boolean derived = column.getDerivedNullable();
         return derived != null ? derived.booleanValue() : !column.isNullabilityKnown() || column.isNullable();
     }

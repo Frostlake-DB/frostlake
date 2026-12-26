@@ -207,13 +207,13 @@ public class StagePathPrefixTest extends BaseDatabaseTest {
         assertEquals("Files already existing at the unload destination: @st/di. Use overwrite option to force"
             + " unloading.", answer("COPY INTO @st/di FROM (SELECT 1) FILE_FORMAT = (TYPE = CSV)"),
             "dir/g starts with di");
-        answer("COPY INTO @st/pfx FROM (SELECT 1) FILE_FORMAT = (TYPE = CSV)");
+        engine.execute("COPY INTO @st/pfx FROM (SELECT 1) FILE_FORMAT = (TYPE = CSV)");
         assertEquals("Files already existing at the unload destination: @st/pfx. Use overwrite option to"
             + " force unloading.", answer("COPY INTO @st/pfx FROM (SELECT 2) FILE_FORMAT = (TYPE = CSV)"));
-        answer("COPY INTO @st FROM (SELECT 1) FILE_FORMAT = (TYPE = CSV)");
+        engine.execute("COPY INTO @st FROM (SELECT 1) FILE_FORMAT = (TYPE = CSV)");
         assertEquals("Files already existing at the unload destination: @st. Use overwrite option to force"
             + " unloading.", answer("COPY INTO @st FROM (SELECT 1) FILE_FORMAT = (TYPE = CSV)"));
-        answer("COPY INTO @st/f FROM (SELECT 9)" + CSV + " OVERWRITE = TRUE");
+        engine.execute("COPY INTO @st/f FROM (SELECT 9)" + CSV + " OVERWRITE = TRUE");
         assertEquals(List.of("st/data_0_0_0.csv.gz", "st/dir/data", "st/dir/g", "st/dir/h.csv", "st/dirx/k",
             "st/f", "st/f1", "st/f1.csv", "st/pfx_0_0_0.csv.gz"), names("LIST @st"));
         assertEquals("9", answer("SELECT $1 FROM @st/f (PATTERN => '.*/f') ORDER BY 1"));

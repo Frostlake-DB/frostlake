@@ -46,6 +46,9 @@ public final class VariantJsonFormat {
     /** JSON_INDENT for the calling thread, when a session has bound one. */
     private static final ThreadLocal<Integer> BOUND_INDENT = new ThreadLocal<>();
 
+    /** Whether this thread runs a statement, which reads a value's text compact (see {@link #beginConversions}). */
+    private static final ThreadLocal<Boolean> CONVERTING = new ThreadLocal<>();
+
     private VariantJsonFormat() {
     }
 
@@ -59,10 +62,46 @@ public final class VariantJsonFormat {
         BOUND_INDENT.remove();
     }
 
+    /**
+     * Marks that a statement runs on this thread: a value it turns into a text - {@code v || 'x'}, CONCAT, LPAD, a
+     * LISTAGG's - is compact whatever the session's JSON_INDENT, which lays out what a client is shown (live-verified).
+     *
+     * @return the mark displaced, for {@link #endConversions}
+     */
+    public static Boolean beginConversions() {
+        final Boolean displaced = CONVERTING.get();
+        CONVERTING.set(Boolean.TRUE);
+        return displaced;
+    }
+
+    /**
+     * Puts back the mark {@link #beginConversions} displaced.
+     *
+     * @param displaced what it answered
+     */
+    public static void endConversions(final Boolean displaced) {
+        if (displaced == null) {
+            CONVERTING.remove();
+        } else {
+            CONVERTING.set(displaced);
+        }
+    }
+
     /** The width in force: the session's when one is bound, else Snowflake's default. */
     public static int indent() {
         final Integer bound = BOUND_INDENT.get();
         return bound != null ? bound : DEFAULT_INDENT;
+    }
+
+    /**
+     * Whether {@link #render} lays a value out across lines, and so reads no compact text of it: an array or an
+     * object at a width above zero.
+     *
+     * @param node the value's tree
+     * @return whether its compact text goes unread
+     */
+    public static boolean laysOut(final JsonNode node) {
+        return CONVERTING.get() == null && indent() > 0 && node != null && (node.isArray() || node.isObject());
     }
 
     /**
@@ -71,7 +110,7 @@ public final class VariantJsonFormat {
      */
     public static String render(final JsonNode node, final String compactText) {
         final int indent = indent();
-        if (indent <= 0 || node == null || !(node.isArray() || node.isObject())) {
+        if (CONVERTING.get() != null || indent <= 0 || node == null || !(node.isArray() || node.isObject())) {
             return compactText;
         }
         final StringBuilder out = new StringBuilder();
@@ -119,10 +158,16 @@ public final class VariantJsonFormat {
         } else if (node.isObject()) {
             writeObject(node, indent, depth, out);
         } else {
-            // A DOUBLE takes the account's fifteen-decimal form at every width, as it does compact.
-            out.append(VariantJsonText.isRewritableDouble(node)
-                ? VariantJsonText.doubleText(node.doubleValue()) : node.toString());
+            // A DOUBLE takes the account's fifteen-decimal form at every width, as it does compact, and a
+            // non-finite one its bare word, which a standard writer would quote into a string.
+            out.append(VariantJsonText.isRewritableDouble(node) ? VariantJsonText.doubleText(node.doubleValue())
+                : isNonFiniteDouble(node) ? Double.toString(node.doubleValue()) : node.toString());
         }
+    }
+
+    private static boolean isNonFiniteDouble(final JsonNode node) {
+        return node.isFloatingPointNumber() && !node.isBigDecimal()
+            && (Double.isNaN(node.doubleValue()) || Double.isInfinite(node.doubleValue()));
     }
 
     private static void writeArray(final JsonNode node, final int indent, final int depth,

@@ -209,7 +209,8 @@ public class TextArgumentReadingTest extends MeasuredCellsTestSupport {
         assertAnswer("3", "SELECT REGEXP_INSTR('abab', 'a', '2')");
         assertAnswer("REFUSED Numeric value '1d' is not recognized",
             "SELECT KURTOSIS(v) FROM (SELECT '1d' v UNION ALL SELECT '2' UNION ALL SELECT '4' UNION ALL SELECT '8')");
-        answer("SELECT SKEW(v) FROM (SELECT '0x1' v UNION ALL SELECT '2' UNION ALL SELECT '4')");
+        assertEngineAnswer("0.9352195295828235",
+            "SELECT SKEW(v) FROM (SELECT '0x1' v UNION ALL SELECT '2' UNION ALL SELECT '4')");
         assertAnswer("REFUSED Numeric value '1d' is not recognized",
             "SELECT STDDEV(v) FROM (SELECT '1d' v UNION ALL SELECT '3')");
         assertAnswer("2024-01-03", "SELECT '2024-01-02'::DATE + INTERVAL '1 day'");

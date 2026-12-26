@@ -17,6 +17,7 @@
 package dev.frostlake.functions.scalar.conversion;
 
 import dev.frostlake.functions.BuiltInFunction;
+import dev.frostlake.functions.scalar.SharedFunctionHelpers;
 import dev.frostlake.types.DateTimeType;
 
 import java.util.List;
@@ -34,6 +35,12 @@ public class TryToTime extends BuiltInFunction {
     @Override
     public Object evaluate(final List<Object> args) {
         if (args.get(0) == null) return null;
+        final boolean auto = args.size() == 1
+            || args.get(1) != null && !SharedFunctionHelpers.isExplicitFormat(args.get(1).toString());
+        if (auto && args.get(0) instanceof String && SharedFunctionHelpers.isUnreadableTimeText((String) args.get(0))) {
+            // A text no reading takes: NULL, without the refusal being raised to be caught for each such row.
+            return null;
+        }
         try {
             return base.evaluate(args);
         } catch (final Exception e) {

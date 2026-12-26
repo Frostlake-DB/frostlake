@@ -55,10 +55,17 @@ public final class StageLocation {
         if (ctx.stageRef() != null) {
             return new StageLocation(ctx.stageRef(), null);
         }
-        final String text = SqlStringLiterals.decode(ctx.STRING_LITERAL().getText());
-        if (!text.startsWith("@")) {
-            throw invalidPrefix(text);
-        }
+        return ofQuoted(SqlStringLiterals.decode(ctx.STRING_LITERAL().getText()));
+    }
+
+    /**
+     * The location a quoted text names.
+     *
+     * @param text the text, without its quotes
+     * @return the location
+     */
+    public static StageLocation ofQuoted(final String text) {
+        requireStage(text);
         // The stage's name runs to the first '/' token: a quoted name part keeps its own slashes.
         final FrostlakeLexer scanner = new FrostlakeLexer(SqlCharStream.of(text));
         scanner.removeErrorListeners();
@@ -86,6 +93,17 @@ public final class StageLocation {
             throw invalidPrefix(text);
         }
         return new StageLocation(name, text.substring(nameEnd));
+    }
+
+    /**
+     * Refuse a quoted location that does not start with {@code @}, which is no stage's.
+     *
+     * @param text the location's text
+     */
+    public static void requireStage(final String text) {
+        if (!text.startsWith("@")) {
+            throw invalidPrefix(text);
+        }
     }
 
     private static RuntimeException invalidPrefix(final String text) {

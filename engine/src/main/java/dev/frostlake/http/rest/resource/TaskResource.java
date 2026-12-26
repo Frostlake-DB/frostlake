@@ -16,6 +16,7 @@
 
 package dev.frostlake.http.rest.resource;
 
+import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.http.rest.RestCall;
 import dev.frostlake.http.rest.RestCreateMode;
 import dev.frostlake.http.rest.RestException;
@@ -218,7 +219,8 @@ public final class TaskResource implements RestResource {
         final ArrayNode names = RestJson.array();
         if (predecessors != null && predecessors.isArray()) {
             // A predecessor in the task's own schema is named bare, as a body names it.
-            final String home = row.string("database_name") + "." + row.string("schema_name") + ".";
+            final String home = SqlIdentifiers.spellCanonicalEscaped(row.string("database_name")) + "."
+                + SqlIdentifiers.spellCanonicalEscaped(row.string("schema_name")) + ".";
             for (final JsonNode predecessor : predecessors.values()) {
                 final String qualified = predecessor.asString();
                 names.add(qualified.startsWith(home) ? qualified.substring(home.length()) : qualified);
@@ -228,7 +230,8 @@ public final class TaskResource implements RestResource {
         RestJson.string(node, "task_relations", row, "task_relations");
         final JsonNode relations = parse(row.nonEmpty("task_relations"));
         if (relations != null && relations.has("FinalizedRootTask")) {
-            final String[] rootParts = QualifiedName.parse(relations.get("FinalizedRootTask").asString()).parts();
+            final String[] rootParts =
+                SqlIdentifiers.identifierReferenceParts(relations.get("FinalizedRootTask").asString());
             node.put("finalize", RestIdentifier.display(rootParts[rootParts.length - 1]));
         }
         final ObjectNode interval = schedule(row.nonEmpty("target_completion_interval"));
@@ -520,7 +523,8 @@ public final class TaskResource implements RestResource {
         final JsonNode currentPredecessors = parse(existing.nonEmpty("predecessors"));
         if (currentPredecessors != null && currentPredecessors.isArray()) {
             for (final JsonNode predecessor : currentPredecessors.values()) {
-                current.add(QualifiedName.parse(predecessor.asString()).last());
+                final String[] parts = SqlIdentifiers.identifierReferenceParts(predecessor.asString());
+                current.add(parts[parts.length - 1]);
             }
         }
         final List<String> wantedNames = new ArrayList<>();

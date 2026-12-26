@@ -18,8 +18,9 @@ package dev.frostlake.metastore;
 
 /**
  * The refusal of a role grant that would close a loop in the role hierarchy, an account role's and a database role's
- * alike: {@code SQL execution error: Circular role grants not allowed. Granting role TEST_DB.DR_C3 to TEST_DB.DR_C1
- * would create a cycle.}, the granted role first, each as a sentence spells it (live-verified for database roles).
+ * alike, on two lines: {@code SQL execution error: Circular role grants not allowed.} and {@code Granting role
+ * TEST_DB.DR_C3 to TEST_DB.DR_C1 would create a cycle.}, the granted role first, each as a sentence spells it
+ * (live-verified).
  */
 public final class RoleCycle {
 
@@ -34,7 +35,7 @@ public final class RoleCycle {
      * @return the text
      */
     public static String refusal(final String granted, final String holder) {
-        return "SQL execution error: Circular role grants not allowed. Granting role " + granted + " to " + holder
+        return "SQL execution error: Circular role grants not allowed.\nGranting role " + granted + " to " + holder
             + " would create a cycle.";
     }
 }

@@ -102,7 +102,7 @@ public class TimeIntervalArithmeticTest extends MeasuredCellsTestSupport {
                 "07:33:29",
                 "SELECT TIMEADD(minute, 198, TO_TIME('04:15:29'))");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tt");
         }
     }
@@ -146,7 +146,7 @@ public class TimeIntervalArithmeticTest extends MeasuredCellsTestSupport {
                 "04:15:31.000",
                 "SELECT TO_VARCHAR(TO_TIME('04:15:29') + INTERVAL '1.5 seconds', 'HH24:MI:SS.FF3')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS te");
         }
     }

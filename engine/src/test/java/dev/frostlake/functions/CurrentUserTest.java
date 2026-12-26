@@ -124,4 +124,20 @@ public class CurrentUserTest extends BaseDatabaseTest {
         logger.info("User name is uppercased: {}", rs.getRows().get(0).getValue(0));
         customEngine.shutdown();
     }
+
+    /** The function takes no argument: one is one too many, a NULL as any other, and what it answers is never NULL. */
+    @Test
+    public void anArgumentIsOneTooMany() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_USER(1)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_USER(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_USER(null)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_USER(NULL)"));
+        assertEquals(
+            "[false]",
+            StatementAnswers.firstRowOf(engine, "SELECT CURRENT_USER() IS NULL").toString());
+    }
 }

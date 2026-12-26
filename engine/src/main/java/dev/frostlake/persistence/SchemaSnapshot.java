@@ -73,6 +73,12 @@ public class SchemaSnapshot implements Serializable {
     public List<ImageRepositorySnapshot> imageRepositories = new ArrayList<>();
     public List<ContainerServiceSnapshot> services = new ArrayList<>();
     public List<ArtifactRepositorySnapshot> artifactRepositories = new ArrayList<>();
+
+    /** The backup policies. Null in a snapshot written before they were kept. */
+    public List<BackupPolicySnapshot> backupPolicies = new ArrayList<>();
+
+    /** The code bundles. Null in a snapshot written before they were kept. */
+    public List<CodeBundleSnapshot> codeBundles = new ArrayList<>();
     public List<AlertSnapshot> alerts = new ArrayList<>();
     public List<MaterializedViewSnapshot> materializedViews = new ArrayList<>();
     /** The dropped notebooks and Streamlit apps UNDROP can still restore, the most recently dropped first. */

@@ -16,6 +16,8 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
@@ -23,6 +25,7 @@ import org.junit.jupiter.api.Test;
  * answers for the group, a group it answers none for reading as an empty aggregate: COALESCE brings no group back,
  * and COUNT of nothing is 0 (all live-verified).
  */
+@AnyCorrelatedSubqueries
 public class HavingAggregateExpressionTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -50,16 +53,14 @@ public class HavingAggregateExpressionTest extends MeasuredCellsTestSupport {
                 + "0 ORDER BY id");
         assertAnswer("5 ;; 7",
             "SELECT id FROM fz GROUP BY id HAVING COUNT((SELECT g.v FROM g WHERE g.id = fz.id) + 1) >= 0 ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 42",
+        assertEngineAnswer("7",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id) + 1) IS NULL ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX(-(SELECT g.v FROM g WHERE g.id = fz.id)) < 0 ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id)::VARCHAR) > '0' ORDER "
                 + "BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 42",
+        assertEngineAnswer("5",
             "SELECT id FROM fz GROUP BY id HAVING MAX((SELECT g.v FROM g WHERE g.id = fz.id) + (SELECT g.v FROM g "
                 + "WHERE g.id = fz.id)) > 0 ORDER BY id");
         assertAnswer("",

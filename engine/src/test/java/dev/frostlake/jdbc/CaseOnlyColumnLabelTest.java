@@ -23,6 +23,7 @@ import org.junit.jupiter.api.function.Executable;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Timestamp;
+import java.time.Instant;
 import java.util.Calendar;
 import java.util.TimeZone;
 
@@ -37,19 +38,23 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class CaseOnlyColumnLabelTest extends BaseJdbcTest {
 
+    private static final Instant MIDNIGHT = Instant.parse("2024-01-01T00:00:00Z");
+
     private static final String LABELS = "SELECT '2024-01-01'::DATE AS \"a\", '2025-05-05'::DATE AS \"A\", 1 AS \"n\","
         + " 2 AS \"N\", '2024-01-01 01:00:00'::TIMESTAMP_NTZ AS \"t\", '2025-05-05 05:00:00'::TIMESTAMP_NTZ AS \"T\","
         + " 'x' AS \"q\"";
 
     private void assertLabelsReadTheFirstColumn() throws SQLException {
         final Calendar utc = Calendar.getInstance(TimeZone.getTimeZone("UTC"));
+        statement.execute("ALTER SESSION SET TIMEZONE = 'UTC'");
         try (ResultSet rs = statement.executeQuery(LABELS)) {
             rs.next();
             assertEquals("2024-01-01", rs.getString("A"));
             assertEquals("2024-01-01", rs.getString("a"));
-            assertEquals("2024-01-01", String.valueOf(rs.getObject("A")));
+            // Read as an object, or through a Calendar of UTC, a DATE is the session's midnight, whatever the JVM's zone.
+            assertEquals(MIDNIGHT, Instant.ofEpochMilli(((java.sql.Date) rs.getObject("A")).getTime()));
             assertEquals("2024-01-01", String.valueOf(rs.getDate("A")));
-            assertEquals("2024-01-01", String.valueOf(rs.getDate("A", utc)));
+            assertEquals(MIDNIGHT, Instant.ofEpochMilli(rs.getDate("A", utc).getTime()));
             assertEquals("2024-01-01", String.valueOf(rs.getObject("A", java.sql.Date.class)));
             assertEquals(1, rs.findColumn("A"));
             assertEquals(1, rs.findColumn("a"));

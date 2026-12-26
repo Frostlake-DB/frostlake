@@ -30,6 +30,7 @@ import dev.frostlake.metastore.model.View;
 
 import java.util.ArrayList;
 import java.util.List;
+import java.util.Objects;
 
 /**
  * The policy names tables, columns and views record for their attachments, and what keeps each one naming the
@@ -130,8 +131,15 @@ public final class PolicyReferences {
         for (final Schema schema : scope) {
             for (final Table table : relationsOf(schema)) {
                 for (final TableColumn column : table.getColumns()) {
-                    column.setMaskingPolicyName(completed(column.getMaskingPolicyName(), schema));
-                    column.setProjectionPolicyName(completed(column.getProjectionPolicyName(), schema));
+                    // A name that stands is left alone: writing it again would count as a change to the column.
+                    final String masking = completed(column.getMaskingPolicyName(), schema);
+                    if (!Objects.equals(masking, column.getMaskingPolicyName())) {
+                        column.setMaskingPolicyName(masking);
+                    }
+                    final String projection = completed(column.getProjectionPolicyName(), schema);
+                    if (!Objects.equals(projection, column.getProjectionPolicyName())) {
+                        column.setProjectionPolicyName(projection);
+                    }
                 }
                 table.setRowAccessPolicyName(completed(table.getRowAccessPolicyName(), schema));
                 table.setAggregationPolicyName(completed(table.getAggregationPolicyName(), schema));

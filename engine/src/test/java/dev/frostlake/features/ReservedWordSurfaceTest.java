@@ -59,7 +59,9 @@ public class ReservedWordSurfaceTest extends BaseDatabaseTest {
     public void reservedWordsRefuseAsColumnNames() {
         for (final String word : new String[] {"into", "insert", "current", "following",
                 "rlike", "update"}) {
-            refusal("CREATE TABLE rw_" + word + " (" + word + " INTEGER)");
+            assertEquals("SQL compilation error:\nsyntax error line 1 at position " + (18 + word.length())
+                + " unexpected '" + word + "'.", refusal("CREATE TABLE rw_" + word + " (" + word + " INTEGER)").getMessage(),
+                word);
         }
     }
 

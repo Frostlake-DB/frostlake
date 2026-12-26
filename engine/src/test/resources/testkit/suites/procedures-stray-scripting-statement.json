@@ -77,9 +77,9 @@
       {"sql": "SELECT x FROM st fetch", "expect": {"value": "1"}}
     ]},
     {"name": "inside-a-block-they-still-work", "steps": [
-      {"sql": "BEGIN RETURN 42; END"},
-      {"sql": "BEGIN FOR i IN 1 TO 3 DO BREAK; END FOR; RETURN 1; END"},
-      {"sql": "BEGIN FOR i IN 1 TO 3 DO CONTINUE; END FOR; RETURN 1; END"}
+      {"sql": "BEGIN RETURN 42; END", "expect": {"value": "42"}},
+      {"sql": "BEGIN FOR i IN 1 TO 3 DO BREAK; END FOR; RETURN 1; END", "expect": {"value": "1"}},
+      {"sql": "BEGIN FOR i IN 1 TO 3 DO CONTINUE; END FOR; RETURN 1; END", "expect": {"value": "1"}}
     ]},
     {"name": "a-block-still-returns-its-value", "steps": [
       {"sql": "BEGIN RETURN 42; END", "expect": {"value": "42"}}

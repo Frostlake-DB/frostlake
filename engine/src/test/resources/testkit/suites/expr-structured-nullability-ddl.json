@@ -8,7 +8,8 @@
        "expect": {"error": {"messageContains": "DDL operation failed because it would result in a non-nullable structured type field 'NN.x' contained within a nullable object"}}}
     ]},
     {"name": "not-null-field-on-a-not-null-column-is-accepted", "steps": [
-      {"sql": "CREATE TABLE nn_ok (nn OBJECT(x VARCHAR NOT NULL) NOT NULL)"}
+      {"sql": "CREATE TABLE nn_ok (nn OBJECT(x VARCHAR NOT NULL) NOT NULL)"},
+      {"sql": "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'NN_OK' ORDER BY ordinal_position", "expect": {"rows": [["NN", "OBJECT", "NO"]]}}
     ]},
     {"name": "every-enclosing-level-must-be-non-nullable", "steps": [
       {"sql": "CREATE TABLE nn_nested (o OBJECT(inner OBJECT(x INT NOT NULL)) NOT NULL)",
@@ -30,7 +31,8 @@
        "expect": {"error": {"messageContains": "non-nullable structured type field 'MM.value.x' contained within an array or map"}}}
     ]},
     {"name": "plain-structured-columns-still-create", "steps": [
-      {"sql": "CREATE TABLE nn_plain (o OBJECT(x INT, y VARCHAR), na ARRAY(OBJECT(x INT)), mm MAP(VARCHAR, ARRAY(INT)))"}
+      {"sql": "CREATE TABLE nn_plain (o OBJECT(x INT, y VARCHAR), na ARRAY(OBJECT(x INT)), mm MAP(VARCHAR, ARRAY(INT)))"},
+      {"sql": "SELECT column_name, data_type, is_nullable FROM information_schema.columns WHERE table_name = 'NN_PLAIN' ORDER BY ordinal_position", "expect": {"rows": [["O", "OBJECT", "YES"], ["NA", "ARRAY", "YES"], ["MM", "MAP", "YES"]], "ordered": true}}
     ]}
   ]
 }

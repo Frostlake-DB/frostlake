@@ -30,35 +30,35 @@ public class CalledFunctionSourcesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whereNoRowCallsTheFunction() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ue (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ub (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE vb (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vv AS SELECT x FROM vb");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vw AS SELECT a FROM t1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ue() RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ub() RETURNS TABLE (x INT) AS 'SELECT x FROM ub'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_outer() RETURNS NUMBER AS 'f_ue() + 1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ok() RETURNS NUMBER AS 'SELECT COUNT(*) FROM t1'");
-        answer(
+        engine.execute(
             "DROP TABLE ue");
-        answer(
+        engine.execute(
             "DROP TABLE ub");
-        answer(
+        engine.execute(
             "DROP TABLE vb");
         assertAnswer(
             "REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.UE' does not exist or not authorized. "
@@ -152,35 +152,35 @@ public class CalledFunctionSourcesTest extends MeasuredCellsTestSupport {
     @Test
     public void inDmlAndInWhatIsCreatedOverTheCall() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t1 (a INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t1 VALUES (1)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE ue (x INT)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE ub (x INT)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE vb (x INT)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vv AS SELECT x FROM vb");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vw AS SELECT a FROM t1");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION f_ue() RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION f_ub() RETURNS TABLE (x INT) AS 'SELECT x FROM ub'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION f_outer() RETURNS NUMBER AS 'f_ue() + 1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION f_ok() RETURNS NUMBER AS 'SELECT COUNT(*) FROM t1'");
-            answer(
+            engine.execute(
                 "DROP TABLE ue");
-            answer(
+            engine.execute(
                 "DROP TABLE ub");
-            answer(
+            engine.execute(
                 "DROP TABLE vb");
             assertAnswer(
                 "REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.UE' does not exist or not "
@@ -253,54 +253,54 @@ public class CalledFunctionSourcesTest extends MeasuredCellsTestSupport {
                     + "TEST_DB.TEST_SCHEMA.UE.",
                 "EXPLAIN USING TEXT SELECT f_ue() FROM t");
         } finally {
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vf");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tc");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS f_two()");
         }
     }
 
     @Test
     public void throughQueriesParametersAndOverloads() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ue (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ub (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE vb (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vv AS SELECT x FROM vb");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vv2 AS SELECT x FROM vv");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ue() RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ub(p INT) RETURNS TABLE (x INT) AS 'SELECT x FROM ub WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_p(p INT) RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_o(p INT) RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_o(p VARCHAR) RETURNS NUMBER AS 'LENGTH(p)'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_v() RETURNS NUMBER AS 'SELECT COUNT(*) FROM vv'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_sub() RETURNS NUMBER AS '(SELECT COUNT(*) FROM ue) + 1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vfn AS SELECT f_ue() AS c FROM t");
-        answer(
+        engine.execute(
             "DROP TABLE ue");
-        answer(
+        engine.execute(
             "DROP TABLE ub");
-        answer(
+        engine.execute(
             "DROP TABLE vb");
         assertAnswer(
             "REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.UE' does not exist or not authorized. "
@@ -329,12 +329,16 @@ public class CalledFunctionSourcesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "",
             "SELECT f_o('a') FROM t");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.UE' does not exist or not authorized. Your "
+                + "primary role <ROLE> must have at least one privilege granted on TABLE TEST_DB.TEST_SCHEMA.UE.",
             "SELECT f_o(1) FROM t");
         assertAnswer(
             "1",
             "SELECT f_o('a') FROM t1");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.UE' does not exist or not authorized. Your "
+                + "primary role <ROLE> must have at least one privilege granted on TABLE TEST_DB.TEST_SCHEMA.UE.",
             "SELECT f_o(a) FROM t");
         assertAnswer(
             "REFUSED SQL compilation error: | Failure during expansion of view 'VV': SQL compilation error: | "
@@ -373,43 +377,43 @@ public class CalledFunctionSourcesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterTheStatementsOwnRefusals() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ue (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ub (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE vb (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vv AS SELECT x FROM vb");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vv2 AS SELECT x FROM vv");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ue() RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ub(p INT) RETURNS TABLE (x INT) AS 'SELECT x FROM ub WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_p(p INT) RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_o(p INT) RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_o(p VARCHAR) RETURNS NUMBER AS 'LENGTH(p)'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_v() RETURNS NUMBER AS 'SELECT COUNT(*) FROM vv'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_sub() RETURNS NUMBER AS '(SELECT COUNT(*) FROM ue) + 1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vfn AS SELECT f_ue() AS c FROM t");
-        answer(
+        engine.execute(
             "DROP TABLE ue");
-        answer(
+        engine.execute(
             "DROP TABLE ub");
-        answer(
+        engine.execute(
             "DROP TABLE vb");
         assertAnswer(
             "REFUSED SQL compilation error: | Unknown function NOSUCH_FN.",
@@ -456,43 +460,43 @@ public class CalledFunctionSourcesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void inMergeAndTheOtherDml() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ue (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ub (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE vb (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vv AS SELECT x FROM vb");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vv2 AS SELECT x FROM vv");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ue() RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_ub(p INT) RETURNS TABLE (x INT) AS 'SELECT x FROM ub WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_p(p INT) RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_o(p INT) RETURNS NUMBER AS 'SELECT COUNT(*) FROM ue WHERE x = p'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_o(p VARCHAR) RETURNS NUMBER AS 'LENGTH(p)'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_v() RETURNS NUMBER AS 'SELECT COUNT(*) FROM vv'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f_sub() RETURNS NUMBER AS '(SELECT COUNT(*) FROM ue) + 1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vfn AS SELECT f_ue() AS c FROM t");
-        answer(
+        engine.execute(
             "DROP TABLE ue");
-        answer(
+        engine.execute(
             "DROP TABLE ub");
-        answer(
+        engine.execute(
             "DROP TABLE vb");
         assertAnswer(
             "REFUSED SQL compilation error: | Object 'TEST_DB.TEST_SCHEMA.UE' does not exist or not authorized. "

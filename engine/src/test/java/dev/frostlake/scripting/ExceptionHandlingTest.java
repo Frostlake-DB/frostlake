@@ -137,7 +137,7 @@ public class ExceptionHandlingTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE test (id INTEGER NOT NULL)");
 
         // Insert NULL into the NOT NULL column with no exception handler
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Uncaught exception of type 'STATEMENT_ERROR' on line 3 at position 4 : DML operation to table TEST failed on column ID with error: NULL result in a non-nullable column", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 engine.execute("""
@@ -147,7 +147,7 @@ public class ExceptionHandlingTest extends BaseDatabaseTest {
                     END;
                     """);
             }
-        });
+        }).getMessage());
     }
 
     @Test

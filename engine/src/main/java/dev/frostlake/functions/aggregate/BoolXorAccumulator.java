@@ -33,19 +33,4 @@ public class BoolXorAccumulator implements AggregateFunction.Accumulator {
     /** TRUE when EXACTLY ONE input is true — three trues are FALSE on the account, not a parity. */
     @Override
     public Object getResult() { return hasValue ? (trueCount == 1) : null; }
-
-    @Override
-    public void reset() {
-        trueCount = 0;
-        hasValue = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final BoolXorAccumulator o = (BoolXorAccumulator) other;
-        if (o.hasValue) {
-            hasValue = true;
-            trueCount += o.trueCount;
-        }
-    }
 }

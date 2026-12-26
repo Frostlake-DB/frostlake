@@ -49,16 +49,21 @@ public class DropReleasesStorageTest extends BaseDatabaseTest {
 
     @Test
     public void recreatingTableAfterDropDatabaseStartsEmpty() {
-        engine.execute("CREATE DATABASE d");
-        engine.execute("CREATE SCHEMA d.s");
-        engine.execute("CREATE TABLE d.s.t (id INTEGER)");
-        engine.execute("INSERT INTO d.s.t VALUES (7), (8)");
-        engine.execute("DROP DATABASE d");
-        // Re-creating the same names used to fail with "Table storage already exists".
-        engine.execute("CREATE DATABASE d");
-        engine.execute("CREATE SCHEMA d.s");
-        engine.execute("CREATE TABLE d.s.t (id INTEGER)");
-        assertEquals(0, count("d.s.t"));
+        // A name of its own, dropped again at the end: a database outside test_db outlives the test on an account.
+        engine.execute("CREATE OR REPLACE DATABASE drs_d");
+        try {
+            engine.execute("CREATE SCHEMA drs_d.s");
+            engine.execute("CREATE TABLE drs_d.s.t (id INTEGER)");
+            engine.execute("INSERT INTO drs_d.s.t VALUES (7), (8)");
+            engine.execute("DROP DATABASE drs_d");
+            // Re-creating the same names used to fail with "Table storage already exists".
+            engine.execute("CREATE DATABASE drs_d");
+            engine.execute("CREATE SCHEMA drs_d.s");
+            engine.execute("CREATE TABLE drs_d.s.t (id INTEGER)");
+            assertEquals(0, count("drs_d.s.t"));
+        } finally {
+            engine.execute("DROP DATABASE IF EXISTS drs_d");
+        }
     }
 
     @Test

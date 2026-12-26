@@ -193,4 +193,53 @@ public class DmlStatusVariablesTest extends BaseDatabaseTest {
             END;
             """));
     }
+
+    @Test
+    public void aHandlersOwnStatementsSetThem() {
+        engine.execute("CREATE OR REPLACE TABLE handled (value NUMBER)");
+        assertEquals("2 true false 2", scalar("""
+            BEGIN
+              SELECT 1/0;
+            EXCEPTION
+              WHEN OTHER THEN
+                INSERT INTO handled VALUES (1), (2);
+                RETURN SQLROWCOUNT || ' ' || SQLFOUND || ' ' || SQLNOTFOUND || ' ' || ACTIVITY_COUNT;
+            END;
+            """));
+        assertEquals("1 false true", scalar("""
+            BEGIN
+              DELETE FROM handled WHERE value = 1;
+              LET before INT := SQLROWCOUNT;
+              SELECT 1/0;
+            EXCEPTION
+              WHEN OTHER THEN
+                UPDATE handled SET value = 3 WHERE value = 99;
+                RETURN (SELECT COUNT(*) FROM handled) || ' ' || SQLFOUND || ' ' || SQLNOTFOUND;
+            END;
+            """));
+        assertEquals("none 1", scalar("""
+            BEGIN
+              INSERT INTO handled VALUES (4), (5);
+              SELECT 1/0;
+            EXCEPTION
+              WHEN OTHER THEN
+                SELECT 1;
+                RETURN NVL(SQLROWCOUNT::VARCHAR, 'none') || ' ' || ACTIVITY_COUNT;
+            END;
+            """));
+    }
+
+    @Test
+    public void aCaughtFailureLeavesThemAsTheLastCompletedStatementDid() {
+        engine.execute("CREATE OR REPLACE TABLE handled (value NUMBER)");
+        assertEquals("2", scalar("""
+            BEGIN
+              INSERT INTO handled VALUES (1), (2);
+              SELECT 1/0;
+            EXCEPTION
+              WHEN OTHER THEN
+                RETURN SQLROWCOUNT;
+            END;
+            """));
+    }
 }

@@ -49,6 +49,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class JsonArrayHoleTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     /** The one-line rendering of a parsed document. */
     private String json(final String document) {
         final ResultSet rs = engine.executeQuery("SELECT TO_JSON(PARSE_JSON('" + document + "'))");
@@ -197,11 +208,6 @@ public class JsonArrayHoleTest extends BaseDatabaseTest {
 
     @Test
     void aLoneMinusIsStillRefused() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT PARSE_JSON('-')");
-            }
-        });
+        assertEquals("Error parsing JSON: no number after a sign, pos 2", refusal("SELECT PARSE_JSON('-')"));
     }
 }

@@ -313,12 +313,18 @@ public class CopyPurgeTest {
         engine.executeQuery("PUT " + localCsvUrl("good.csv", TWO_GOOD_ROWS) + " @%t AUTO_COMPRESS=FALSE");
         engine.executeQuery("PUT " + localCsvUrl("mixed.csv", ONE_GOOD_ONE_BAD_ROW) + " @%t AUTO_COMPRESS=FALSE");
 
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("COPY INTO t FILE_FORMAT = (TYPE = CSV SKIP_HEADER = 1) PURGE = TRUE");
-            }
-        });
+        assertEquals("Numeric value 'NOTANUM' is not recognized\n"
+            + "  File 'mixed.csv', line 3, character 1\n"
+            + "  Row 2, column \"T\"[\"ID\":1]\n"
+            + "  If you would like to continue loading when an error is encountered, use other values such as"
+            + " 'SKIP_FILE' or 'CONTINUE' for the ON_ERROR option. For more information on loading options,"
+            + " please run 'info loading_data' in a SQL client.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("COPY INTO t FILE_FORMAT = (TYPE = CSV SKIP_HEADER = 1) PURGE = TRUE");
+                }
+            }).getMessage());
 
         assertEquals(0, count("t"));
         assertStaged(tableStageDir("t"), "good.csv");
@@ -405,12 +411,14 @@ public class CopyPurgeTest {
         engine.executeQuery("PUT " + localCsvUrl("u.csv", TWO_GOOD_ROWS) + " @%t AUTO_COMPRESS=FALSE");
 
         // The bare command is refused …
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("REMOVE @%t");
-            }
-        });
+        assertEquals("REMOVE/RM is disabled by default. Enable it by setting 'command.removeEnabled=true' in"
+            + " frostlake.properties.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("REMOVE @%t");
+                }
+            }).getMessage());
         assertStaged(tableStageDir("t"), "u.csv");
 
         // … while the COPY option is honoured.

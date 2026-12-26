@@ -124,9 +124,26 @@ public class FileFormatCompressionTest extends BaseDatabaseTest {
     @Test
     public void aStagesListAndATablesTakeAnyCodec() {
         engine.execute("CREATE OR REPLACE STAGE sx FILE_FORMAT = (TYPE = XML COMPRESSION = SNAPPY)");
+        assertEquals("XML/SNAPPY", stageFormat("sx"));
         engine.execute("ALTER STAGE sx SET FILE_FORMAT = (TYPE = PARQUET COMPRESSION = GZIP)");
+        assertEquals("PARQUET/GZIP", stageFormat("sx"));
+        // A table's own stage is described by no statement, so its list is only taken.
         engine.execute("CREATE OR REPLACE TABLE tn (a INT) STAGE_FILE_FORMAT = (TYPE = JSON COMPRESSION = LZO)");
         engine.execute("ALTER TABLE tn SET STAGE_FILE_FORMAT = (TYPE = CSV COMPRESSION = SNAPPY)");
+    }
+
+    /** The type and the codec DESCRIBE STAGE reports of a stage's file format: "XML/SNAPPY". */
+    private String stageFormat(final String stage) {
+        String type = null;
+        String codec = null;
+        for (final Row row : engine.executeQuery("DESCRIBE STAGE " + stage).getRows()) {
+            if ("STAGE_FILE_FORMAT".equals(row.getValue(0)) && "TYPE".equals(row.getValue(1))) {
+                type = String.valueOf(row.getValue(3));
+            } else if ("STAGE_FILE_FORMAT".equals(row.getValue(0)) && "COMPRESSION".equals(row.getValue(1))) {
+                codec = String.valueOf(row.getValue(3));
+            }
+        }
+        return type + "/" + codec;
     }
 
     @Test

@@ -97,7 +97,8 @@ public class ShowListingPageTest extends MeasuredCellsTestSupport {
                     + "embedding_model:VARCHAR(16777216), indexing_state:VARCHAR(16777216), "
                     + "serving_state:VARCHAR(16777216), source_data_num_rows:NUMBER(38,0), "
                     + "primary_key_columns:VARCHAR(16777216), scoring_profile_count:NUMBER(9,0), "
-                    + "auto_suspend:NUMBER(9,0), refresh_mode:VARCHAR(16777216), vector_indexes:VARCHAR(16777216)",
+                    + "auto_suspend:NUMBER(9,0), refresh_mode:VARCHAR(16777216), vector_indexes:VARCHAR(16777216), "
+                    + "inherit_data_governance_policies:VARCHAR(16777216)",
                 "SHOW CORTEX SEARCH SERVICES");
         } finally {
             engine.execute(

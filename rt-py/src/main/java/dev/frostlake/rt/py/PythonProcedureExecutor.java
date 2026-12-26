@@ -18,9 +18,12 @@ package dev.frostlake.rt.py;
 
 import com.snowflake.snowpark_java.DataFrame;
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.executor.udf.HandlerCall;
+import dev.frostlake.executor.udf.ImportedFileMissingException;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.UdfLanguage;
+import dev.frostlake.transaction.ScriptedRequest;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -96,8 +99,11 @@ public final class PythonProcedureExecutor {
 
         RuntimeException typedFailure = null;
         Object frame = null;
+        // The session takes a statement from a thread the handler started only until the handler returns.
+        final HandlerCall call = HandlerCall.begin();
         try {
             frame = PythonInterpreter.enterModule();
+            PythonImports.prepare(procedure, procedure.getImports());
             for (int i = 0; i < parameters.size(); i++) {
                 PythonInterpreter.bindProcedureArgument(parameters.get(i), parameters.get(i).getName(),
                     arguments.get(i));
@@ -139,6 +145,10 @@ public final class PythonProcedureExecutor {
             PythonHandlerCheck.forget(handlerName);
             final boolean reported = handlerName != null && !handlerName.isEmpty()
                 && !PythonHandlerCheck.isDotted(handlerName);
+            // The handler reaches the engine through the statements its session sends: between them the request
+            // holds nothing, so no other session's statement waits for Python to compute (see ScriptedRequest#park).
+            final boolean parked = ScriptedRequest.park();
+            try {
             if (reported) {
                 // The body runs first, and a handler it does not define is refused before any call, in the
                 // sentence a function's missing handler gets (live-verified).
@@ -153,6 +163,14 @@ public final class PythonProcedureExecutor {
                 PythonFailureReport.run(pythonCode);
             } else {
                 PythonInterpreter.eval(pythonCode);
+            }
+            } finally {
+                // Before this thread reads again for the CALL: a statement the handler's thread has under way ends
+                // first.
+                call.end();
+                if (parked) {
+                    ScriptedRequest.resume();
+                }
             }
 
             if (procedure.returnsTable()) {
@@ -187,7 +205,7 @@ public final class PythonProcedureExecutor {
 
             return javaResult;
 
-        } catch (final PythonReturnRefusal refused) {
+        } catch (final PythonReturnRefusal | ImportedFileMissingException refused) {
             // The handler ran; what it handed back does not fit the declared type. The refusal is worded already,
             // and the interpreter is as sound as it was.
             throw refused;
@@ -212,6 +230,7 @@ public final class PythonProcedureExecutor {
             }
             throw new RuntimeException(refusal, e);
         } finally {
+            call.end();
             PythonInterpreter.leaveModule(frame);
         }
     }

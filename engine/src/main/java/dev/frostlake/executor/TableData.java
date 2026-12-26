@@ -43,6 +43,8 @@ class TableData {
     long streamedRows = -1L;
     /** The rows of a GENERATOR a select orders by its SEQ under a LIMIT, worked out from their count, or -1. */
     long orderedRows = -1L;
+    /** How a filter asks the source for its rows grouped by a clustering key, or null for a source of one order. */
+    GroupedRead groupedRead;
     /** The rows as a stage reads them: produced once, when first asked. */
     final MemoizedRows source;
     private String description;
@@ -136,7 +138,9 @@ class TableData {
      * @return the source
      */
     TableData withTable(final Table renamed) {
-        return new TableData(renamed, rows, alias, source, description, readWhilePlanning);
+        final TableData same = new TableData(renamed, rows, alias, source, description, readWhilePlanning);
+        same.groupedRead = groupedRead;
+        return same;
     }
 
     /** The source's shape with no row, as a relation read for its shape only answers. */

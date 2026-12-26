@@ -63,8 +63,8 @@ public class ArrayGenerateRange extends BuiltInFunction {
             throw new RuntimeException("Result array of " + getName() + " is too large");
         }
         if (count > LONGEST_HELD) {
-            return VariantValue.ofNodeLazily(new ArrayNode(ArrayFunctionHelper.MAPPER.getNodeFactory(),
-                new RangeArrayElements(start, step, (int) count)));
+            return VariantValue.ofNodeLazily(new ComputedArrayNode(ArrayFunctionHelper.MAPPER.getNodeFactory(),
+                new RangeArrayElements(start, step, (int) count), 0));
         }
         final ArrayNode result = ArrayFunctionHelper.MAPPER.createArrayNode();
         for (long k = 0; k < count; k++) {

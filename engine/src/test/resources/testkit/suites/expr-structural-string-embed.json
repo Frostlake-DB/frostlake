@@ -33,7 +33,7 @@
       {"sql": "SELECT OBJECT_AGG('lastlogin', doc:str_null)::VARCHAR FROM nul", "expect": {"value": "{\"lastlogin\":\"null\"}"}},
       {"sql": "SELECT OBJECT_AGG('k', doc:real_null)::VARCHAR FROM nul", "expect": {"value": "{\"k\":null}"}},
       {"sql": "SELECT doc:str_null::VARCHAR FROM nul", "expect": {"value": "null"}},
-      {"sql": "SELECT doc:real_null::VARCHAR FROM nul", "expect": {"rows": [["NULL"]]}},
+      {"sql": "SELECT doc:real_null::VARCHAR FROM nul", "expect": {"rows": [[null]]}},
       {"sql": "SELECT IS_NULL_VALUE(doc:str_null) FROM nul", "expect": {"value": "false"}},
       {"sql": "SELECT IS_NULL_VALUE(doc:real_null) FROM nul", "expect": {"value": "true"}},
       {"sql": "SELECT TYPEOF(doc:str_null) FROM nul", "expect": {"value": "VARCHAR"}}

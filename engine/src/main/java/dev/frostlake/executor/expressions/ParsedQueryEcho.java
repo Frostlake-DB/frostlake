@@ -363,7 +363,7 @@ final class ParsedQueryEcho {
         if (ctx.matchRecognizeClause() != null) {
             return matchRecognize(ctx, printer);
         }
-        unmodelled = unmodelled || ctx.pivotAlias() != null;
+        unmodelled = unmodelled || ctx.pivotAlias() != null || !ctx.pivotStep().isEmpty();
         final String relation = source(ctx.tableSource(), aliasOf(ctx), printer);
         if (ctx.pivotClause() != null) {
             // A pivoted relation is read from as a query over its source, the pivot not printed.

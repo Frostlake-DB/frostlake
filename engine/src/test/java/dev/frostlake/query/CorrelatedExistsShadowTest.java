@@ -71,8 +71,8 @@ public class CorrelatedExistsShadowTest extends BaseDatabaseTest {
     public void aBareInnerReferenceStillBindsToTheInnerTable() {
         // Proper SQL scoping: with no qualifier, `id` is the INNER table's column, so the predicate is
         // t.id = t.id — true for every stage row — and EXISTS is true for every outer row.
-        assertEquals(2, q("SELECT s.id FROM src s WHERE EXISTS "
-            + "(SELECT 1 FROM stage t WHERE t.id = id)").getRowCount());
+        assertEquals("x ;; y", rowsInAnyOrder(q("SELECT s.id FROM src s WHERE EXISTS "
+            + "(SELECT 1 FROM stage t WHERE t.id = id)")));
     }
 
     @Test
@@ -109,6 +109,11 @@ public class CorrelatedExistsShadowTest extends BaseDatabaseTest {
         final ResultSet rs = q("SELECT l.k, HASH(l.v) AS _chk FROM l "
             + "INNER JOIN r ON r.k = l.k AND r.chk != _chk");
         assertEquals(2, rs.getRowCount());
+        // The one left row, once per right row: the hash of 5 is neither 5 nor 6.
+        assertEquals("a", rs.getRows().get(0).getValue(0));
+        assertEquals("a", rs.getRows().get(1).getValue(0));
+        assertEquals(engine.executeQuery("SELECT HASH(5)").getRows().get(0).getValue(0), rs.getRows().get(0).getValue(1));
+        assertEquals(rs.getRows().get(0).getValue(1), rs.getRows().get(1).getValue(1));
     }
 
     @Test
@@ -122,5 +127,6 @@ public class CorrelatedExistsShadowTest extends BaseDatabaseTest {
         final ResultSet rs = q("SELECT l2.k, 999 AS chk FROM l2 "
             + "INNER JOIN r2 ON r2.k = l2.k AND r2.chk = l2.chk");
         assertEquals(1, rs.getRowCount());
+        assertEquals("a|999", rowsInAnyOrder(rs));
     }
 }

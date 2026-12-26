@@ -4,10 +4,10 @@
   "tags": ["scripting", "converted"],
   "tests": [
     {"name": "a-simple-null-statement", "steps": [
-      {"sql": "BEGIN NULL; END;"}
+      {"sql": "BEGIN NULL; END;", "expect": {"value": null}}
     ]},
     {"name": "a-null-statement-inside-a-multi-line-block", "steps": [
-      {"sql": "BEGIN\n    NULL;\nEND;"}
+      {"sql": "BEGIN\n    NULL;\nEND;", "expect": {"value": null}}
     ]},
     {"name": "null-statements-among-other-statements", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER)"},
@@ -19,7 +19,7 @@
       {"sql": "SELECT id FROM test ORDER BY id", "expect": {"rows": [[1],[2]], "ordered": true}}
     ]},
     {"name": "several-null-statements-in-sequence", "steps": [
-      {"sql": "BEGIN NULL; NULL; NULL; END;"}
+      {"sql": "BEGIN NULL; NULL; NULL; END;", "expect": {"value": null}}
     ]},
     {"name": "a-standalone-null-and-then-more-statements", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER)"},
@@ -30,7 +30,7 @@
       {"sql": "SELECT COUNT(*) FROM test", "expect": {"value": 2}}
     ]},
     {"name": "a-null-statement-in-a-block-written-across-lines", "steps": [
-      {"sql": "BEGIN\n    NULL;\nEND;"}
+      {"sql": "BEGIN\n    NULL;\nEND;", "expect": {"value": null}}
     ]},
     {"name": "a-standalone-null-outside-a-block-is-a-syntax-error", "steps": [
       {"sql": "NULL;", "expect": {"error": {"messageContains": "syntax error"}}}

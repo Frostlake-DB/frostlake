@@ -86,4 +86,39 @@ public class ArrayUnionAggTest extends BaseDatabaseTest {
             "SELECT ARRAY_UNION_AGG(a) FROM arr_n GROUP BY g").getRows().get(0).getValue(0);
         assertEquals("[]", result.toString());
     }
+
+    /** A call of the wrong number of arguments is counted with its echo. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ARRAY_UNION_AGG()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_UNION_AGG()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ARRAY_UNION_AGG([1], [2])] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_UNION_AGG([1], [2])"));
+    }
+
+    /** The argument is an array: a value typed as anything else is refused by its type, a NULL contributes nothing. */
+    @Test
+    public void anArgumentThatIsNoArrayIsRefusedByItsType() {
+        final String refused = "SQL compilation error: error line 1 at position 7\n"
+            + "Invalid argument types for function 'ARRAY_UNION_AGG': (";
+        engine.execute("CREATE TABLE aua_n (n INT)");
+        final String[][] cells = {
+            {"SELECT ARRAY_UNION_AGG(1)", "NUMBER(1,0))"},
+            {"SELECT ARRAY_UNION_AGG('a')", "VARCHAR(1))"},
+            {"SELECT ARRAY_UNION_AGG(TRUE)", "BOOLEAN)"},
+            {"SELECT ARRAY_UNION_AGG('2024-01-01'::DATE)", "DATE)"},
+            {"SELECT ARRAY_UNION_AGG(OBJECT_CONSTRUCT('a', 1))", "OBJECT)"},
+            {"SELECT ARRAY_UNION_AGG(n) FROM aua_n", "NUMBER(38,0))"},
+            {"SELECT ARRAY_UNION_AGG(n) OVER () FROM aua_n", "NUMBER(38,0))"},
+        };
+        for (final String[] cell : cells) {
+            assertEquals(refused + cell[1], StatementAnswers.refusalOf(engine, cell[0]), cell[0]);
+        }
+        assertEquals("[[], [1], [1,2]]", StatementAnswers.firstRowOf(engine, "SELECT ARRAY_UNION_AGG(NULL), "
+            + "ARRAY_UNION_AGG(PARSE_JSON('[1]')), ARRAY_UNION_AGG([1, 2])").toString());
+    }
 }

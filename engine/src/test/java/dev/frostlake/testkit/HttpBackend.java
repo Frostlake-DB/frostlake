@@ -36,9 +36,8 @@ import java.util.Set;
  * Runs statements through the engine's HTTP endpoint ({@code POST /api/execute}) — the transport a
  * remote client or driver uses. Starts a {@link DatabaseHttpServer} in-process on a free port, or
  * attaches to a running one when given its URL, and carries the returned {@code sessionId} across
- * statements. The endpoint reports a refusal as a message only, so {@code ERROR_CODE} checks are
- * capability-skipped; the DML count is the result set's {@code updateCount}, or the count grid's first
- * cell.
+ * statements. The endpoint reports a refusal's message, code and SQLSTATE; the DML count is the result
+ * set's {@code updateCount}, or the count grid's first cell.
  */
 public final class HttpBackend implements Backend {
 
@@ -46,6 +45,8 @@ public final class HttpBackend implements Backend {
     private final String baseUrl;
     private final DatabaseHttpServer server;
     private String sessionId;
+    /** The role the session opened with, read before the first reset. */
+    private String openingRole;
 
     /**
      * @param url a running server's base URL, or null to start one in-process
@@ -73,7 +74,7 @@ public final class HttpBackend implements Backend {
 
     @Override
     public Set<Capability> capabilities() {
-        return EnumSet.of(Capability.UPDATE_COUNT, Capability.COLUMN_NAMES, Capability.SESSION);
+        return EnumSet.allOf(Capability.class);
     }
 
     @Override
@@ -101,6 +102,8 @@ public final class HttpBackend implements Backend {
         if (!Boolean.TRUE.equals(reply.get("success"))) {
             final String message = Json.getStr(reply, "errorMessage");
             out.setErrorMessage(message == null ? "(no message; HTTP " + response.statusCode() + ")" : message);
+            out.setErrorCode(Json.getStr(reply, "errorCode"));
+            out.setSqlState(Json.getStr(reply, "sqlState"));
             return out;
         }
         final List<Object> sets = Json.getArr(reply, "resultSets");
@@ -116,12 +119,15 @@ public final class HttpBackend implements Backend {
         final List<Boolean> semiStructured = new ArrayList<>();
         if (columns != null) {
             final List<String> names = new ArrayList<>();
+            final List<CellKind> kinds = new ArrayList<>();
             for (final Object column : columns) {
+                final String type = Json.getStr(Json.obj(column), "dataType");
                 names.add(Json.getStr(Json.obj(column), "name"));
-                semiStructured.add(Boolean.valueOf(
-                    SemiStructuredCells.isSemiStructured(Json.getStr(Json.obj(column), "dataType"))));
+                kinds.add(CellKind.of(type));
+                semiStructured.add(Boolean.valueOf(SemiStructuredCells.isSemiStructured(type)));
             }
             out.setColumns(names);
+            out.setKinds(kinds);
         }
         final List<Object> rows = Json.getArr(set, "rows");
         if (rows != null) {
@@ -155,11 +161,20 @@ public final class HttpBackend implements Backend {
 
     @Override
     public void resetContext() throws IOException, InterruptedException {
+        if (openingRole == null) {
+            openingRole = execute("SELECT CURRENT_ROLE()").getRows().get(0).get(0);
+        }
+        requireRun(Backend.useRole(openingRole));
+        requireRun(NO_SECONDARY_ROLES);
         for (final String sql : RESET_CONTEXT) {
-            final ExecResult result = execute(sql);
-            if (result.failed()) {
-                throw new IllegalStateException("resetContext failed on '" + sql + "': " + result.getErrorMessage());
-            }
+            requireRun(sql);
+        }
+    }
+
+    private void requireRun(final String sql) throws IOException, InterruptedException {
+        final ExecResult result = execute(sql);
+        if (result.failed()) {
+            throw new IllegalStateException("resetContext failed on '" + sql + "': " + result.getErrorMessage());
         }
     }
 

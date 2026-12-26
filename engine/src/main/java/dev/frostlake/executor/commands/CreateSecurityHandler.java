@@ -127,9 +127,10 @@ public class CreateSecurityHandler implements CommandHandler {
             }
         }
         TagPropagation.requireConsistent(allowedValues, propagate, onConflict);
+        final boolean freshName = !catalog.hasTagExact(tagName);
         if (ctx.or_replace() != null) {
             // Replacing a tag needs OWNERSHIP of it.
-            queryExecutor.requireOwnership("TAG", queryExecutor.createdNameParts(ctx), null);
+            queryExecutor.requireOwnershipToReplace("TAG", queryExecutor.createdNameParts(ctx));
             // Asked before the tag a replacement drops is gone.
             ddl.checkCreatePrivilege(Privilege.CREATE_TAG, ddl.resolveSchemaFromQualifiedName(tagName));
             if (catalog.hasTagExact(tagName) && catalog.getTagExact(tagName).hasMaskingPolicies()) {
@@ -147,6 +148,8 @@ public class CreateSecurityHandler implements CommandHandler {
             ddl.checkCreatePrivilege(Privilege.CREATE_TAG,
                 ddl.resolveSchemaFromQualifiedName(tagName));
             catalog.createTag(tagName, allowedValues, comment);
+            takeName(freshName, "TAG", ddl.resolveSchemaFromQualifiedName(tagName),
+                catalog.getTagExact(tagName).getName());
             if (propagate != null) {
                 final Tag created = catalog.getTagExact(tagName);
                 created.setPropagate(propagate);
@@ -193,7 +196,7 @@ public class CreateSecurityHandler implements CommandHandler {
     }
 
     /**
-     * A policy or a contact created under a name no object of its kind holds starts with none of the privileges a
+     * A policy, a tag or a contact created under a name no object of its kind holds starts with none of the privileges a
      * dropped one of that name left recorded (see {@link GrantNames#created}); one that replaces another keeps them.
      */
     private void takeName(final boolean freshName, final String kind, final Schema schema, final String name) {
@@ -281,7 +284,7 @@ public class CreateSecurityHandler implements CommandHandler {
             }
             requirePolicyName(schema, policyName, parts, orReplace, ifNotExists, Privilege.CREATE_MASKING_POLICY);
             if (orReplace) {
-                queryExecutor.requireOwnership("MASKING_POLICY", parts, null);
+                queryExecutor.requireOwnershipToReplace("MASKING_POLICY", parts);
                 if (catalog.isPolicyInUse(schema, policyName, true)) {
                     throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName
                         + " cannot be dropped/replaced as it is associated with one or more entities.");
@@ -359,7 +362,7 @@ public class CreateSecurityHandler implements CommandHandler {
     private void alterMaskingPolicyInPlace(final FrostlakeParser.CreateStatementContext ctx, final Schema schema,
                                            final MaskingPolicy policy, final String[] parts,
                                            final PolicyProperties properties) {
-        queryExecutor.requireOwnership("MASKING_POLICY", parts, null);
+        queryExecutor.requireOwnershipToReplace("MASKING_POLICY", parts);
         // The return type is compared as declared: STRING is VARCHAR, and VARCHAR(10) is another type.
         final DataType declaredReturn = columnParser.parseRoutineDataType(ctx.dataTypeName(), ctx.typeParameters());
         final String heldReturn = policy.getReturnDataType() != null
@@ -398,7 +401,7 @@ public class CreateSecurityHandler implements CommandHandler {
     private void alterRowAccessPolicyInPlace(final FrostlakeParser.CreateStatementContext ctx, final Schema schema,
                                              final RowAccessPolicy policy, final String[] parts,
                                              final PolicyProperties properties) {
-        queryExecutor.requireOwnership("ROW_ACCESS_POLICY", parts, null);
+        queryExecutor.requireOwnershipToReplace("ROW_ACCESS_POLICY", parts);
         UntypedArguments.rejectInPolicy(ctx.parameterList());
         final List<Parameter> params = new ArrayList<>();
         for (final FrostlakeParser.ParameterDefContext p : ctx.parameterList().parameterDef()) {
@@ -468,7 +471,7 @@ public class CreateSecurityHandler implements CommandHandler {
             requirePolicyName(schema, policyName, parts, orReplace, ifNotExists,
                 Privilege.CREATE_ROW_ACCESS_POLICY);
             if (orReplace) {
-                queryExecutor.requireOwnership("ROW_ACCESS_POLICY", parts, null);
+                queryExecutor.requireOwnershipToReplace("ROW_ACCESS_POLICY", parts);
             }
             final List<Parameter> params = new ArrayList<>();
             if (ctx.parameterList() != null) {
@@ -549,7 +552,6 @@ public class CreateSecurityHandler implements CommandHandler {
                     throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName
                         + " cannot be dropped/replaced as it is associated with one or more entities.");
                 }
-                schema.dropJoinPolicy(policyName);
             } else if (schema.hasJoinPolicy(policyName)) {
                 throw policyNameTaken(parts);
             }
@@ -563,6 +565,9 @@ public class CreateSecurityHandler implements CommandHandler {
                 policy.setComment(comment);
             }
             policy.setOwner(catalog.currentRoleForOwner());
+            if (orReplace) {
+                schema.dropJoinPolicy(policyName);
+            }
             schema.addJoinPolicy(policy);
             takeName(freshName, "JOIN_POLICY", schema, policyName);
             logger.trace("Created join policy: {}", qn);
@@ -622,9 +627,6 @@ public class CreateSecurityHandler implements CommandHandler {
                     throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName
                         + " cannot be dropped/replaced as it is associated with one or more entities.");
                 }
-                if (!freshName) {
-                    schema.dropPrivacyPolicy(policyName);
-                }
             } else if (!freshName) {
                 throw policyNameTaken(parts);
             }
@@ -635,6 +637,9 @@ public class CreateSecurityHandler implements CommandHandler {
                 policy.setComment(comment);
             }
             policy.setOwner(catalog.currentRoleForOwner());
+            if (!freshName) {
+                schema.dropPrivacyPolicy(policyName);
+            }
             schema.addPrivacyPolicy(policy);
             takeName(freshName, "PRIVACY_POLICY", schema, policyName);
             logger.trace("Created privacy policy: {}", qn);
@@ -758,9 +763,6 @@ public class CreateSecurityHandler implements CommandHandler {
                     throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName
                         + " cannot be dropped/replaced as it is associated with one or more entities.");
                 }
-                if (schema.getAggregationPolicyExact(policyName) != null) {
-                    schema.dropAggregationPolicy(policyName);
-                }
             } else if (schema.getAggregationPolicyExact(policyName) != null) {
                 throw policyNameTaken(parts);
             }
@@ -777,6 +779,9 @@ public class CreateSecurityHandler implements CommandHandler {
                 policy.setComment(properties.comment());
             }
             policy.setOwner(catalog.currentRoleForOwner());
+            if (!freshName) {
+                schema.dropAggregationPolicy(policyName);
+            }
             schema.addAggregationPolicy(policy);
             takeName(freshName, "AGGREGATION_POLICY", schema, policyName);
             logger.trace("Created aggregation policy: {}", qn);
@@ -821,9 +826,6 @@ public class CreateSecurityHandler implements CommandHandler {
                     throw new RuntimeException(SqlCompilationError.PREFIX + " Policy " + policyName
                         + " cannot be dropped/replaced as it is associated with one or more entities.");
                 }
-                if (schema.getProjectionPolicyExact(policyName) != null) {
-                    schema.dropProjectionPolicy(policyName);
-                }
             } else if (schema.getProjectionPolicyExact(policyName) != null) {
                 throw policyNameTaken(parts);
             }
@@ -839,6 +841,9 @@ public class CreateSecurityHandler implements CommandHandler {
                 policy.setComment(properties.comment());
             }
             policy.setOwner(catalog.currentRoleForOwner());
+            if (!freshName) {
+                schema.dropProjectionPolicy(policyName);
+            }
             schema.addProjectionPolicy(policy);
             takeName(freshName, "PROJECTION_POLICY", schema, policyName);
             logger.trace("Created projection policy: {}", qn);
@@ -923,8 +928,16 @@ public class CreateSecurityHandler implements CommandHandler {
         }
         // A network policy the list names has to exist before the user is made.
         final String networkPolicy = UserNetworkPolicy.named(catalog, properties);
+        // The list is set on a user of no account first, so a value it refuses leaves the user to replace standing.
+        final User judged = new User(userName);
+        UserProperties.apply(judged, properties);
+        if (parameters != null) {
+            parameters.apply(judged);
+        }
         if (ctx.or_replace() != null && catalog.hasUserExact(userName)) {
             final String held = catalog.getUserExact(userName).getName();
+            AccountPrivileges.requirePrincipalOwnership(queryExecutor, "USER", held,
+                catalog.getUserExact(userName).getOwner());
             catalog.dropUserExact(userName);
             SecurityObjectCommandHandler.forgetUser(catalog, held);
         }
@@ -938,6 +951,8 @@ public class CreateSecurityHandler implements CommandHandler {
         } else {
             catalog.createUser(userName);
         }
+        // What was granted on a dropped user of the name, or on the one replaced, is not granted on this one.
+        GrantNames.created(catalog, "USER", catalog.getUserExact(userName).getName());
         final String comment = ddl.extractCommentFromList(ctx.commentClause());
         if (comment != null) {
             final User user = catalog.getUserExact(userName);

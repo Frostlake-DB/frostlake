@@ -24,8 +24,10 @@ import org.antlr.v4.runtime.tree.TerminalNode;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -108,6 +110,37 @@ public final class FileFormatClause {
             written.add(writtenOption(option));
         }
         return apply(written, into, true, namesAllowed, false, true);
+    }
+
+    /**
+     * Read the FILE_FORMAT list of an external table: a parameter may be given twice, the last one counting, and
+     * COMMENT is an invalid parameter as any unknown name is (live-verified). The names and the values alone are
+     * judged here, before the named format is looked for; see {@link #judgeByType()} for the rest.
+     *
+     * @param list the list
+     * @param into the format the options are applied to
+     * @return what was written
+     */
+    public static FileFormatClause readOfExternalTable(final FrostlakeParser.ParenOptionListContext list,
+                                                       final FileFormat into) {
+        final Map<String, WrittenFormatOption> last = new LinkedHashMap<>();
+        for (final FrostlakeParser.ParenOptionContext option : list.parenOption()) {
+            final WrittenFormatOption written = writtenOption(option);
+            if ("COMMENT".equals(written.name)) {
+                throw new RuntimeException(SqlCompilationError.of("invalid parameter '" + written.spelled + "'"));
+            }
+            last.put(written.name, written);
+        }
+        return apply(new ArrayList<>(last.values()), into, true, true, false, false);
+    }
+
+    /**
+     * Refuse the first option the list's own TYPE does not take, for a list read without asking it.
+     */
+    public void judgeByType() {
+        if (formatName == null || writtenType != null) {
+            requireTaken(format, writtenType);
+        }
     }
 
     /**
@@ -306,15 +339,19 @@ public final class FileFormatClause {
         // Cross-type membership is judged against the EFFECTIVE type, wherever TYPE sat in the list; a list that
         // names a format and writes no type of its own is judged by the format it names.
         if (byType && (formatName == null || writtenType != null)) {
-            for (final String key : into.getOptions().keySet()) {
-                if (!FileFormatSurfaces.isOptionValidFor(into.getType(), key)) {
-                    // The type is named as the list wrote it (live-verified).
-                    throw new RuntimeException(SqlCompilationError.of("Option " + key.toUpperCase(Locale.ROOT)
-                        + " is not valid for file format type "
-                        + (writtenType != null ? writtenType : into.getType().toUpperCase(Locale.ROOT)) + "."));
-                }
-            }
+            requireTaken(into, writtenType);
         }
         return new FileFormatClause(into, writtenType, formatName, formatNameWritten, comment, compression);
+    }
+
+    private static void requireTaken(final FileFormat format, final String writtenType) {
+        for (final String key : format.getOptions().keySet()) {
+            if (!FileFormatSurfaces.isOptionValidFor(format.getType(), key)) {
+                // The type is named as the list wrote it (live-verified).
+                throw new RuntimeException(SqlCompilationError.of("Option " + key.toUpperCase(Locale.ROOT)
+                    + " is not valid for file format type "
+                    + (writtenType != null ? writtenType : format.getType().toUpperCase(Locale.ROOT)) + "."));
+            }
+        }
     }
 }

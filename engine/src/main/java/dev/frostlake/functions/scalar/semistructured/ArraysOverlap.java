@@ -21,14 +21,14 @@ import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.types.BooleanType;
-import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
-import java.util.HashSet;
 import java.util.List;
-import java.util.Set;
 
-/** ARRAYS_OVERLAP(array1, array2) — returns TRUE if the arrays share at least one element. */
+/**
+ * ARRAYS_OVERLAP(array1, array2) — returns TRUE if the arrays share at least one element. Two exact numbers are one
+ * element where their values are equal; how an exact number meets a DOUBLE is {@link ArrayMemberMeeting}'s.
+ */
 public class ArraysOverlap extends BuiltInFunction {
     public ArraysOverlap() { super("ARRAYS_OVERLAP", new BooleanType()); }
 
@@ -37,10 +37,7 @@ public class ArraysOverlap extends BuiltInFunction {
         final ArrayNode a1 = ArrayFunctionHelper.parseArrayOrSingle(args.get(0));
         final ArrayNode a2 = ArrayFunctionHelper.parseArrayOrSingle(args.get(1));
         if (a1 == null || a2 == null) return null;
-        final Set<String> set = new HashSet<>();
-        for (final JsonNode el : a1) set.add(ArrayFunctionHelper.elementKey(el));
-        for (final JsonNode el : a2) { if (set.contains(ArrayFunctionHelper.elementKey(el))) return true; }
-        return false;
+        return ArrayMemberMeeting.anyMeets(a1, a2);
     }
 
     @Override

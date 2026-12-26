@@ -108,6 +108,19 @@ public final class JavaProcedureExecutor {
     private static Object invokeHandler(final Class<?> clazz, final String methodName,
                                         final List<Object> arguments, final Procedure procedure,
                                         final DatabaseEngine engine, final boolean ownersRights) throws Exception {
+        // The session takes a statement from a thread the handler started only until the handler returns.
+        final HandlerCall call = HandlerCall.begin();
+        try {
+            return invokeInCall(clazz, methodName, arguments, procedure, engine, ownersRights);
+        } finally {
+            call.end();
+        }
+    }
+
+    /** {@link #invokeHandler}'s work, inside the handler's run. */
+    private static Object invokeInCall(final Class<?> clazz, final String methodName,
+                                       final List<Object> arguments, final Procedure procedure,
+                                       final DatabaseEngine engine, final boolean ownersRights) throws Exception {
         final Session session = new Session(engine, ownersRights);
 
         // Build argument array: session + procedure params
@@ -142,6 +155,9 @@ public final class JavaProcedureExecutor {
             // a statement it ran through its session that failed included.
             final Throwable cause = e.getCause() != null ? e.getCause() : e;
             throw new RuntimeException(JavaHandlerFailure.report(cause, clazz, where), cause);
+        } catch (final LinkageError unusable) {
+            // The handler's class cannot be initialized or linked: the method never ran.
+            throw new RuntimeException(JavaHandlerFailure.report(unusable, clazz, where), unusable);
         } finally {
             UdfConsoleCapture.exit();
         }

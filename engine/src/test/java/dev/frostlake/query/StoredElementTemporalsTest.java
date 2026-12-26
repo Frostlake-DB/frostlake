@@ -149,23 +149,29 @@ public class StoredElementTemporalsTest extends MeasuredCellsTestSupport {
         assertAnswer("1970-01-02", "SELECT TO_VARCHAR(a[0]::DATE, 'YYYY-MM-DD') FROM vt");
         assertAnswer("1970-01-02", "SELECT TO_VARCHAR(o:n::DATE, 'YYYY-MM-DD') FROM vt");
         assertAnswer("1970-01-03", "SELECT TO_VARCHAR(a[3]::DATE, 'YYYY-MM-DD') FROM vt");
-        answer("SELECT TO_VARCHAR(a[0]::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF3') FROM vt");
+        assertEngineAnswer("1970-01-01 00:00:01.000",
+            "SELECT TO_VARCHAR(a[0]::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF3') FROM vt");
         assertAnswer("REFUSED Failed to cast variant value 1 to DATE",
             "SELECT TO_VARCHAR([1,2][0]::DATE, 'YYYY-MM-DD')");
-        answer("SELECT TO_VARCHAR([86400][0]::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF3')");
-        answer("SELECT TO_VARCHAR([86400][0]::TIMESTAMP_LTZ, 'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM')");
-        answer("SELECT TO_VARCHAR([86400][0]::TIMESTAMP_TZ, 'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM')");
+        assertEngineAnswer("1970-01-01 16:00:00.000",
+            "SELECT TO_VARCHAR([86400][0]::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF3')");
+        assertEngineAnswer("1970-01-01 16:00:00.000 -08:00",
+            "SELECT TO_VARCHAR([86400][0]::TIMESTAMP_LTZ, 'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM')");
+        assertEngineAnswer("1970-01-01 16:00:00.000 -08:00",
+            "SELECT TO_VARCHAR([86400][0]::TIMESTAMP_TZ, 'YYYY-MM-DD HH24:MI:SS.FF3 TZH:TZM')");
         assertAnswer("REFUSED Failed to cast variant value 86400 to TIME",
             "SELECT TO_VARCHAR([86400][0]::TIME, 'HH24:MI:SS.FF3')");
         assertAnswer("REFUSED Failed to cast variant value 1 to DATE",
             "SELECT TO_VARCHAR(PARSE_JSON('1')::DATE, 'YYYY-MM-DD')");
-        answer("SELECT TO_VARCHAR(PARSE_JSON('86400')::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF3')");
+        assertEngineAnswer("1970-01-01 16:00:00.000",
+            "SELECT TO_VARCHAR(PARSE_JSON('86400')::TIMESTAMP_NTZ, 'YYYY-MM-DD HH24:MI:SS.FF3')");
         assertAnswer("REFUSED SQL compilation error: | Function TRY_CAST cannot be used with arguments of types "
                 + "VARIANT and DATE",
             "SELECT TO_VARCHAR(TRY_CAST(v AS DATE), 'YYYY-MM-DD') FROM vn WHERE i = 0");
         assertAnswer("REFUSED Failed to cast variant value 86400 to DATE",
             "SELECT TO_VARCHAR(TO_DATE(v), 'YYYY-MM-DD') FROM vn WHERE i = 3");
-        answer("SELECT TO_VARCHAR(TO_TIMESTAMP_NTZ(v), 'YYYY-MM-DD HH24:MI:SS.FF3') FROM vn WHERE i = 3");
+        assertEngineAnswer("1970-01-01 16:00:00.000",
+            "SELECT TO_VARCHAR(TO_TIMESTAMP_NTZ(v), 'YYYY-MM-DD HH24:MI:SS.FF3') FROM vn WHERE i = 3");
         assertAnswer("REFUSED Failed to cast variant value 1 to DATE",
             "SELECT TO_VARCHAR(v::DATE, 'YYYY-MM-DD') FROM (SELECT PARSE_JSON('1') AS v)");
         assertAnswer("REFUSED Failed to cast variant value 1 to DATE",

@@ -13,12 +13,12 @@
       {"sql": "SELECT 1 AS update", "expect": {"error": {"messageContains": "unexpected '"}}}
     ]},
     {"name": "reserved-words-refuse-as-column-names", "steps": [
-      {"sql": "CREATE TABLE rw_into (into INTEGER)", "expect": {"error": {}}},
-      {"sql": "CREATE TABLE rw_insert (insert INTEGER)", "expect": {"error": {}}},
-      {"sql": "CREATE TABLE rw_current (current INTEGER)", "expect": {"error": {}}},
-      {"sql": "CREATE TABLE rw_following (following INTEGER)", "expect": {"error": {}}},
-      {"sql": "CREATE TABLE rw_rlike (rlike INTEGER)", "expect": {"error": {}}},
-      {"sql": "CREATE TABLE rw_update (update INTEGER)", "expect": {"error": {}}}
+      {"sql": "CREATE TABLE rw_into (into INTEGER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TABLE rw_insert (insert INTEGER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TABLE rw_current (current INTEGER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TABLE rw_following (following INTEGER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TABLE rw_rlike (rlike INTEGER)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TABLE rw_update (update INTEGER)", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "reserved-function-names-still-call", "steps": [
       {"sql": "SELECT INSERT('abcdef', 2, 3, 'zzz')", "expect": {"rowCount": 1}},

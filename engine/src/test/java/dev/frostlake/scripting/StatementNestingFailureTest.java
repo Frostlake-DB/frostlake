@@ -110,12 +110,12 @@ public class StatementNestingFailureTest {
 
     @Test
     public void theHistoryHoldsTheFailedStatement() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL execution internal error:\nProcessing aborted: the statement nests deeper than the engine can follow.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("EXECUTE IMMEDIATE $q /* runaway */");
             }
-        });
+        }).getMessage());
         final ResultSet history = engine.executeQuery("SELECT execution_status FROM "
             + "TABLE(information_schema.query_history()) WHERE query_text = 'EXECUTE IMMEDIATE $q /* runaway */'");
         assertEquals(1, history.getRows().size());

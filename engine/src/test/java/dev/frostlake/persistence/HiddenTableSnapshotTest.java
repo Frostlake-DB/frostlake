@@ -64,7 +64,14 @@ public class HiddenTableSnapshotTest {
     public void theEndOfTheSessionUncoversTheTable() {
         final DatabaseEngine engine = shadowingEngine();
         engine.shutdown();
-        assertEquals("1 | 2", column(engine, "SELECT * FROM hidden_db.s.kt ORDER BY 1"));
+        // An engine that has shut down takes no statement: the table is read where its rows are kept.
+        final StringBuilder cells = new StringBuilder();
+        for (final Row row : engine.getStorageEngine().getTableStorage("HIDDEN_DB.S.KT").scan()) {
+            cells.append(cells.length() > 0 ? " | " : "").append(row.getValue(0));
+        }
+        assertEquals("1 | 2", cells.toString());
+        assertEquals(1, engine.getCatalog().getDatabase("HIDDEN_DB").getSchema("S").getTables().size(),
+            "the temporary table is gone");
     }
 
     /** An engine where a temporary table KT holding 3 hides a permanent KT holding 1 and 2. */

@@ -110,11 +110,12 @@ public final class NumericFormatModel {
      * output format model '9Q' for FIXED: invalid numeric format keyword: 'Q'". A model of punctuation and
      * literals alone is no refusal there — {@code TO_CHAR(1, ',')} prints the comma.
      *
-     * @param format the model as written
+     * @param format      the model as written
+     * @param approximate whether the number printed is a FLOAT, whose refusal names REAL
      * @return its elements
      */
-    static NumericFormatAlternative output(final String format) {
-        return scan(format, format, FIXED, OUTPUT);
+    static NumericFormatAlternative output(final String format, final boolean approximate) {
+        return scan(format, format, approximate ? REAL : FIXED, OUTPUT);
     }
 
     /**

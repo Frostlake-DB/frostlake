@@ -28,9 +28,9 @@ public class NullTextThroughDerivedRelationTest extends MeasuredCellsTestSupport
 
     @Test
     public void theBareWordThroughADerivedRelation() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
         assertAnswer(
             "1.00|NUMBER(10,2)[SB8] ;; 1.50|NUMBER(10,2)[SB8]",
@@ -97,9 +97,9 @@ public class NullTextThroughDerivedRelationTest extends MeasuredCellsTestSupport
 
     @Test
     public void arithmeticOverATextColumnOfNulls() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
         assertAnswer(
             "NUMBER(19,5)[SB1]|NUMBER(28,7)[SB1]|NUMBER(24,11)[SB1]|FLOAT[DOUBLE]|FLOAT[DOUBLE]",
@@ -147,13 +147,13 @@ public class NullTextThroughDerivedRelationTest extends MeasuredCellsTestSupport
 
     @Test
     public void viewsRenamesAndWhatDoesNotCarryIt() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vnt AS SELECT NULL::VARCHAR(10) AS a");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tnt AS SELECT NULL::VARCHAR(10) AS a");
         assertAnswer(
             "NUMBER(19,0)[SB1]",
@@ -231,13 +231,13 @@ public class NullTextThroughDerivedRelationTest extends MeasuredCellsTestSupport
 
     @Test
     public void conversionsAndChoicesOverATextOfNulls() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW vnt AS SELECT NULL::VARCHAR(10) AS a");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tnt AS SELECT NULL::VARCHAR(10) AS a");
         assertAnswer(
             "NUMBER(19,5)[SB1]",
@@ -288,17 +288,17 @@ public class NullTextThroughDerivedRelationTest extends MeasuredCellsTestSupport
 
     @Test
     public void aggregatesRenamesAndNullTests() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tq VALUES (1.5, 'ab')");
         assertAnswer(
             "NUMBER(19,5)[SB16]",

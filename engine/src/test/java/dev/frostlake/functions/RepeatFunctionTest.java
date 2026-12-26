@@ -44,4 +44,20 @@ public class RepeatFunctionTest extends BaseDatabaseTest {
         assertEquals("ababab", value("SELECT REPEAT('ab', 3)"));
         assertEquals("", value("SELECT REPEAT('ab', 0)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and a text that is no number is no count. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [REPEAT('a')], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT REPEAT('a')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [REPEAT('a', 1, 2)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT REPEAT('a', 1, 2)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT REPEAT('a', 'a')"));
+    }
 }

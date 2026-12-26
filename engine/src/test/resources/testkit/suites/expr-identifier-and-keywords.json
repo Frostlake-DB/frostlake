@@ -12,7 +12,7 @@
       {"sql": "SELECT IDENTIFIER($my_function_name)()", "expect": {"value": "299792458"}}
     ]},
     {"name": "group-is-rejected-as-bare-identifier", "steps": [
-      {"sql": "CREATE TABLE gwords (id INTEGER, group VARCHAR)", "expect": {"error": {}}}
+      {"sql": "CREATE TABLE gwords (id INTEGER, group VARCHAR)", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "keyword-aliases-and-identifiers", "steps": [
       {"sql": "CREATE TABLE kw (session VARCHAR, number INTEGER, rename VARCHAR, replace VARCHAR)"},
@@ -27,11 +27,11 @@
     ]},
     {"name": "get-function-and-bodyless-create-table", "steps": [
       {"sql": "SELECT GET(PARSE_JSON('{\"a\": 1}'), 'a')", "expect": {"value": "1"}},
-      {"sql": "CREATE TABLE bare_none", "expect": {"error": {}}},
+      {"sql": "CREATE TABLE bare_none", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE TAG IF NOT EXISTS key1"},
       {"sql": "CREATE TAG IF NOT EXISTS key2"},
-      {"sql": "CREATE TABLE bare_tagged TAG (key1='value_1', key2='value_2')", "expect": {"error": {}}},
-      {"sql": "CREATE TABLE bare_clustered CLUSTER BY (n1, n2)", "expect": {"error": {}}},
+      {"sql": "CREATE TABLE bare_tagged TAG (key1='value_1', key2='value_2')", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TABLE bare_clustered CLUSTER BY (n1, n2)", "expect": {"error": {"messageContains": "syntax error"}}},
       {"sql": "CREATE TABLE tagged (id INTEGER) TAG (key1='value_1', key2='value_2')"},
       {"sql": "CREATE TABLE clustered (n1 INTEGER, n2 INTEGER) CLUSTER BY (n1, n2)"},
       {"sql": "ALTER TABLE tagged ADD extra INTEGER"},
@@ -39,7 +39,7 @@
       {"sql": "SELECT id FROM tagged", "expect": {"value": "4"}}
     ]},
     {"name": "table-is-rejected-as-a-qualified-name-part", "steps": [
-      {"sql": "CREATE TABLE test_db.test_schema.table (id INTEGER)", "expect": {"error": {}}}
+      {"sql": "CREATE TABLE test_db.test_schema.table (id INTEGER)", "expect": {"error": {"messageContains": "syntax error"}}}
     ]}
   ]
 }

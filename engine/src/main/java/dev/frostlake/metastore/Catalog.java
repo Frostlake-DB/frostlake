@@ -32,7 +32,9 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DatabaseRole;
 import dev.frostlake.metastore.model.FailoverGroup;
 import dev.frostlake.metastore.model.FileFormat;
+import dev.frostlake.metastore.model.IcebergTableMetadata;
 import dev.frostlake.metastore.model.JoinPolicy;
+import dev.frostlake.metastore.model.Listing;
 import dev.frostlake.metastore.model.MaskingPolicy;
 import dev.frostlake.metastore.model.MaterializedView;
 import dev.frostlake.metastore.model.ObjectParameters;
@@ -47,6 +49,7 @@ import dev.frostlake.metastore.model.RowAccessPolicy;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.SecurityObjectStore;
 import dev.frostlake.metastore.model.Share;
+import dev.frostlake.metastore.model.ShareGrantee;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.StageType;
 import dev.frostlake.metastore.model.StorageLifecyclePolicy;
@@ -61,12 +64,15 @@ import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.security.SessionContext;
 
+import java.time.Duration;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -79,30 +85,27 @@ public class Catalog {
 
     // The account locator a fully qualified name may lead with; null until the engine sets it.
     private String accountLocator;
+    /** Who holds the channels rows are streamed by, or null where no server serves any. */
+    private volatile IngestChannels ingestChannels;
     private final Map<String, Database> databases;
     /** Whether a tag has carried a masking policy, so that a query reads the tags reaching what it reads. */
     private volatile boolean tagMasking;
     private final Map<String, Warehouse> warehouses;
-    private final Map<String, ComputePool> computePools = new ConcurrentHashMap<>();
+    private final Map<String, ComputePool> computePools = new NameMap<>();
     private final IntegrationRegistry integrations = new IntegrationRegistry();
     /** The files COPY has loaded, for LOAD_HISTORY and COPY_HISTORY. */
-    private final LoadHistory loadHistory = new LoadHistory();
     /** The completed loads VALIDATE may validate again, by query ID (see CopyJobs). */
     private final CopyJobs copyJobs = new CopyJobs();
     /** The refreshes the account's dynamic tables ran, for DYNAMIC_TABLE_REFRESH_HISTORY. */
     private final DynamicTableRefreshHistory dynamicTableRefreshHistory = new DynamicTableRefreshHistory();
     /** The account's query history, whose time-travel points a restored state keeps; the executor shares it. */
     private QueryHistoryTracker queryHistory;
-    /**
-     * The files each permanent table has loaded, by the table's storage key: what a COPY skips unless FORCE = TRUE,
-     * kept with the catalog so a snapshot, a clone and a restored state carry it.
-     */
-    private final Map<String, Set<String>> copyLoadedFiles = new ConcurrentHashMap<>();
     private final ExternalVolumeRegistry externalVolumes = new ExternalVolumeRegistry();
     private final AccountObjectRegistry<ResourceMonitor> resourceMonitors = new AccountObjectRegistry<>();
     private final AccountObjectRegistry<Share> shares = new AccountObjectRegistry<>();
     private final AccountObjectRegistry<FailoverGroup> failoverGroups = new AccountObjectRegistry<>();
     private final AccountObjectRegistry<Connection> connections = new AccountObjectRegistry<>();
+    private final AccountObjectRegistry<Listing> listings = new AccountObjectRegistry<>();
     private final Map<String, User> users;
     private final Map<String, Role> roles;
     private final AccountDirectory accountDirectory = new AccountDirectory();
@@ -173,17 +176,21 @@ public class Catalog {
     private final Map<String, List<DroppedObject>> droppedObjects = new ConcurrentHashMap<>();
     /**
      * The table, schema and database versions purged with a retention of 0, kept only to be listed (see
-     * {@link #listedOnlyVersions}), each name's oldest first; guarded by the dropped versions' lock.
+     * {@link #listedOnlyVersions}), each name's oldest first; guarded by the dropped versions' lock. Each is listed
+     * for {@link #LISTED_AFTER_PURGE}, so an engine that makes and drops databases for weeks keeps a day of them.
      */
     private final Map<String, List<DroppedObject>> listedOnly = new HashMap<>();
+
+    /** How long after its drop a version with a retention of 0 is still listed: the default retention, a day. */
+    private static final Duration LISTED_AFTER_PURGE = Duration.ofDays(RetentionChain.ACCOUNT_DEFAULT_DAYS);
 
     /** Told of every dropped version {@link #purgeExpiredDropped} forgets for good; null for none. */
     private volatile DroppedVersionPurge droppedVersionPurge;
 
     public Catalog() {
-        this.databases = new ConcurrentHashMap<>();
-        this.warehouses = new ConcurrentHashMap<>();
-        this.users = new ConcurrentHashMap<>();
+        this.databases = new NameMap<>();
+        this.warehouses = new NameMap<>();
+        this.users = new NameMap<>();
         this.roles = new ConcurrentHashMap<>();
         createSystemDatabase();
         createDefaultWarehouse();
@@ -225,9 +232,28 @@ public class Catalog {
     }
 
     public void createDatabase(final String name) {
+        requireDatabaseNameFree(name);
+        addDatabase(newDatabase(name));
+    }
+
+    /**
+     * Refuses a new database's name when a database has it.
+     *
+     * @param name the database's canonical name
+     */
+    public void requireDatabaseNameFree(final String name) {
         if (databases.containsKey(name)) {
             throw new RuntimeException(alreadyExists(name));
         }
+    }
+
+    /**
+     * A new database, owned by the session's role and not in the catalog yet.
+     *
+     * @param name its canonical name
+     * @return the database, for {@link #addDatabase}
+     */
+    public Database newDatabase(final String name) {
         // The name is stored, and keyed, as the reference resolved it — bare folded to upper, quoted
         // verbatim — so a database created as "mixedDb" is called mixedDb and MIXEDDB is another database
         // beside it (live-verified).
@@ -238,17 +264,31 @@ public class Catalog {
         if (db.hasSchema("PUBLIC")) {
             db.getSchema("PUBLIC").setOwner(db.getOwner());
         }
-        databases.put(name, db);
-        // A dropped database's privileges are not the new one's (GrantNames).
-        GrantNames.created(this, "DATABASE", name);
+        return db;
     }
 
-    public void cloneDatabase(final String sourceName, final String targetName, final CloneContent content) {
-        if (databases.containsKey(targetName)) {
-            throw new RuntimeException(alreadyExists(targetName));
-        }
+    /**
+     * Puts a new database, or a clone, in the catalog under its name.
+     *
+     * @param db the database
+     */
+    public void addDatabase(final Database db) {
+        requireDatabaseNameFree(db.getName());
+        databases.put(db.getName(), db);
+        // A dropped database's privileges are not the new one's (GrantNames).
+        GrantNames.created(this, "DATABASE", db.getName());
+    }
 
-        final Database sourceDb = databaseExact(sourceName);
+    /**
+     * A clone of a database, not in the catalog yet: a clone that replaces a database, its own source among them, is
+     * made while that one stands.
+     *
+     * @param sourceDb   the database cloned
+     * @param targetName the clone's canonical name
+     * @param content    what the clause asks for (see CloneContent)
+     * @return the clone, for {@link #addDatabase}
+     */
+    public Database clonedDatabase(final Database sourceDb, final String targetName, final CloneContent content) {
         final Database targetDb = sourceDb.clone(targetName, content);
         for (final Schema schema : sourceDb.getAllSchemas()) {
             if (targetDb.hasSchema(schema.getName())) {
@@ -263,10 +303,7 @@ public class Catalog {
                 pipe.setOwner(currentRoleForOwner());
             }
         }
-        databases.put(targetName, targetDb);
-        // The clone's members are granted what the source's are; the clone itself nothing (GrantNames).
-        GrantNames.created(this, "DATABASE", targetName);
-        GrantNames.containerCloned(this, new String[] {sourceDb.getName()}, new String[] {targetName});
+        return targetDb;
     }
 
     /**
@@ -340,6 +377,7 @@ public class Catalog {
      * {@code test_db} in lower case. SQL resolution must not come through here; see {@link #databaseExact}.
      */
     public Database getDatabase(final String name) {
+        DatabaseReads.reading(name);
         final Database db = databases.get(NameKeys.keyFor(databases, name));
         if (db == null || HiddenDatabases.hides(db.getName())) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", name));
@@ -354,6 +392,7 @@ public class Catalog {
      * @return the database, or null when there is none of that name
      */
     public Database findDatabase(final String name) {
+        DatabaseReads.reading(name);
         final Database db = name == null ? null : databases.get(NameKeys.keyFor(databases, name));
         return db == null || HiddenDatabases.hides(db.getName()) ? null : db;
     }
@@ -371,6 +410,7 @@ public class Catalog {
      * (live-verified for a role holding no privilege on it).
      */
     public Database databaseExact(final String name) {
+        DatabaseReads.reading(name);
         final Database db = name == null ? null : databases.get(name);
         if (db == null || HiddenDatabases.hides(name)) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", name));
@@ -513,8 +553,29 @@ public class Catalog {
         return PolicyReferences.names(this, attached, where, home, policyName);
     }
 
+    /**
+     * Every database, as a judging walk sees them: nothing is shared by it, so a walk that only weighs what a
+     * statement reaches (stream sources, temporary objects, view bodies) keeps no database from a statement that
+     * takes one alone. A walk that lists what it finds to the user reads them with {@link #readAllDatabases()}.
+     *
+     * @return the databases
+     */
     public List<Database> getAllDatabases() {
         return new ArrayList<>(databases.values());
+    }
+
+    /**
+     * Every database, each shared by the request running on this thread from here on, as a database it names is
+     * (see {@link DatabaseReads}): a listing over all of them reads each one as it stands.
+     *
+     * @return the databases
+     */
+    public List<Database> readAllDatabases() {
+        final List<Database> all = new ArrayList<>(databases.values());
+        for (final Database database : all) {
+            DatabaseReads.reading(database.getName());
+        }
+        return all;
     }
 
     /**
@@ -549,6 +610,7 @@ public class Catalog {
         if (name == null) {
             return null;
         }
+        DatabaseReads.reading(name);
         final Database database = databases.get(NameKeys.keyFor(databases, name));
         return database != null ? database.getName() : name.toUpperCase(Locale.ROOT);
     }
@@ -558,6 +620,7 @@ public class Catalog {
         if (schemaName == null) {
             return null;
         }
+        DatabaseReads.reading(databaseName);
         final Database database = databaseName == null ? null : databases.get(NameKeys.keyFor(databases, databaseName));
         return database != null && database.hasSchema(schemaName)
             ? database.getSchema(schemaName).getName() : schemaName.toUpperCase(Locale.ROOT);
@@ -687,6 +750,7 @@ public class Catalog {
 
     /** The database whose stored name is exactly {@code resolvedName}, or null. */
     private Database exactDatabaseOrNull(final String resolvedName) {
+        DatabaseReads.reading(resolvedName);
         return resolvedName == null || HiddenDatabases.hides(resolvedName) ? null : databases.get(resolvedName);
     }
 
@@ -729,6 +793,7 @@ public class Catalog {
         if (schema == null || database == null) {
             return schema;
         }
+        DatabaseReads.reading(database);
         final Database held = databases.get(database);
         return held == null || held.hasSchemaExact(schema) ? schema : null;
     }
@@ -892,6 +957,17 @@ public class Catalog {
 
     private Table resolveTableAsWritten(final QualifiedName written, final String reportedKind,
                                         final String lookup) {
+        final Table table = findTableAsWritten(written, reportedKind, lookup);
+        if ("Object".equals(reportedKind)) {
+            // A statement that reads the table's rows or changes them: an Iceberg table an external catalog manages
+            // has none here.
+            IcebergTableMetadata.requireReadable(table);
+        }
+        return table;
+    }
+
+    private Table findTableAsWritten(final QualifiedName written, final String reportedKind,
+                                     final String lookup) {
         final QualifiedName qn = withoutAccount(written, 3);
         if (qn.size() != 1) {
             // Any qualifier at all and the reported name is the fully expanded one, which is exactly what
@@ -1060,12 +1136,29 @@ public class Catalog {
      * @param size its size
      */
     public void createWarehouse(final String name, final WarehouseSize size) {
+        addWarehouse(new Warehouse(name, size));
+    }
+
+    /**
+     * Adds a warehouse under its own name, which none has, owned by the session's role.
+     *
+     * @param warehouse the warehouse
+     */
+    public void addWarehouse(final Warehouse warehouse) {
+        requireWarehouseNameFree(warehouse.getName());
+        warehouse.setOwner(currentRoleForOwner());
+        warehouses.put(warehouse.getName(), warehouse);
+    }
+
+    /**
+     * Refuses a new warehouse's name when a warehouse has it.
+     *
+     * @param name the warehouse's canonical name
+     */
+    public void requireWarehouseNameFree(final String name) {
         if (warehouses.containsKey(name)) {
             throw new RuntimeException(SqlCompilationError.of("Object '" + name + "' already exists."));
         }
-        final Warehouse warehouse = new Warehouse(name, size);
-        warehouse.setOwner(currentRoleForOwner());
-        warehouses.put(name, warehouse);
     }
 
     /** Drops the warehouse answering to that name (see {@link NameKeys#keyFor}). */
@@ -1280,9 +1373,36 @@ public class Catalog {
         return integrations;
     }
 
-    /** The files COPY has loaded into the account's tables. */
-    public LoadHistory getLoadHistory() {
-        return loadHistory;
+    /**
+     * The files COPY has loaded into the tables of a database, oldest first, each under the names its table has now. A
+     * dropped or replaced table's are not among them.
+     *
+     * @param database the database's name as the catalog holds it, or null for every database
+     * @return the loads
+     */
+    public List<ListedLoad> loadsOf(final String database) {
+        final List<ListedLoad> loads = new ArrayList<>();
+        for (final Database each : getAllDatabases()) {
+            if (database != null && !database.equals(each.getName())) {
+                continue;
+            }
+            for (final Schema schema : each.getAllSchemas()) {
+                final List<Table> tables = new ArrayList<>(schema.getTables());
+                tables.addAll(schema.getShadowedTables());
+                for (final Table table : tables) {
+                    for (final LoadRecord load : table.getLoads().records()) {
+                        loads.add(new ListedLoad(schema, table, load));
+                    }
+                }
+            }
+        }
+        Collections.sort(loads, new Comparator<ListedLoad>() {
+            @Override
+            public int compare(final ListedLoad left, final ListedLoad right) {
+                return left.getLoad().getLoadTime().compareTo(right.getLoad().getLoadTime());
+            }
+        });
+        return loads;
     }
 
     /**
@@ -1317,19 +1437,18 @@ public class Catalog {
         this.queryHistory = history;
     }
 
-    /**
-     * The files each permanent table has loaded, by the table's storage key, each file as its load key: what a COPY
-     * of the table skips unless FORCE = TRUE.
-     *
-     * @return the live map
-     */
-    public Map<String, Set<String>> getCopyLoadedFiles() {
-        return copyLoadedFiles;
-    }
-
     /** The account's resource monitors. */
     public AccountObjectRegistry<ResourceMonitor> getResourceMonitors() {
         return resourceMonitors;
+    }
+
+    /** What each of the account's shares holds, for whatever looks at every grantee. */
+    public List<ShareGrantee> shareGrantees() {
+        final List<ShareGrantee> grantees = new ArrayList<>();
+        for (final Share share : getShares().all()) {
+            grantees.add(share.getGrantee());
+        }
+        return grantees;
     }
 
     /** The account's outbound shares. */
@@ -1340,6 +1459,11 @@ public class Catalog {
     /** The account's failover groups. */
     public AccountObjectRegistry<FailoverGroup> getFailoverGroups() {
         return failoverGroups;
+    }
+
+    /** The account's listings. */
+    public AccountObjectRegistry<Listing> getListings() {
+        return listings;
     }
 
     /** The account's connections. */
@@ -1593,11 +1717,21 @@ public class Catalog {
         return out;
     }
 
+    /** Who holds the channels rows are streamed into the engine by, or null where no server serves any. */
+    public IngestChannels getIngestChannels() {
+        return ingestChannels;
+    }
+
+    /** Tells the catalog who holds the channels, for SHOW CHANNELS. */
+    public void setIngestChannels(final IngestChannels channels) {
+        this.ingestChannels = channels;
+    }
+
     /**
      * The table, schema and database versions purged with a retention of 0 that SHOW TABLES, SCHEMAS and DATABASES
      * HISTORY still list, by "TABLE:fqName", "SCHEMA:fqName" and "DATABASE:name", which UNDROP no longer finds: every
      * version of the name, a replaced one and a dropped one alike, however often the name is dropped again
-     * (live-verified).
+     * (live-verified), until a day after its drop.
      *
      * @return a copy of the listings, each name's oldest first
      */
@@ -1630,6 +1764,7 @@ public class Catalog {
     private void purgeExpiredDropped() {
         final Instant now = StatementClock.instant();
         final List<String> emptied = new ArrayList<>();
+        final List<String> gone = new ArrayList<>();
         final DroppedVersionPurge purge = droppedVersionPurge;
         for (final Map.Entry<String, List<DroppedObject>> entry : droppedObjects.entrySet()) {
             final List<DroppedObject> kept = new ArrayList<>();
@@ -1651,6 +1786,15 @@ public class Catalog {
                     if (purge != null) {
                         purge.purged(entry.getKey(), version);
                     }
+                    // What was dropped inside a database or a schema before it went has no history left to list
+                    // once the container is purged.
+                    if (version.getObject() instanceof Database) {
+                        gone.add(QualifiedName.key(((Database) version.getObject()).getName(), ""));
+                    } else if (version.getObject() instanceof Schema
+                            && ((Schema) version.getObject()).getDatabaseName() != null) {
+                        gone.add(QualifiedName.key(((Schema) version.getObject()).getDatabaseName(),
+                            ((Schema) version.getObject()).getName(), ""));
+                    }
                 }
             }
             if (kept.size() != entry.getValue().size()) {
@@ -1664,6 +1808,64 @@ public class Catalog {
         for (final String key : emptied) {
             droppedObjects.remove(key);
         }
+        for (final String container : gone) {
+            forgetDroppedUnder(container, purge);
+        }
+        endListings(now);
+    }
+
+    /** Ends the listing of the versions that were kept only to be listed and have been for long enough. */
+    private void endListings(final Instant now) {
+        final Iterator<List<DroppedObject>> names = listedOnly.values().iterator();
+        while (names.hasNext()) {
+            final List<DroppedObject> versions = names.next();
+            final Iterator<DroppedObject> oldest = versions.iterator();
+            while (oldest.hasNext() && !oldest.next().getDroppedOn().plus(LISTED_AFTER_PURGE).isAfter(now)) {
+                oldest.remove();
+            }
+            if (versions.isEmpty()) {
+                names.remove();
+            }
+        }
+    }
+
+    /**
+     * Forgets every dropped version, listed-only ones too, of the objects under a purged database or schema, by the
+     * prefix their full names carry ("DB." or "DB.SCHEMA."), unless a database or a schema of that name is there
+     * again: then the versions are listed under it, as they were. The caller holds the store's lock.
+     */
+    private void forgetDroppedUnder(final String container, final DroppedVersionPurge purge) {
+        final String[] parts = QualifiedName.parse(container.substring(0, container.length() - 1)).parts();
+        // Without a share of the database: it is waited for by nobody that holds the store's lock.
+        final Database live = databases.get(NameKeys.keyFor(databases, parts[0]));
+        if (live != null && (parts.length == 1 || live.hasSchema(parts[1]))) {
+            return;
+        }
+        final Iterator<Map.Entry<String, List<DroppedObject>>> dropped = droppedObjects.entrySet().iterator();
+        while (dropped.hasNext()) {
+            final Map.Entry<String, List<DroppedObject>> entry = dropped.next();
+            if (under(entry.getKey(), container)) {
+                if (purge != null) {
+                    for (final DroppedObject version : entry.getValue()) {
+                        purge.purged(entry.getKey(), version);
+                    }
+                }
+                dropped.remove();
+            }
+        }
+        final Iterator<String> listed = listedOnly.keySet().iterator();
+        while (listed.hasNext()) {
+            if (under(listed.next(), container)) {
+                listed.remove();
+            }
+        }
+    }
+
+    /** Whether a dropped version's key, "KIND:full.name", names an object under a container's prefix. */
+    private static boolean under(final String key, final String container) {
+        final int colon = key.indexOf(':');
+        return colon >= 0 && key.length() > colon + 1 + container.length()
+            && key.startsWith(container, colon + 1);
     }
 
     /**
@@ -2157,7 +2359,7 @@ public class Catalog {
      * @param policyName the policy's own name
      */
     public boolean isJoinPolicyInUse(final Schema home, final String policyName) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     if (holds(table.getJoinPolicyName(), schema, home, policyName)) {
@@ -2205,7 +2407,7 @@ public class Catalog {
      */
     public boolean isPrivacyOrLifecyclePolicyInUse(final Schema home, final String policyName,
                                                    final boolean storage) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     if (holds(storage ? table.getStorageLifecyclePolicyName() : table.getPrivacyPolicyName(),
@@ -2254,7 +2456,7 @@ public class Catalog {
      * @param policyName the policy's own name
      */
     public boolean isAggregationPolicyInUse(final Schema home, final String policyName) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     if (holds(table.getAggregationPolicyName(), schema, home, policyName)) {
@@ -2301,7 +2503,7 @@ public class Catalog {
      * @param policyName the policy's own name
      */
     public boolean isProjectionPolicyInUse(final Schema home, final String policyName) {
-        for (final Database database : databases.values()) {
+        for (final Database database : getAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Table table : schema.getTables()) {
                     for (final TableColumn column : table.getColumns()) {
@@ -2366,6 +2568,8 @@ public class Catalog {
             to.addContact(renamed);
         }
         ContactReferences.repoint(allSchemas(), was, to.qualifiedName(renamed.getName()));
+        // The privileges granted on it go with it too (GrantNames).
+        GrantNames.renamed(this, "CONTACT", was, to.qualifiedName(renamed.getName()));
     }
 
     /**
@@ -2673,6 +2877,9 @@ public class Catalog {
                 holder.revokeGrantedBy(heldAs);
             }
         }
+        for (final ShareGrantee holder : shareGrantees()) {
+            holder.revokeGrantedBy(heldAs);
+        }
         for (final User user : users.values()) {
             for (final String granted : user.getGrantedRoles()) {
                 if (granted.equals(heldAs) || heldAs.equals(user.getRoleGrantor(granted))) {
@@ -2903,7 +3110,7 @@ public class Catalog {
     private boolean hasCircularRoleGrant(final String grantedRoleName, final String targetRoleName) {
         // Check if granting would create a cycle
         final Set<String> visited = new HashSet<>();
-        return checkCircular(grantedRoleName.toUpperCase(Locale.ROOT), targetRoleName.toUpperCase(Locale.ROOT), visited);
+        return checkCircular(grantedRoleName, targetRoleName, visited);
     }
 
     private boolean checkCircular(final String currentRole, final String targetRole, final Set<String> visited) {
@@ -3073,7 +3280,7 @@ public class Catalog {
                           final String targetSchema, final String newName) {
         final Table table = resolveTable(sourceQualifiedName);
         final Schema source = resolveSchemaForTable(sourceQualifiedName);
-        final Schema target = getDatabase(targetDatabase).getSchema(targetSchema);
+        final Schema target = databaseExact(targetDatabase).schemaExact(targetSchema);
         target.requireCreatable(Privilege.CREATE_TABLE);
         if (target.relationKindOf(newName) != null) {
             // The account's own object-exists sentence, naming the new name as written (live-verified).
@@ -3145,6 +3352,8 @@ public class Catalog {
         users.remove(oldName);
         user.rename(newName);
         users.put(newName, user);
+        // What is granted on the user is granted on it under its new name.
+        GrantNames.renamed(this, "USER", oldName, newName);
     }
 
     /**
@@ -3154,9 +3363,10 @@ public class Catalog {
      * @param newName its new canonical name
      */
     public void renameRole(final String oldName, final String newName) {
-        final Role role = getRole(oldName);
+        final Role role = getRoleExact(oldName);
         if (roles.containsKey(newName)) {
-            throw new RuntimeException("Role already exists: " + newName);
+            throw new RuntimeException(SqlCompilationError.of(
+                "Object '" + SqlIdentifiers.spellCanonical(newName) + "' already exists."));
         }
         final String heldAs = role.getName();
         roles.remove(heldAs);
@@ -3164,6 +3374,25 @@ public class Catalog {
         roles.put(newName, role);
         // The role goes on owning its objects under its new name.
         RoleOwnership.handOver(this, heldAs, role.getName());
+        // Every grant that names the role names it anew: the role granted to roles and users, and what it granted.
+        for (final Role holder : roles.values()) {
+            holder.renameRoleInGrants(heldAs, newName);
+        }
+        for (final Database database : getAllDatabases()) {
+            for (final DatabaseRole holder : database.getDatabaseRoles()) {
+                holder.renameRoleInGrants(heldAs, newName);
+            }
+        }
+        for (final ShareGrantee holder : shareGrantees()) {
+            holder.renameRoleInGrants(heldAs, newName);
+        }
+        for (final User user : users.values()) {
+            user.renameRoleInGrants(heldAs, newName);
+        }
+        GrantNames.renamed(this, "ROLE", heldAs, newName);
+        if (sessionContext != null) {
+            sessionContext.renameRole(heldAs, newName);
+        }
     }
 
     /**
@@ -3175,7 +3404,8 @@ public class Catalog {
     public void renameWarehouse(final String oldName, final String newName) {
         final Warehouse warehouse = getWarehouseExact(oldName);
         if (warehouses.containsKey(newName)) {
-            throw new RuntimeException("Warehouse already exists: " + newName);
+            throw new RuntimeException(SqlCompilationError.of(
+                "Object '" + SqlIdentifiers.spellCanonical(newName) + "' already exists."));
         }
         final String grantedBefore = warehouse.getName();
         warehouses.remove(oldName);

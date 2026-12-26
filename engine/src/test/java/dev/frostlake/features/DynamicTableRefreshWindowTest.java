@@ -58,8 +58,9 @@ public class DynamicTableRefreshWindowTest extends MeasuredCellsTestSupport {
         assertAnswer("WNOW", names(""));
         assertAnswer("W2DAYS ;; WNOW", names(", DATA_TIMESTAMP_START => DATEADD(DAY, -3, CURRENT_TIMESTAMP())"));
         assertAnswer("W2DAYS", names(", DATA_TIMESTAMP_END => DATEADD(HOUR, -36, CURRENT_TIMESTAMP())"));
-        assertAnswer("W2DAYS ;; WNOW", names(", DATA_TIMESTAMP_START => DATEADD(DAY, -30, CURRENT_TIMESTAMP())"));
-        assertAnswer("", names(", DATA_TIMESTAMP_START => DATEADD(DAY, -30, CURRENT_TIMESTAMP()), "
-            + "DATA_TIMESTAMP_END => DATEADD(DAY, -7, CURRENT_TIMESTAMP())"));
+        assertAnswer("W2DAYS ;; WNOW", names(", DATA_TIMESTAMP_START => DATEADD(HOUR, -167, CURRENT_TIMESTAMP())"));
+        final String tooOld = "REFUSED SQL compilation error: | Cannot retrieve data from more than 7 days ago";
+        assertAnswer(tooOld, names(", DATA_TIMESTAMP_START => DATEADD(DAY, -30, CURRENT_TIMESTAMP())"));
+        assertAnswer(tooOld, names(", DATA_TIMESTAMP_END => DATEADD(DAY, -8, CURRENT_TIMESTAMP())"));
     }
 }

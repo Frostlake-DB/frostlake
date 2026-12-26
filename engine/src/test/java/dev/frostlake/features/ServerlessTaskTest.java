@@ -111,6 +111,14 @@ public class ServerlessTaskTest extends BaseDatabaseTest {
         engine.execute("ALTER TASK srv_task SET WAREHOUSE = srv_wh");
         engine.execute("CREATE TASK wh_task2 WAREHOUSE = srv_wh" + TAIL);
         engine.execute("ALTER TASK wh_task2 UNSET WAREHOUSE");
+        assertEquals("SRV_WH", warehouseOf("srv_task"));
+        assertEquals("null", warehouseOf("wh_task2"));
+    }
+
+    /** The warehouse SHOW TASKS lists for a task, "null" for a serverless one. */
+    private String warehouseOf(final String task) {
+        final ResultSet tasks = engine.executeQuery("SHOW TASKS LIKE '" + task + "'");
+        return String.valueOf(tasks.getRows().get(0).getValue(tasks.getColumnIndex("warehouse")));
     }
 
     /** A serverless task takes every option, in either spelling of the max-statement size. */

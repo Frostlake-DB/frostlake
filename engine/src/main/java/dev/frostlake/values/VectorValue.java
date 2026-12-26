@@ -23,6 +23,7 @@ import tools.jackson.databind.JsonNode;
 
 import java.io.Serializable;
 import java.math.BigDecimal;
+import java.math.MathContext;
 import java.math.RoundingMode;
 import java.util.ArrayList;
 import java.util.Arrays;
@@ -256,6 +257,48 @@ public final class VectorValue implements Comparable<VectorValue>, Serializable 
         }
         return new BigDecimal(Double.valueOf(element).doubleValue())
             .setScale(6, RoundingMode.HALF_UP).toPlainString();
+    }
+
+    /**
+     * The text a cast to VARCHAR gives: an INT vector as its numbers, a FLOAT one with each element in scientific
+     * notation at fifteen decimal places, from the element's exact binary value —
+     * {@code [1.500000000000000e+00,1.234567016363144e-01,3.000000000000000e+00]}.
+     *
+     * @return the cast's text
+     */
+    public String castText() {
+        if (elementType == VectorElementType.INT) {
+            return toString();
+        }
+        final StringBuilder text = new StringBuilder("[");
+        for (int i = 0; i < elements.length; i++) {
+            if (i > 0) {
+                text.append(',');
+            }
+            text.append(fifteenPlaces((float) elements[i]));
+        }
+        return text.append(']').toString();
+    }
+
+    private static String fifteenPlaces(final float element) {
+        if (Float.isNaN(element) || Float.isInfinite(element)) {
+            return sixPlaces(element);
+        }
+        if (element == 0.0f) {
+            return "0.000000000000000e+00";
+        }
+        final BigDecimal rounded = new BigDecimal(Double.valueOf(element).doubleValue())
+            .round(new MathContext(16, RoundingMode.HALF_UP));
+        final String digits = rounded.unscaledValue().abs().toString();
+        final int exponent = rounded.precision() - rounded.scale() - 1;
+        final StringBuilder text = new StringBuilder(rounded.signum() < 0 ? "-" : "");
+        text.append(digits.charAt(0)).append('.');
+        for (int i = 1; i <= 15; i++) {
+            text.append(i < digits.length() ? digits.charAt(i) : '0');
+        }
+        text.append('e').append(exponent < 0 ? '-' : '+');
+        final int magnitude = Math.abs(exponent);
+        return text.append(magnitude < 10 ? "0" : "").append(magnitude).toString();
     }
 
     @Override

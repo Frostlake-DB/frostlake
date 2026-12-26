@@ -26,6 +26,7 @@ import dev.frostlake.metastore.AccountObjectRegistry;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.FailoverGroup;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
@@ -59,8 +60,12 @@ public final class FailoverGroupCommandHandler {
         return catalog.getFailoverGroups();
     }
 
-    /** Runs a CREATE or an ALTER of a failover or a replication group and answers its status. */
-    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx) {
+    /**
+     * Runs a CREATE or an ALTER of a failover or a replication group and answers its status. A CREATE asks CREATE
+     * FAILOVER GROUP or CREATE REPLICATION GROUP on the account, an ALTER OWNERSHIP of the group (documented).
+     */
+    public ResultSet handle(final FrostlakeParser.AccountObjectStatementContext ctx,
+                            final QueryExecutor queryExecutor) {
         final String name = SqlIdentifiers.canonical(ctx.identifier());
         final String groupType = ctx.failoverWord.getText().toUpperCase(Locale.ROOT);
         final FailoverGroup standing = registry().find(name);
@@ -71,9 +76,16 @@ public final class FailoverGroupCommandHandler {
                 }
                 throw missing(name);
             }
-            alter(standing, ctx.failoverGroupAction());
+            AccountPrivileges.requireOwnership(queryExecutor, kindOf(standing), standing);
+            if (ctx.failoverGroupAction().moveWord != null) {
+                move(standing, ctx.failoverGroupAction(), queryExecutor);
+            } else {
+                alter(standing, ctx.failoverGroupAction());
+            }
             return StatusResults.of(StatusResults.EXECUTED);
         }
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, "FAILOVER".equals(groupType)
+            ? Privilege.CREATE_FAILOVER_GROUP : Privilege.CREATE_REPLICATION_GROUP);
         if (standing != null) {
             if (ctx.if_not_exists() != null) {
                 return StatusResults.alreadyExists(name);
@@ -103,14 +115,59 @@ public final class FailoverGroupCommandHandler {
      *
      * @param name     the group's canonical name
      * @param failover whether the statement names a failover group, rather than a replication group
+     * @param queryExecutor the executor, for the session's rights
      * @return whether one was dropped
      */
-    boolean drop(final String name, final boolean failover) {
+    boolean drop(final String name, final boolean failover, final QueryExecutor queryExecutor) {
         final FailoverGroup standing = registry().find(name);
         if (standing == null || standing.isFailover() != failover) {
             return false;
         }
+        AccountPrivileges.requireOwnership(queryExecutor, kindOf(standing), standing);
         return registry().remove(name) != null;
+    }
+
+    private static String kindOf(final FailoverGroup group) {
+        return group.isFailover() ? "FAILOVER_GROUP" : "REPLICATION_GROUP";
+    }
+
+    /**
+     * Moves databases or shares from one failover group to another, which has to list objects of their kind and be
+     * the session's too (documented). The refusals' wording is the engine's own.
+     */
+    private void move(final FailoverGroup group, final FrostlakeParser.FailoverGroupActionContext action,
+                      final QueryExecutor queryExecutor) {
+        final String key = action.DATABASES() != null ? "DATABASES" : "SHARES";
+        if (!group.isFailover()) {
+            throw invalidProperty(group, "MOVE");
+        }
+        final String target = SqlIdentifiers.canonical(action.identifier());
+        final FailoverGroup to = registry().find(target);
+        if (to == null || !to.isFailover()) {
+            throw missing(target);
+        }
+        AccountPrivileges.requireOwnership(queryExecutor, kindOf(to), to);
+        if (!to.getObjectTypes().contains(key)) {
+            throw new RuntimeException(SqlCompilationError.of("Failover group " + SqlIdentifiers.spellCanonical(target)
+                + " does not include " + key + " in its OBJECT_TYPES."));
+        }
+        final List<String> from = list(group, "ALLOWED_" + key);
+        final List<String> moved = new ArrayList<>();
+        for (final FrostlakeParser.QualifiedNameContext written : action.qualifiedName()) {
+            final String name = QualifiedName.join(ParseTreeText.qualifiedNameParts(written));
+            if (!from.contains(name)) {
+                throw new RuntimeException(SqlCompilationError.of("Failover group "
+                    + SqlIdentifiers.spellCanonical(group.getName()) + " does not include " + name + " in its ALLOWED_"
+                    + key + "."));
+            }
+            moved.add(name);
+        }
+        from.removeAll(moved);
+        for (final String name : moved) {
+            if (!list(to, "ALLOWED_" + key).contains(name)) {
+                list(to, "ALLOWED_" + key).add(name);
+            }
+        }
     }
 
     private void alter(final FailoverGroup group, final FrostlakeParser.FailoverGroupActionContext action) {

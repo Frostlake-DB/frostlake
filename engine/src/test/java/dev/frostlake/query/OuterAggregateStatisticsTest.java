@@ -15,17 +15,21 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * In a scalar subquery of a select list or a HAVING, MIN or MAX of one bare column of a table the outer
- * query reads is that table's own least or greatest value — whatever the outer WHERE keeps and whichever group
- * the row is in — and COUNT of such a column counts the subquery's rows. The subquery reads one stored table
- * with no filter, join or grouping and writes an aggregate of its own first. SUM, AVG, DISTINCT, LISTAGG, an
- * expression argument, a view or a derived table as the outer relation, an outer aggregate standing alone and
- * a subquery in a WHERE are refused. Every cell is live-verified.
+ * In a scalar subquery of a select list or a HAVING, MIN or MAX of one bare column of a table the outer query reads is
+ * that table's own least or greatest value - whatever the outer WHERE keeps and whichever group the row is in - and
+ * COUNT of such a column counts the subquery's rows. The subquery reads one stored table with no filter, join or
+ * grouping and writes an aggregate of its own first. SUM, AVG, DISTINCT, LISTAGG, an expression argument, a view or a
+ * derived table as the outer relation, an outer aggregate standing alone and a subquery in a WHERE are refused; an
+ * aggregate over both the subquery's row and the outer one is the subquery's own, computed for each outer row. The
+ * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class OuterAggregateStatisticsTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -107,7 +111,7 @@ public class OuterAggregateStatisticsTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT MAX(g.v) + MIN(h.id) FROM g WHERE g.id > 5) FROM h ORDER BY id", unsupportedAt(12)},
             {"SELECT id, (SELECT MAX(g.v) + MIN(h.id) FROM g WHERE FALSE) FROM h ORDER BY id", unsupportedAt(12)},
             {"SELECT id, (SELECT MAX(g.v) + COUNT(DISTINCT h.id) FROM g) FROM h ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(g.v + h.id) FROM g) FROM h ORDER BY id", unsupportedAt(12)},
+            {"SELECT id, (SELECT MAX(g.v + h.id) FROM g) FROM h ORDER BY id", "1|61 ;; 2|62 ;; 3|63", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(g.v) || '-' || LISTAGG(h.id, ',') FROM g) FROM h ORDER BY id",
                 unsupportedAt(12)},
             {"SELECT id, (SELECT MIN(fz.id) + MAX(fz.id) + COUNT(f2.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id",
@@ -120,7 +124,8 @@ public class OuterAggregateStatisticsTest extends MeasuredCellsTestSupport {
             {"SELECT id, (SELECT MAX(f2.id) + MIN(fz.id) FROM fz f2 GROUP BY f2.b ORDER BY 1 LIMIT 1) FROM fz "
                 + "GROUP BY id ORDER BY id",
                 unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(f2.id + fz.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id", unsupportedAt(12)},
+            {"SELECT id, (SELECT MAX(f2.id + fz.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id",
+                "5|12 ;; 7|14", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(DISTINCT fz.id) + MAX(f2.id) FROM fz f2) FROM fz GROUP BY id ORDER BY id",
                 unsupportedAt(12)},
         });

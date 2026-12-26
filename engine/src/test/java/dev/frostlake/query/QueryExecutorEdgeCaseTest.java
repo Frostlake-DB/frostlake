@@ -46,12 +46,12 @@ public class QueryExecutorEdgeCaseTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO emp VALUES (1, 'Alice')");
         engine.execute("CREATE TABLE departments (name VARCHAR)");
         engine.execute("INSERT INTO departments VALUES ('Eng'), ('Sales'), ('HR')");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Single-row subquery returns more than one row.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 run("SELECT name, (SELECT name FROM departments) FROM emp WHERE id = 1").getRows();
             }
-        });
+        }).getMessage());
     }
 
     // > ALL over a set containing a NULL yields UNKNOWN, so no rows qualify.
@@ -75,6 +75,7 @@ public class QueryExecutorEdgeCaseTest extends BaseDatabaseTest {
         final ResultSet rs = run(
             "SELECT e.id FROM emp e LEFT JOIN d ON e.dept = d.dept AND d.region = 'EU'");
         assertEquals(2, rs.getRowCount());
+        assertEquals("1 ;; 2", rowsInAnyOrder(rs));
     }
 
     // GROUP BY ALL groups by every non-aggregated SELECT column.
@@ -84,6 +85,7 @@ public class QueryExecutorEdgeCaseTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t VALUES ('A', 'X'), ('A', 'X'), ('B', 'Y')");
         final ResultSet rs = run("SELECT dept, region, COUNT(*) FROM t GROUP BY ALL");
         assertEquals(2, rs.getRowCount());
+        assertEquals("A|X|2 ;; B|Y|1", rowsInAnyOrder(rs));
     }
 
     // GROUP BY collapses all NULL keys into a single group.
@@ -93,6 +95,7 @@ public class QueryExecutorEdgeCaseTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t VALUES (NULL), (NULL), (1)");
         final ResultSet rs = run("SELECT k, COUNT(*) FROM t GROUP BY k");
         assertEquals(2, rs.getRowCount());
+        assertEquals("1|1 ;; null|2", rowsInAnyOrder(rs));
     }
 
     // UNION treats NULLs as equal when de-duplicating.
@@ -104,6 +107,7 @@ public class QueryExecutorEdgeCaseTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t2 VALUES (NULL), (2)");
         final ResultSet rs = run("SELECT v FROM t1 UNION SELECT v FROM t2");
         assertEquals(3, rs.getRowCount());
+        assertEquals("1 ;; 2 ;; null", rowsInAnyOrder(rs));
     }
 
     // Aggregates over an empty table: COUNT is 0, but SUM/MIN/MAX are NULL (not zero).
@@ -125,6 +129,7 @@ public class QueryExecutorEdgeCaseTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t VALUES ('A', 10), ('A', 20), ('B', 30)");
         final ResultSet rs = run("SELECT dept, SUM(amt) FROM t GROUP BY 1");
         assertEquals(2, rs.getRowCount());
+        assertEquals("A|30 ;; B|30", rowsInAnyOrder(rs));
     }
 
     // ORDER BY <n> is a 1-based positional reference to the N-th SELECT column.

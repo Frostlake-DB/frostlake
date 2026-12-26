@@ -203,4 +203,17 @@ public class CurrentDatabaseTest extends BaseJdbcTest {
         assertEquals("Database: CONCAT_DB", rs.getString(1));
         assertFalse(rs.next());
     }
+
+    /** The function takes no argument: one is one too many, a NULL as any other. */
+    @Test
+    public void anArgumentIsOneTooMany() throws SQLException {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_DATABASE(1)] expected 0, got 1",
+            StatementAnswers.refusalOf(statement, "SELECT CURRENT_DATABASE(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_DATABASE(null)] expected 0, got 1",
+            StatementAnswers.refusalOf(statement, "SELECT CURRENT_DATABASE(NULL)"));
+    }
 }

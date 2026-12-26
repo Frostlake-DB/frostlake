@@ -16,16 +16,19 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A scalar subquery of the outer query that reads a table is refused at its own place, as the statement compiles,
- * where a select item of it evaluates, at any depth, a subquery opening with the outer query's aggregate: the inner
- * query's WHERE FALSE or empty table spares it no more than the outer's, a FROM-less level passes the judgement on, and
- * a branch the inner query's constants or statistics, or the outer table's, settle against the subquery spares it.
- * A window or an aggregate over the outer row in a place of its own is refused with its own sentence and code
- * (all live-verified).
+ * A scalar subquery of the outer query that reads a table is refused at its own place, as the statement compiles, where
+ * a select item of it evaluates, at any depth, a subquery opening with the outer query's aggregate: the inner query's
+ * WHERE FALSE or empty table spares it no more than the outer's, a FROM-less level passes the judgement on, and a
+ * branch the inner query's constants or statistics, or the outer table's, settle against the subquery spares it. A
+ * window or an aggregate over the outer row in a place of its own is refused with its own sentence and code. One cell
+ * is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedOuterAggregateTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -80,8 +83,7 @@ public class NestedOuterAggregateTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Subquery containing correlated aggregate function "
                 + "[MAX(M.I)] can only appear in having or select clause"},
             {"SELECT m.i, (SELECT ZEROIFNULL(m.i) FROM g LIMIT 1) FROM m GROUP BY m.i ORDER BY 1",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 13"},
+                "1|1 ;; 10|10", ENGINE_ONLY},
             {"SELECT (SELECT MAX(o.i) OVER () FROM g LIMIT 1) FROM o",
                 "REFUSED SQL compilation error: | Window function [MAX(O.I) OVER ()] contains a correlation."},
             {"SELECT (SELECT MAX(e.i) OVER () FROM g LIMIT 1) FROM e",
@@ -130,6 +132,35 @@ public class NestedOuterAggregateTest extends MeasuredCellsTestSupport {
             {"SELECT (SELECT TRANSFORM([1], x INT -> x + MAX(v)) FROM g) FROM e",
                 "REFUSED SQL compilation error: error line 1 at position 43 | Function 'MAX(G.V)' is not "
                 + "allowed inside lambda expression. "},
+        });
+    }
+
+    @Test
+    public void aSideSettledOnTheRightSparesTheLeft() {
+        engine.execute("CREATE OR REPLACE TABLE e (i INT)");
+        engine.execute("CREATE OR REPLACE TABLE o (i INT)");
+        engine.execute("INSERT INTO o VALUES (1)");
+        engine.execute("CREATE OR REPLACE TABLE g (v INT)");
+        engine.execute("INSERT INTO g VALUES (7), (8)");
+        assertCells(new String[][] {
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 100) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v > 100 AND g.v = (SELECT MAX(o.i) FROM g g2)) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND g.v < 0 AND g.v > 0) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE (g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 100) AND g.v < 50) "
+                + "FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(e.i) FROM g g2) AND g.v > 100) FROM e",
+                ""},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) OR TRUE LIMIT 1) FROM o",
+                "7"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND FALSE) FROM o",
+                "null"},
+            {"SELECT (SELECT g.v FROM g WHERE g.v = (SELECT MAX(o.i) FROM g g2) AND g.v > 7) FROM o",
+                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
+                + "position 8"},
         });
     }
 

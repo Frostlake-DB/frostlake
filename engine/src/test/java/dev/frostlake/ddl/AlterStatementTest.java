@@ -17,6 +17,7 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.security.PasswordHash;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Assumptions;
@@ -58,9 +59,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
     public void testAlterDatabaseSetComment() {
         engine.execute("ALTER DATABASE test_db SET COMMENT = 'Test database comment'");
 
-        final ResultSet rs = engine.executeQuery("SHOW DATABASES");
-        // Note: Comment validation would require DESCRIBE DATABASE
-        assertTrue(rs.getRowCount() > 0, "Database should exist");
+        final ResultSet rs = engine.executeQuery("SHOW DATABASES LIKE 'test_db'");
+        assertEquals("Test database comment", cell(rs, soleRowWhere(rs, "name", "test_db"), "comment"));
     }
 
     @Test
@@ -77,8 +77,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
     public void testAlterSchemaSetComment() {
         engine.execute("ALTER SCHEMA test_schema SET COMMENT = 'Test schema comment'");
 
-        final ResultSet rs = engine.executeQuery("SHOW SCHEMAS");
-        assertTrue(rs.getRowCount() > 0, "Schema should exist");
+        final ResultSet rs = engine.executeQuery("SHOW SCHEMAS LIKE 'test_schema'");
+        assertEquals("Test schema comment", cell(rs, soleRowWhere(rs, "name", "test_schema"), "comment"));
     }
 
     @Test
@@ -138,8 +138,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE users (id INT, name VARCHAR)");
         engine.execute("ALTER TABLE users SET COMMENT = 'User data table'");
 
-        final ResultSet rs = engine.executeQuery("SHOW TABLES");
-        assertTrue(rs.getRowCount() > 0, "Table should exist");
+        final ResultSet rs = engine.executeQuery("SHOW TABLES LIKE 'users'");
+        assertEquals("User data table", cell(rs, soleRowWhere(rs, "name", "users"), "comment"));
     }
 
     @Test
@@ -159,8 +159,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE VIEW user_view AS SELECT * FROM users");
         engine.execute("ALTER VIEW user_view SET COMMENT = 'User view'");
 
-        final ResultSet rs = engine.executeQuery("SHOW VIEWS");
-        assertTrue(rs.getRowCount() > 0, "View should exist");
+        final ResultSet rs = engine.executeQuery("SHOW VIEWS LIKE 'user_view'");
+        assertEquals("User view", cell(rs, soleRowWhere(rs, "name", "user_view"), "comment"));
     }
 
     /**
@@ -195,8 +195,13 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE USER test_user PASSWORD = 'Fl0stlake-Old-Passw0rd!'");
         engine.execute("ALTER USER test_user SET PASSWORD = 'Fr0stlake-New-Passw0rd!'");
 
-        final ResultSet rs = engine.executeQuery("SHOW USERS");
-        assertTrue(containsValue(rs, "test_user"), "User should exist");
+        final ResultSet rs = engine.executeQuery("SHOW USERS LIKE 'test_user'");
+        assertEquals("true", cell(rs, soleRowWhere(rs, "name", "test_user"), "has_password"));
+        // Which password is kept is read from the catalog, which a live run does not share.
+        Assumptions.assumeFalse(isLiveSnowflake(), "the kept password is read from the embedded catalog");
+        final String kept = engine.getCatalog().getUser("TEST_USER").getPassword();
+        assertTrue(PasswordHash.matches(kept, "Fr0stlake-New-Passw0rd!"), "the new password signs in");
+        assertFalse(PasswordHash.matches(kept, "Fl0stlake-Old-Passw0rd!"), "the old password no longer does");
     }
 
     @Test
@@ -205,8 +210,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE USER test_user PASSWORD = 'pass123'");
         engine.execute("ALTER USER test_user SET DEFAULT_ROLE = test_role");
 
-        final ResultSet rs = engine.executeQuery("SHOW USERS");
-        assertTrue(containsValue(rs, "test_user"), "User should exist");
+        final ResultSet rs = engine.executeQuery("SHOW USERS LIKE 'test_user'");
+        assertEquals("TEST_ROLE", cell(rs, soleRowWhere(rs, "name", "test_user"), "default_role"));
     }
 
     @Test
@@ -214,8 +219,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE USER test_user PASSWORD = 'pass123'");
         engine.execute("ALTER USER test_user SET COMMENT = 'Test user account'");
 
-        final ResultSet rs = engine.executeQuery("SHOW USERS");
-        assertTrue(containsValue(rs, "test_user"), "User should exist");
+        final ResultSet rs = engine.executeQuery("SHOW USERS LIKE 'test_user'");
+        assertEquals("Test user account", cell(rs, soleRowWhere(rs, "name", "test_user"), "comment"));
     }
 
     @Test
@@ -233,8 +238,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE ROLE test_role");
         engine.execute("ALTER ROLE test_role SET COMMENT = 'Test role'");
 
-        final ResultSet rs = engine.executeQuery("SHOW ROLES");
-        assertTrue(containsValue(rs, "test_role"), "Role should exist");
+        final ResultSet rs = engine.executeQuery("SHOW ROLES LIKE 'test_role'");
+        assertEquals("Test role", cell(rs, soleRowWhere(rs, "name", "test_role"), "comment"));
     }
 
     @Test
@@ -252,8 +257,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE WAREHOUSE test_wh");
         engine.execute("ALTER WAREHOUSE test_wh SET COMMENT = 'Test warehouse'");
 
-        final ResultSet rs = engine.executeQuery("SHOW WAREHOUSES");
-        assertTrue(containsValue(rs, "test_wh"), "Warehouse should exist");
+        final ResultSet rs = engine.executeQuery("SHOW WAREHOUSES LIKE 'test_wh'");
+        assertEquals("Test warehouse", cell(rs, soleRowWhere(rs, "name", "test_wh"), "comment"));
     }
 
     @Test
@@ -261,8 +266,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE WAREHOUSE test_wh WITH WAREHOUSE_SIZE = 'SMALL'");
         engine.execute("ALTER WAREHOUSE test_wh SET WAREHOUSE_SIZE = 'LARGE'");
 
-        final ResultSet rs = engine.executeQuery("SHOW WAREHOUSES");
-        assertTrue(containsValue(rs, "test_wh"), "Warehouse should exist");
+        final ResultSet rs = engine.executeQuery("SHOW WAREHOUSES LIKE 'test_wh'");
+        assertEquals("Large", cell(rs, soleRowWhere(rs, "name", "test_wh"), "size"));
     }
 
     @Test
@@ -270,8 +275,8 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE WAREHOUSE test_wh");
         engine.execute("ALTER WAREHOUSE test_wh SET AUTO_SUSPEND = 300");
 
-        final ResultSet rs = engine.executeQuery("SHOW WAREHOUSES");
-        assertTrue(containsValue(rs, "test_wh"), "Warehouse should exist");
+        final ResultSet rs = engine.executeQuery("SHOW WAREHOUSES LIKE 'test_wh'");
+        assertEquals("300", cell(rs, soleRowWhere(rs, "name", "test_wh"), "auto_suspend"));
     }
 
     /**
@@ -357,6 +362,7 @@ public class AlterStatementTest extends BaseDatabaseTest {
         engine.execute("CREATE ROLE child_role");
         engine.execute("CREATE ROLE parent_role");
         engine.execute("GRANT ROLE granting_role TO ROLE SYSADMIN");
+        engine.execute("GRANT OWNERSHIP ON ROLE child_role TO ROLE granting_role");
         engine.execute("USE ROLE granting_role");
         engine.execute("GRANT ROLE child_role TO ROLE parent_role");
         // granted_by reflects the session's current role at GRANT time, not a hard-coded SYSADMIN.
@@ -398,34 +404,34 @@ public class AlterStatementTest extends BaseDatabaseTest {
         final ResultSet rs = engine.executeQuery("SELECT region FROM def_tbl");
         assertEquals("EU", rs.getRows().get(0).getValue(0));
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Unsupported feature 'Alter Column Set Default'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE def_tbl ALTER COLUMN region SET DEFAULT 'US'");
             }
-        });
+        }).getMessage());
 
         // The ONE accepted shape: a column that ALREADY carries a sequence default may be re-pointed
         // at a sequence — even a different one. Adding a sequence default to a column that has none
         // is refused just like a literal, which is what this test used to do on `id`.
         engine.execute("CREATE SEQUENCE def_seq");
         engine.execute("CREATE SEQUENCE def_seq2");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Unsupported feature 'Alter Column Set Default'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE def_tbl ALTER COLUMN id SET DEFAULT def_seq.NEXTVAL");
             }
-        });
+        }).getMessage());
         engine.execute("CREATE TABLE seq_tbl (id NUMBER DEFAULT def_seq.NEXTVAL, txt VARCHAR)");
         engine.execute("ALTER TABLE seq_tbl ALTER COLUMN id SET DEFAULT def_seq2.NEXTVAL");
 
         engine.execute("ALTER TABLE def_tbl ALTER COLUMN region DROP DEFAULT");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("DML operation to table DEF_TBL failed on column REGION with error: NULL result in a non-nullable column", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO def_tbl(id) VALUES (2)");
             }
-        });
+        }).getMessage());
     }
 
     @Test

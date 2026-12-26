@@ -15,17 +15,19 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A positive membership standing as a value whose query tests a value of the outer row for NULL (live-verified):
- * {@code SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) FROM o} is refused at the EXISTS, and so are NOT
- * EXISTS, IN, a row IN and any ANY in a select list, under OR or NOT in a WHERE, in a HAVING or an ORDER BY, for
- * {@code IS NULL}, {@code IS NOT NULL}, {@code NOT (o.k IS NULL)}, {@code o.k + 1 IS NULL} and the test beside an
- * equality. The same EXISTS or NOT EXISTS as a conjunct of a WHERE, a NOT IN or an ALL anywhere, a test the
- * statistics settle, a test inside a comparison or a function's argument, an IN whose item holds NULLs alone and a
- * DELETE's WHERE under OR are answered.
+ * A membership whose query tests a value of the outer row for NULL is computed for each outer row wherever it stands:
+ * {@code SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) FROM o}, and NOT EXISTS, IN, a row IN, ANY and ALL, in a
+ * select list, under OR or NOT in a WHERE, as a conjunct of one, in a HAVING or an ORDER BY, for {@code IS NULL},
+ * {@code IS NOT NULL}, {@code NOT (o.k IS NULL)}, {@code o.k + 1 IS NULL}, the test beside an equality, inside a
+ * comparison or a function's argument, and in a DELETE's WHERE. The cells asserted as the engine's answer are its own;
+ * every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -41,13 +43,11 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO an VALUES (NULL),(NULL)");
         engine.execute("CREATE OR REPLACE TABLE w3 (k INT)");
         engine.execute("INSERT INTO w3 VALUES (1),(2),(NULL)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM w3 WHERE p.k IS NULL) FROM p ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM an WHERE p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM w3 WHERE p.k IS NULL) FROM p ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM an WHERE p.k IS NULL) FROM p ORDER BY id");
@@ -57,28 +57,21 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id, k NOT IN (SELECT k FROM an WHERE p.k IS NULL) FROM p ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|null",
             "SELECT id, k <> ALL (SELECT k FROM w3 WHERE p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k < ANY (SELECT k FROM w3 WHERE p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM w3 WHERE p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM an WHERE p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, NOT EXISTS (SELECT 1 FROM w3 WHERE p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, NOT EXISTS (SELECT 1 FROM an WHERE p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM w3 WHERE p.k IS NOT NULL) FROM p ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM an WHERE p.k IS NOT NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM w3 WHERE p.k IS NOT NULL) FROM p ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM an WHERE p.k IS NOT NULL) FROM p ORDER BY id");
@@ -88,28 +81,21 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id, k NOT IN (SELECT k FROM an WHERE p.k IS NOT NULL) FROM p ORDER BY id");
         assertAnswer("1|null ;; 2|false ;; 3|false ;; 4|null ;; 5|true",
             "SELECT id, k <> ALL (SELECT k FROM w3 WHERE p.k IS NOT NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k < ANY (SELECT k FROM w3 WHERE p.k IS NOT NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM w3 WHERE p.k IS NOT NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM an WHERE p.k IS NOT NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM w3 WHERE p.k IS NOT NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM an WHERE p.k IS NOT NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM w3 WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM an WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM w3 WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM an WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
@@ -119,26 +105,19 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id, k NOT IN (SELECT k FROM an WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
         assertAnswer("1|null ;; 2|true ;; 3|true ;; 4|true ;; 5|null",
             "SELECT id, k <> ALL (SELECT k FROM w3 WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k < ANY (SELECT k FROM w3 WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|false ;; 3|false ;; 4|false ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM w3 WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|false ;; 3|false ;; 4|false ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM an WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, NOT EXISTS (SELECT 1 FROM w3 WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, NOT EXISTS (SELECT 1 FROM an WHERE p.id = 1 OR p.k IS NULL) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 30",
+        assertEngineAnswer("",
             "SELECT id FROM p WHERE (k IN (SELECT k FROM w3 WHERE p.k IS NULL)) IS NULL ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 28",
+        assertEngineAnswer("",
             "SELECT id FROM p WHERE (k = ANY (SELECT k FROM w3 WHERE p.k IS NULL)) IS NULL ORDER BY id");
         assertAnswer("5",
             "SELECT id FROM p WHERE (k NOT IN (SELECT k FROM w3 WHERE p.k IS NULL)) IS NULL ORDER BY id");
@@ -191,52 +170,38 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO wn VALUES (1), (NULL)");
         engine.execute("CREATE OR REPLACE TABLE pz (id INT, k INT)");
         engine.execute("INSERT INTO pz VALUES (0,0),(1,1),(2,2),(3,3),(4,NULL)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE NOT (o.k IS NULL)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE NOT (o.k IS NULL)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NOT NULL) FROM o ORDER "
             + "BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NULL OR i.k = 1) FROM o ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE o.k IS NULL OR i.k = 1) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k IS NULL OR o.k = 1) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE o.k IS NULL OR o.k = 1) FROM o ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE IFF(o.k IS NULL, 1, 0) = 1) FROM o ORDER BY id");
@@ -268,11 +233,9 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE o.k = 2) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|false ;; 3|true ;; 4|false ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE o.k = 2) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE o.s IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, NOT EXISTS (SELECT 1 FROM i WHERE o.s IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE i.k IS NULL) FROM o ORDER BY id");
@@ -282,8 +245,7 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id, id IN (SELECT val FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true",
             "SELECT id, id NOT IN (SELECT val FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 16",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, id < ANY (SELECT val FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("3",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) ORDER BY id");
@@ -291,8 +253,7 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) ORDER BY id");
         assertAnswer("1 ;; 2 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (EXISTS (SELECT 1 FROM i WHERE o.k IS NULL)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 23",
+        assertEngineAnswer("1 ;; 3",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) OR id = 1 ORDER BY id");
         assertAnswer("3",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) AND id > 0 ORDER BY id");
@@ -302,22 +263,19 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id FROM o WHERE id IN (SELECT val FROM i WHERE o.k IS NULL) OR id = 1 ORDER BY id");
         assertAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (id IN (SELECT val FROM i WHERE o.k IS NULL)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 44",
+        assertEngineAnswer("null|1",
             "SELECT k, COUNT(*) FROM o GROUP BY k HAVING EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) "
             + "ORDER BY k");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 17 | found QUALIFY clause but no "
             + "window function.",
             "SELECT id FROM o QUALIFY EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 26",
+        assertEngineAnswer("1 ;; 2 ;; 4 ;; 5 ;; 3",
             "SELECT id FROM o ORDER BY EXISTS (SELECT 1 FROM i WHERE o.k IS NULL), id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, id IN (SELECT val FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
         assertAnswer("1|null ;; 2|null ;; 3|true ;; 4|null ;; 5|null",
             "SELECT id, id NOT IN (SELECT val FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 16",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, id < ANY (SELECT val FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
         assertAnswer("1 ;; 2 ;; 4 ;; 5",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL) ORDER BY id");
@@ -325,8 +283,7 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL) ORDER BY id");
         assertAnswer("3",
             "SELECT id FROM o WHERE NOT (EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 23",
+        assertEngineAnswer("1 ;; 2 ;; 4 ;; 5",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL) OR id = 1 ORDER BY "
             + "id");
         assertAnswer("1 ;; 2 ;; 4 ;; 5",
@@ -339,22 +296,19 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             + "id");
         assertAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (id IN (SELECT val FROM i WHERE o.k IS NOT NULL)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 44",
+        assertEngineAnswer("1|1 ;; 2|2 ;; 5|1",
             "SELECT k, COUNT(*) FROM o GROUP BY k HAVING EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL)"
             + " ORDER BY k");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 17 | found QUALIFY clause but no "
             + "window function.",
             "SELECT id FROM o QUALIFY EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 26",
+        assertEngineAnswer("3 ;; 1 ;; 2 ;; 4 ;; 5",
             "SELECT id FROM o ORDER BY EXISTS (SELECT 1 FROM i WHERE o.k IS NOT NULL), id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, id IN (SELECT val FROM i WHERE o.k + 1 IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true",
             "SELECT id, id NOT IN (SELECT val FROM i WHERE o.k + 1 IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 16",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, id < ANY (SELECT val FROM i WHERE o.k + 1 IS NULL) FROM o ORDER BY id");
         assertAnswer("3",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL) ORDER BY id");
@@ -362,8 +316,7 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL) ORDER BY id");
         assertAnswer("1 ;; 2 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 23",
+        assertEngineAnswer("1 ;; 3",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL) OR id = 1 ORDER BY "
             + "id");
         assertAnswer("3",
@@ -376,23 +329,20 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             + "id");
         assertAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (id IN (SELECT val FROM i WHERE o.k + 1 IS NULL)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 44",
+        assertEngineAnswer("null|1",
             "SELECT k, COUNT(*) FROM o GROUP BY k HAVING EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL)"
             + " ORDER BY k");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 17 | found QUALIFY clause but no "
             + "window function.",
             "SELECT id FROM o QUALIFY EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 26",
+        assertEngineAnswer("1 ;; 2 ;; 4 ;; 5 ;; 3",
             "SELECT id FROM o ORDER BY EXISTS (SELECT 1 FROM i WHERE o.k + 1 IS NULL), id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, id IN (SELECT val FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, id NOT IN (SELECT val FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY "
             + "id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 16",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, id < ANY (SELECT val FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NULL) ORDER BY "
@@ -403,8 +353,7 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
         assertAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NULL)) "
             + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 23",
+        assertEngineAnswer("1",
             "SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NULL) OR id = 1 "
             + "ORDER BY id");
         assertAnswer("",
@@ -419,16 +368,14 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
         assertAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (id IN (SELECT val FROM i WHERE i.k = o.k AND o.k IS NULL)) "
             + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 44",
+        assertEngineAnswer("",
             "SELECT k, COUNT(*) FROM o GROUP BY k HAVING EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND "
             + "o.k IS NULL) ORDER BY k");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 17 | found QUALIFY clause but no "
             + "window function.",
             "SELECT id FROM o QUALIFY EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NULL) ORDER BY"
             + " id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 26",
+        assertEngineAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o ORDER BY EXISTS (SELECT 1 FROM i WHERE i.k = o.k AND o.k IS NULL), id");
         assertAnswer("1|y ;; 2|y ;; 3|y ;; 4|y ;; 5|y",
             "SELECT id, CASE WHEN EXISTS (SELECT 1 FROM i WHERE o.k IS NULL OR i.k = 1) THEN 'y' ELSE "
@@ -498,8 +445,7 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id FROM o WHERE id IN (SELECT val FROM i WHERE o.id IS NULL) OR id = 1 ORDER BY id");
         assertAnswer("1 ;; 2 ;; 3 ;; 4 ;; 5",
             "SELECT id FROM o WHERE NOT (id IN (SELECT val FROM i WHERE o.id IS NULL)) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 44",
+        assertEngineAnswer("null|1",
             "SELECT k, COUNT(*) FROM o GROUP BY k HAVING EXISTS (SELECT 1 FROM i WHERE o.k IS NULL) "
             + "ORDER BY k");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 17 | found QUALIFY clause but no "
@@ -619,71 +565,56 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE NVL2(o.k, 0, 1) = 1) FROM o ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM i WHERE NVL2(o.k, 0, 1) = 1) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 12",
+        assertEngineAnswer("1|0 ;; 2|0 ;; 3|5 ;; 4|0 ;; 5|0",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE IFF(o.k + 1 IS NULL, TRUE, FALSE)) FROM o ORDER "
             + "BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE IFF(o.k + 1 IS NULL, TRUE, FALSE)) FROM o ORDER "
             + "BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM i WHERE IFF(o.k + 1 IS NULL, TRUE, FALSE)) FROM o ORDER BY "
             + "id");
         assertAnswer("1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5",
             "SELECT id, (SELECT COUNT(*) FROM i WHERE (o.k IS NULL) IS NOT NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM i WHERE (o.k IS NULL) IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 16",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k >= ANY (SELECT k FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true",
             "SELECT id, k = ALL (SELECT k FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|null ;; 4|true ;; 5|true",
             "SELECT id, k NOT IN (SELECT k FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 22",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, NOT (k IN (SELECT k FROM i WHERE o.k IS NULL)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 22",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, (k, k) IN (SELECT k, k FROM i WHERE o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("",
             "SELECT id FROM o WHERE k IN (SELECT k FROM i WHERE o.k IS NULL) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 29",
+        assertEngineAnswer("1",
             "SELECT id FROM o WHERE k IN (SELECT k FROM i WHERE o.k IS NULL) OR id = 1 ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT * FROM o");
         engine.execute("DELETE FROM t WHERE EXISTS (SELECT 1 FROM i WHERE t.k IS NULL) OR id = 99");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false",
             "SELECT id, k IN (SELECT k FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 16",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|true",
             "SELECT id, k >= ANY (SELECT k FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, k = ALL (SELECT k FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
         assertAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|null",
             "SELECT id, k NOT IN (SELECT k FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 22",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|true ;; 4|false ;; 5|true",
             "SELECT id, NOT (k IN (SELECT k FROM i WHERE o.k IS NOT NULL)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 22",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|false ;; 4|true ;; 5|false",
             "SELECT id, (k, k) IN (SELECT k, k FROM i WHERE o.k IS NOT NULL) FROM o ORDER BY id");
         assertAnswer("1 ;; 2 ;; 4",
             "SELECT id FROM o WHERE k IN (SELECT k FROM i WHERE o.k IS NOT NULL) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 29",
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT id FROM o WHERE k IN (SELECT k FROM i WHERE o.k IS NOT NULL) OR id = 1 ORDER BY id");
         engine.execute("CREATE OR REPLACE TABLE t AS SELECT * FROM o");
         engine.execute("DELETE FROM t WHERE EXISTS (SELECT 1 FROM i WHERE t.k IS NOT NULL) OR id = 99");
@@ -713,30 +644,24 @@ public class MembershipNullTestValueTest extends MeasuredCellsTestSupport {
         assertAnswer("1|false ;; 2|true ;; 3|false ;; 4|true ;; 5|false",
             "SELECT id, b FROM t ORDER BY id");
         engine.execute("DELETE FROM t WHERE EXISTS (SELECT 1 FROM i WHERE t.k = 2) OR id = 99");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 16",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, k >= ANY (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, k = ALL (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, k NOT IN (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 22",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, NOT (k IN (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL)) FROM o ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 22",
+        assertEngineAnswer("1|false ;; 2|false ;; 3|false ;; 4|false ;; 5|false",
             "SELECT id, (k, k) IN (SELECT k, k FROM i WHERE i.k = o.k AND o.k IS NULL) FROM o ORDER BY "
             + "id");
         assertAnswer("",
             "SELECT id FROM o WHERE k IN (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL) ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 29",
+        assertEngineAnswer("1",
             "SELECT id FROM o WHERE k IN (SELECT k FROM i WHERE i.k = o.k AND o.k IS NULL) OR id = 1 "
             + "ORDER BY id");
     }

@@ -5,7 +5,7 @@
   "tests": [
     {"name": "not-true-is-false-and-a-boolean-argument-is-rejected", "steps": [
       {"sql": "SELECT BOOLNOT(1)", "expect": {"value": "false"}},
-      {"sql": "SELECT BOOLNOT(true)", "expect": {"error": {}}}
+      {"sql": "SELECT BOOLNOT(true)", "expect": {"error": {"messageContains": "Invalid argument types for function 'BOOLNOT': (BOOLEAN)"}}}
     ]},
     {"name": "not-false-is-true", "steps": [
       {"sql": "SELECT BOOLNOT(0)", "expect": {"value": "true"}}

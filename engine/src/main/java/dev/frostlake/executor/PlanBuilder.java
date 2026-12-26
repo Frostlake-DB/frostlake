@@ -26,6 +26,8 @@ import dev.frostlake.executor.expressions.LiteralType;
 import dev.frostlake.executor.expressions.SequenceRead;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.SubqueryExpression;
+import dev.frostlake.executor.expressions.UnaryOperationExpression;
+import dev.frostlake.executor.expressions.UnaryOperator;
 import dev.frostlake.functions.table.Getnextval;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Database;
@@ -39,6 +41,7 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.NumericType;
+import dev.frostlake.types.StringType;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.ParseTree;
 import org.antlr.v4.runtime.tree.TerminalNode;
@@ -95,11 +98,12 @@ import java.util.Set;
  * its operands, {@code UNION_ALL(ET.A, EU.A)}. A LIMIT 0 reads a Generator of no rows, and the Result then lists
  * nothing (live-verified).
  *
- * <p>What the account's optimizer does beyond that is not reproduced: conditions stay above the join they are written
- * over, three and more tables join in the order written, a query the account answers from metadata still reads its
- * table, IN and EXISTS are no joins, a filter or a join over empty tables is no Generator, a condition the table's
- * statistics prove is kept, a Sort or a ranking window straight over a scan lists its table once, and an ORDER BY over
- * a union names the union's columns.
+ * <p>What the account's optimizer does beyond that is not reproduced: a condition over one relation stays above an outer
+ * join, three and more tables join in the order written, a query the account answers from metadata still reads its
+ * table, a correlated IN and EXISTS are no joins, a filter or a join over empty tables is no Generator, a condition
+ * over more than one relation is not weighed by their statistics, no condition over a table of more than
+ * {@link #MOST_WEIGHED_ROWS} rows is, a Sort or a ranking window straight over a scan lists its table once, and an
+ * ORDER BY over a union names the union's columns.
  */
 final class PlanBuilder {
 
@@ -110,6 +114,20 @@ final class PlanBuilder {
 
     /** The offset functions whose window reads its scan twice when it partitions nothing (see readTwiceForWindows). */
     private static final Set<String> SCAN_TWICE_OFFSETS = Set.of("LAG", "LEAD");
+
+    /** How a condition counts the rows of an EXISTS that is no step of its own. */
+    private static final String ROWS_COUNTED = "RowCount(ConstantSubquery0) > 0";
+
+    /** The counts a MERGE answers. */
+    private static final String MERGE_INSERTS = "number of rows inserted";
+    private static final String MERGE_UPDATES = "number of rows updated";
+    private static final String MERGE_DELETES = "number of rows deleted";
+
+    /** What a key's check against NULL adds to the key. */
+    private static final String NOT_NULL = " IS NOT NULL";
+
+    /** The most rows a table may hold for its values to be read, once a plan, for what they settle. */
+    private static final long MOST_WEIGHED_ROWS = 2_000_000L;
 
     /** How deep views may stand in views before a plan stops reading them. */
     private static final int DEEPEST_VIEW = 32;
@@ -130,6 +148,15 @@ final class PlanBuilder {
     private final Map<FrostlakeParser.SelectClauseContext, PlanSelect> selects = new IdentityHashMap<>();
     /** The rows of the Generator a select of constants over catalog tables reads (see #constantRows). */
     private final Map<FrostlakeParser.SelectClauseContext, Long> constantReads = new IdentityHashMap<>();
+
+    /** The steps planned ahead of the statement's own (see #plannedAsStep). */
+    private final List<PlanNode> steps = new ArrayList<>();
+    /** What a condition planned as a step tests of it. */
+    private final Map<FrostlakeParser.BooleanExprContext, String> stepTests = new IdentityHashMap<>();
+    /** Whether the operand planned next names its columns even where it reads no row (see {@link #setOperandPlan}). */
+    private boolean namesUnread;
+    /** The handler functions the select list being printed calls, in the order met. */
+    private final Set<String> handlerCalls = new LinkedHashSet<>();
 
     /** The scans whose columns the plan resolves names to. */
     private final Set<PlanNode> resolvedScans = Collections.newSetFromMap(new IdentityHashMap<PlanNode, Boolean>());
@@ -176,6 +203,9 @@ final class PlanBuilder {
                     items.add(column.getText());
                 }
             }
+        }
+        for (final PlanNode step : steps) {
+            listReads(step);
         }
         listReads(read);
         return new PlanNode("Result", NONE, null, items).over(read);
@@ -394,6 +424,7 @@ final class PlanBuilder {
      */
     private List<PlanColumn> selected(final FrostlakeParser.SelectClauseContext select, final PlanSelect state) {
         final List<PlanColumn> columns = new ArrayList<>();
+        handlerCalls.clear();
         for (final FrostlakeParser.SelectItemContext item : select.selectList().selectItem()) {
             if (item instanceof FrostlakeParser.ExprItemContext) {
                 columns.add(itemColumn((FrostlakeParser.ExprItemContext) item, state));
@@ -412,6 +443,7 @@ final class PlanBuilder {
             }
         }
         state.getScope().select(columns);
+        state.calls(handlerCalls);
         return columns;
     }
 
@@ -568,7 +600,11 @@ final class PlanBuilder {
 
             @Override
             public ExternalFunctionCall external(final FunctionCallExpression call) {
-                return PlanConstantFold.external(executor, call);
+                final ExternalFunctionCall external = PlanConstantFold.external(executor, call);
+                if (external != null && external.getHandler() != null) {
+                    handlerCalls.add(external.getHandler());
+                }
+                return external;
             }
 
             @Override
@@ -576,10 +612,11 @@ final class PlanBuilder {
                 if (column.getStoredTable() == null || column.getStoredColumn() == null) {
                     return null;
                 }
-                if (storedValues == null) {
-                    storedValues = new StoredColumnValues(executor);
+                final Long held = executor.baseTableRowCount(column.getStoredTable());
+                if (held != null && held.longValue() > MOST_WEIGHED_ROWS) {
+                    return null;
                 }
-                return storedValues.wholeRange(column.getStoredTable(), column.getStoredColumn());
+                return storedValues().wholeRange(column.getStoredTable(), column.getStoredColumn());
             }
         };
     }
@@ -662,11 +699,24 @@ final class PlanBuilder {
 
     /**
      * Conditions as the plan spells them, one text each; a BETWEEN is the two comparisons it stands for, each a
-     * condition of its own.
+     * condition of its own. What counts a subquery's rows stands first, then what tests a step's answer.
      */
     private List<String> texts(final List<FrostlakeParser.BooleanExprContext> conditions, final PlanSelect state) {
         final List<String> texts = new ArrayList<>();
         for (final FrostlakeParser.BooleanExprContext condition : conditions) {
+            if (ROWS_COUNTED.equals(stepTests.get(condition))) {
+                texts.add(ROWS_COUNTED);
+            }
+        }
+        for (final FrostlakeParser.BooleanExprContext condition : conditions) {
+            if (stepTests.containsKey(condition) && !ROWS_COUNTED.equals(stepTests.get(condition))) {
+                texts.add(stepTests.get(condition));
+            }
+        }
+        for (final FrostlakeParser.BooleanExprContext condition : conditions) {
+            if (stepTests.containsKey(condition)) {
+                continue;
+            }
             final Expression expression = parsed(condition);
             if (expression == null) {
                 texts.add(ParseTreeText.getOriginalText(condition));
@@ -1064,9 +1114,11 @@ final class PlanBuilder {
         final boolean several = operands.size() > 1;
         final List<PlanNode> terms = new ArrayList<>();
         final List<FrostlakeParser.SetOperatorContext> between = new ArrayList<>();
-        PlanNode term = operandPlan(operands.get(0), named, several);
+        PlanNode term = setOperandPlan(operands.get(0), named, several, !operators.isEmpty()
+            && operators.get(0).UNION() == null);
         for (int i = 0; i < operators.size(); i++) {
-            final PlanNode next = operandPlan(operands.get(i + 1), named, true);
+            final PlanNode next = setOperandPlan(operands.get(i + 1), named, true, operators.get(i).UNION() == null
+                || i + 1 < operators.size() && operators.get(i + 1).UNION() == null);
             if (operators.get(i).INTERSECT() != null) {
                 term = intersected(term, next);
             } else {
@@ -1104,6 +1156,22 @@ final class PlanBuilder {
     }
 
     /**
+     * An operand of a set operation, whose columns an INTERSECT or an EXCEPT beside it names as they stand even where
+     * the operand reads no row.
+     */
+    private PlanNode setOperandPlan(final FrostlakeParser.SelectOperandContext operand,
+                                    final Map<String, FrostlakeParser.SelectStatementContext> named,
+                                    final boolean several, final boolean namesColumns) {
+        final boolean before = namesUnread;
+        namesUnread = namesColumns;
+        try {
+            return operandPlan(operand, named, several);
+        } finally {
+            namesUnread = before;
+        }
+    }
+
+    /**
      * A run of operands under one union: as they are for UNION ALL, under an Aggregate for UNION. The union answers
      * each column over its operands, {@code UNION_ALL(ET.A, EU.A)}, which a UNION's Aggregate groups by
      * (live-verified).
@@ -1112,6 +1180,22 @@ final class PlanBuilder {
         if (run.size() == 1 || !all && !distinct) {
             return run.get(0);
         }
+        // An operand that reads no row is left out, and the union with it where one operand is left, which a UNION
+        // aggregates all the same; of operands that all read none, one is left as it is.
+        final List<PlanNode> reading = new ArrayList<>();
+        for (final PlanNode operand : run) {
+            if (!readsNoRow(operand)) {
+                reading.add(operand);
+            }
+        }
+        if (reading.isEmpty()) {
+            return run.get(0);
+        }
+        if (reading.size() < run.size()) {
+            final PlanNode left = united(reading, all, distinct);
+            final List<PlanColumn> columns = namedAs(left.getAnswered(), run.get(0).getAnswered());
+            return (distinct && reading.size() == 1 ? grouped(columns, left) : left).answering(columns);
+        }
         final List<PlanColumn> answered = unionColumns(run);
         final PlanNode union = operator("UnionAll");
         for (final PlanNode operand : run) {
@@ -1119,6 +1203,19 @@ final class PlanBuilder {
             union.over(aggregated ? grouped(operand.getAnswered(), operand) : operand);
         }
         return (distinct ? grouped(answered, union) : union).answering(answered);
+    }
+
+    /** Columns under the names of others, a union's being those of its first operand; as they are where unknown. */
+    private static List<PlanColumn> namedAs(final List<PlanColumn> columns, final List<PlanColumn> names) {
+        if (columns == null || names == null || columns.size() != names.size()) {
+            return columns;
+        }
+        final List<PlanColumn> renamed = new ArrayList<>();
+        for (int i = 0; i < columns.size(); i++) {
+            final PlanColumn column = columns.get(i).named(names.get(i).getName());
+            renamed.add(columns.get(i).isConstant() ? column.markConstant() : column);
+        }
+        return renamed;
     }
 
     /** The columns a union answers, each over its operands'; null where an operand's are not known. */
@@ -1172,8 +1269,14 @@ final class PlanBuilder {
         return Collections.singletonList("joinKey: " + keys);
     }
 
-    /** INTERSECT: a SemiJoin of the two operands, each aggregated, the one that holds fewer rows first. */
+    /**
+     * INTERSECT: a SemiJoin of the two operands, each aggregated, the one that holds fewer rows first; a Generator of
+     * no rows where an operand reads none.
+     */
     private static PlanNode intersected(final PlanNode left, final PlanNode right) {
+        if (readsNoRow(left) || readsNoRow(right)) {
+            return nothingRead().answering(left.getAnswered());
+        }
         final boolean leftFirst = holdsFewer(left, right);
         final PlanNode first = leftFirst ? left : right;
         final PlanNode second = leftFirst ? right : left;
@@ -1209,6 +1312,8 @@ final class PlanBuilder {
         if (operand.selectStatement() != null) {
             return queryPlan(operand.selectStatement(), named);
         }
+        final boolean namesColumns = namesUnread;
+        namesUnread = false;
         final FrostlakeParser.SelectClauseContext select = operand.selectClause();
         final PlanSelect state = new PlanSelect(new PlanScope(null));
         selects.put(select, state);
@@ -1259,9 +1364,18 @@ final class PlanBuilder {
             if (select.whereClause() != null) {
                 final List<FrostlakeParser.BooleanExprContext> where = new ArrayList<>();
                 conjuncts(select.whereClause().booleanExpr(), where);
-                none = keptConditions(where, conditions) && select.havingClause() == null
-                    && select.qualifyClause() == null && !(grouped && aggregates(select.selectList()));
+                final boolean nothing = keptConditions(where, conditions, select);
+                none = nothing && select.havingClause() == null && select.qualifyClause() == null;
+                for (final FrostlakeParser.BooleanExprContext condition : where) {
+                    // A HAVING or a QUALIFY still reads the relations, filtered by what the statistics prove false.
+                    if (nothing && !none && !conditions.contains(condition) && !holdsQuery(condition)
+                            && Boolean.FALSE.equals(rowTruth(condition, weighedRelations(select.tableExpression())))
+                            && !Boolean.FALSE.equals(rowTruth(condition, null))) {
+                        conditions.add(condition);
+                    }
+                }
             }
+            final List<FrostlakeParser.BooleanExprContext> written = new ArrayList<>(conditions);
             final boolean outerStars = starsEveryRelation;
             starsEveryRelation = writesUnqualifiedStar(select);
             try {
@@ -1271,12 +1385,19 @@ final class PlanBuilder {
             } finally {
                 starsEveryRelation = outerStars;
             }
+            if (!none && select.whereClause() != null) {
+                final List<FrostlakeParser.BooleanExprContext> where = new ArrayList<>();
+                conjuncts(select.whereClause().booleanExpr(), where);
+                none = placedBelow(plan, where, written, conditions, weighedRelations(select.tableExpression()),
+                    select.tableExpression(), state) && select.havingClause() == null && select.qualifyClause() == null;
+            }
             if (none) {
                 // A condition folded to false or null leaves no row to read: a Generator of none, and a select of one
                 // relation that computes no window reads each of its columns as null (live-verified).
                 conditions.clear();
                 plan = nothingRead();
-                if (state.getScope().getItems().size() == 1 && !computesAWindow(select.selectList())) {
+                if (!namesColumns && state.getScope().getItems().size() == 1
+                        && !computesAWindow(select.selectList())) {
                     state.getScope().nullColumns();
                 }
             }
@@ -1329,6 +1450,11 @@ final class PlanBuilder {
             conjuncts(select.qualifyClause().booleanExpr(), qualifying);
             plan = operator("Filter").filtering(texts(qualifying, state)).over(plan);
         }
+        for (final String handler : state.getHandlers()) {
+            // A handler function is computed by an operator of its own under what reads it (live-verified).
+            plan = new PlanNode("ExtensionFunction", NONE, null, Collections.singletonList(handler)).over(plan)
+                .named(plan.getNames());
+        }
         state.render();
         // The keys an ORDER BY sorts by read the columns as they stand (live-verified).
         state.getScope().readColumns();
@@ -1339,7 +1465,9 @@ final class PlanBuilder {
             final Long count = numberOf(select.topClause().INTEGER_LITERAL());
             plan = new PlanNode("Limit", NONE, null, limitTexts(count, null)).over(plan).holding(keptRows(count, plan));
         }
-        return plan.answering(answered);
+        // A grouped select that reads no row computes nothing (live-verified).
+        return plan.answering(none && grouped && aggregates(select.selectList())
+            ? Collections.<PlanColumn>emptyList() : answered);
     }
 
     /**
@@ -1362,7 +1490,7 @@ final class PlanBuilder {
             final List<FrostlakeParser.BooleanExprContext> having = new ArrayList<>();
             conjuncts(select.havingClause().booleanExpr(), having);
             for (final FrostlakeParser.BooleanExprContext condition : having) {
-                none |= Boolean.FALSE.equals(rowTruth(condition));
+                none |= Boolean.FALSE.equals(rowTruth(condition, null));
                 conditions.add(condition);
             }
         }
@@ -1370,11 +1498,13 @@ final class PlanBuilder {
             final List<FrostlakeParser.BooleanExprContext> where = new ArrayList<>();
             conjuncts(select.whereClause().booleanExpr(), where);
             for (final FrostlakeParser.BooleanExprContext condition : where) {
-                final Object truth = rowTruth(condition);
+                final Object truth = rowTruth(condition, null);
                 if (Boolean.FALSE.equals(truth)) {
                     none = true;
                 } else if (truth instanceof FrostlakeParser.BooleanExprContext) {
                     conditions.add((FrostlakeParser.BooleanExprContext) truth);
+                } else if (truth == null && !none && plannedAsStep(condition)) {
+                    conditions.add(condition);
                 }
             }
         }
@@ -1424,8 +1554,9 @@ final class PlanBuilder {
         if (select.whereClause() != null) {
             final List<FrostlakeParser.BooleanExprContext> where = new ArrayList<>();
             conjuncts(select.whereClause().booleanExpr(), where);
+            final Map<String, Table> relations = weighedRelations(select.tableExpression());
             for (final FrostlakeParser.BooleanExprContext condition : where) {
-                if (!Boolean.TRUE.equals(rowTruth(condition))) {
+                if (!Boolean.TRUE.equals(rowTruth(condition, relations))) {
                     return null;
                 }
             }
@@ -1436,9 +1567,7 @@ final class PlanBuilder {
             FrostlakeParser.TableReferenceContext reference = null;
             if (child instanceof FrostlakeParser.JoinClauseContext) {
                 final FrostlakeParser.JoinClauseContext join = (FrostlakeParser.JoinClauseContext) child;
-                if (join.CROSS() == null || join.NATURAL() != null || join.LATERAL() != null
-                        || join.DIRECTED() != null || join.ASOF() != null || join.booleanExpr() != null
-                        || join.usingColumnList() != null) {
+                if (!plainCross(join)) {
                     return null;
                 }
                 reference = join.tableReference();
@@ -1463,9 +1592,45 @@ final class PlanBuilder {
         return Long.valueOf(rows);
     }
 
+    /**
+     * The rows a derived table holds that selects columns of one catalog table and does nothing more, as many as the
+     * table; null for any other item (live-verified).
+     */
+    private Long derivedRows(final FrostlakeParser.TableReferenceContext reference) {
+        final FrostlakeParser.SelectStatementContext query = reference.tableSource() == null ? null
+            : reference.tableSource().selectStatement();
+        if (query == null || reference.LATERAL() != null || reference.pivotClause() != null
+                || reference.unpivotClause() != null || reference.matchRecognizeClause() != null
+                || reference.sampleClause() != null) {
+            return null;
+        }
+        return selectedRows(query);
+    }
+
+    /** The rows of a query that selects columns of one catalog table and does nothing more; null for any other. */
+    private Long selectedRows(final FrostlakeParser.SelectStatementContext query) {
+        if (query.getChildCount() != 1 || query.selectOperand(0).selectClause() == null) {
+            return null;
+        }
+        final FrostlakeParser.SelectClauseContext select = query.selectOperand(0).selectClause();
+        if (select.DISTINCT() != null || select.topClause() != null || select.whereClause() != null
+                || select.connectByClause() != null || select.groupByClause() != null || select.havingClause() != null
+                || select.qualifyClause() != null || select.tableExpression() == null
+                || select.tableExpression().getChildCount() != 1 || aggregates(select.selectList())
+                || computesAWindow(select.selectList()) || answersAnew(select.selectList())
+                || !(select.tableExpression().getChild(0) instanceof FrostlakeParser.TableReferenceContext)) {
+            return null;
+        }
+        return storedRows((FrostlakeParser.TableReferenceContext) select.tableExpression().getChild(0));
+    }
+
     /** The rows a FROM item that names a catalog table, and nothing more, holds; null for any other item. */
     private Long storedRows(final FrostlakeParser.TableReferenceContext reference) {
         final FrostlakeParser.TableSourceContext source = reference.tableSource();
+        final Long derived = derivedRows(reference);
+        if (derived != null) {
+            return derived;
+        }
         if (reference.LATERAL() != null || reference.pivotClause() != null || reference.unpivotClause() != null
                 || reference.matchRecognizeClause() != null || reference.sampleClause() != null
                 || reference.identifierList() != null || source == null || source.tableQualifiedName() == null
@@ -1476,16 +1641,8 @@ final class PlanBuilder {
         if (parts.length == 1 && DerivedRelationPins.cteNamed(reference, parts[0]) != null) {
             return null;
         }
-        try {
-            final Table table = executor.getCatalog().resolveTable(
-                ParseTreeText.getQualifiedName(source.tableQualifiedName()));
-            if (table == null || !table.isCatalogResident()) {
-                return null;
-            }
-            return Long.valueOf(executor.statisticsRowsFor(table.residentSource().getQualifiedName()).size());
-        } catch (final RuntimeException noTable) {
-            return null;
-        }
+        final Table table = executor.statisticsTable(source);
+        return table == null || !table.isCatalogResident() ? null : executor.baseTableRowCount(table);
     }
 
     /**
@@ -1498,7 +1655,7 @@ final class PlanBuilder {
         final List<FrostlakeParser.BooleanExprContext> where = new ArrayList<>();
         conjuncts(select.whereClause().booleanExpr(), where);
         final List<FrostlakeParser.BooleanExprContext> kept = new ArrayList<>();
-        final boolean none = keptConditions(where, kept);
+        final boolean none = keptConditions(where, kept, select);
         final List<PlanColumn> answered = selected(select, state);
         if (none) {
             return nothingRead().answering(answered);
@@ -1509,17 +1666,21 @@ final class PlanBuilder {
 
     /**
      * Gathers the conditions of a WHERE over a FROM list that the plan keeps: one computed from constants is folded,
-     * a true one dropped (live-verified); of an OR, the sides left beside false ones.
+     * a true one dropped (live-verified); of an OR, the sides left beside false ones. One an uncorrelated EXISTS or IN
+     * tests becomes a step of its own, or is counted in place (see {@link #countedBesideAStep}).
      *
-     * @param where the WHERE's conditions
-     * @param kept  receives the conditions kept
+     * @param where  the WHERE's conditions
+     * @param kept   receives the conditions kept
+     * @param select the select
      * @return whether a condition is false or null, so that the select reads no row
      */
     private boolean keptConditions(final List<FrostlakeParser.BooleanExprContext> where,
-                                   final List<FrostlakeParser.BooleanExprContext> kept) {
+                                   final List<FrostlakeParser.BooleanExprContext> kept,
+                                   final FrostlakeParser.SelectClauseContext select) {
         boolean none = false;
+        final Map<String, Table> relations = weighedRelations(select.tableExpression());
         for (final FrostlakeParser.BooleanExprContext condition : where) {
-            final Object truth = rowTruth(condition);
+            final Object truth = rowTruth(condition, relations);
             if (Boolean.FALSE.equals(truth)) {
                 none = true;
             } else if (truth instanceof FrostlakeParser.BooleanExprContext) {
@@ -1528,22 +1689,74 @@ final class PlanBuilder {
                 kept.add(condition);
             }
         }
+        if (!none) {
+            final List<FrostlakeParser.BooleanExprContext> counted = select.tableExpression() == null
+                ? Collections.<FrostlakeParser.BooleanExprContext>emptyList() : countedBesideAStep(kept);
+            for (final FrostlakeParser.BooleanExprContext condition : kept) {
+                if (counted.contains(condition)) {
+                    stepTests.put(condition, ROWS_COUNTED);
+                } else {
+                    plannedAsStep(condition);
+                }
+            }
+        }
         return none;
+    }
+
+    /**
+     * Of several EXISTS over tables that hold rows, the only subqueries of a WHERE over a FROM list, those the plan
+     * counts in the condition itself, each as {@code RowCount(ConstantSubquery0) > 0}: all but one, which is a step of
+     * its own. None beside a NOT EXISTS, an EXISTS over no row or any other subquery, each of which is
+     * a step then. Which one is the step does not show in the plan.
+     */
+    private List<FrostlakeParser.BooleanExprContext> countedBesideAStep(
+            final List<FrostlakeParser.BooleanExprContext> conditions) {
+        final List<FrostlakeParser.BooleanExprContext> querying = new ArrayList<>();
+        for (final FrostlakeParser.BooleanExprContext condition : conditions) {
+            if (holdsQuery(condition)) {
+                querying.add(condition);
+            }
+        }
+        if (querying.size() < 2) {
+            return Collections.emptyList();
+        }
+        for (final FrostlakeParser.BooleanExprContext condition : querying) {
+            final FrostlakeParser.BooleanExprContext tested = bracketed(condition);
+            final FrostlakeParser.ExpressionContext value = tested instanceof FrostlakeParser.ValueExprContext
+                ? ((FrostlakeParser.ValueExprContext) tested).expression() : null;
+            if (!(value instanceof FrostlakeParser.ExistsExprContext)) {
+                return Collections.emptyList();
+            }
+            final FrostlakeParser.SelectStatementContext query =
+                ((FrostlakeParser.ExistsExprContext) value).selectStatement();
+            final Long rows = standsAlone(query) ? countedRows(query) : null;
+            if (rows == null || rows.longValue() == 0) {
+                return Collections.emptyList();
+            }
+        }
+        return querying.subList(1, querying.size());
     }
 
     /**
      * What a WHERE condition of a select with no FROM comes to: {@code Boolean.TRUE} or {@code Boolean.FALSE} where
      * it is computed from constants (null counting as false), the condition the Filter keeps where it calls a function
      * answering anew — of an OR, the one such side left beside sides that are false — or null where the plan leaves
-     * it out unread (a subquery, a condition it cannot compute).
+     * it out unread (a subquery, a condition it cannot compute). Over the one catalog table of a select, a condition
+     * the table's statistics settle — its columns' least and greatest values and whether they hold a NULL — is true or
+     * false too: {@code n > 0} over 1 and 2, {@code n = 1} over 2 and NULL, and so is one over one of
+     * several relations joined (see {@link #settledByStatistics}).
+     *
+     * @param condition the condition
+     * @param relations the relations whose statistics are weighed (see {@link #weighedRelations}), or null
      */
-    private Object rowTruth(final FrostlakeParser.BooleanExprContext condition) {
+    private Object rowTruth(final FrostlakeParser.BooleanExprContext condition,
+                            final Map<String, Table> relations) {
         final FrostlakeParser.BooleanExprContext inner = bracketed(condition);
         if (inner instanceof FrostlakeParser.OrExprContext) {
             final List<FrostlakeParser.BooleanExprContext> left = new ArrayList<>();
             boolean unread = false;
             for (final FrostlakeParser.BooleanExprContext side : ((FrostlakeParser.OrExprContext) inner).booleanExpr()) {
-                final Object truth = rowTruth(side);
+                final Object truth = rowTruth(side, relations);
                 if (Boolean.TRUE.equals(truth)) {
                     return Boolean.TRUE;
                 }
@@ -1567,8 +1780,11 @@ final class PlanBuilder {
         }
         final PlanFreshCallWalk walk = new PlanFreshCallWalk(executor);
         expression.accept(walk);
-        if (walk.readsQuery() || walk.readsColumn()) {
+        if (walk.readsQuery()) {
             return null;
+        }
+        if (walk.readsColumn()) {
+            return settledByStatistics(condition, expression, relations);
         }
         final Object value;
         try {
@@ -1581,6 +1797,270 @@ final class PlanBuilder {
             return Boolean.FALSE;
         }
         return Boolean.TRUE.equals(value) ? Boolean.TRUE : null;
+    }
+
+    /**
+     * What the statistics of the relations a statement reads settle a condition over one of them to: true of every
+     * row, or false where no row satisfies it, be it NULL for some; null where they do neither.
+     */
+    private Boolean settledByStatistics(final FrostlakeParser.BooleanExprContext condition,
+                                        final Expression expression, final Map<String, Table> relations) {
+        if (relations == null || relations.isEmpty()) {
+            return null;
+        }
+        try {
+            final String owner = relations.size() == 1 ? relations.keySet().iterator().next()
+                : soleRelation(condition, relations);
+            if (owner == null) {
+                return null;
+            }
+            final Map<String, Table> read = Collections.singletonMap(owner, relations.get(owner));
+            final Boolean settled = storedValues().settles(expression, relations.get(owner), read);
+            return settled == null && storedValues().excludes(ParseTreeText.getOriginalText(condition), read)
+                ? Boolean.FALSE : settled;
+        } catch (final RuntimeException unread) {
+            return null;
+        }
+    }
+
+    /** The one relation every column a condition names belongs to, by its name; null where there is none such. */
+    private static String soleRelation(final FrostlakeParser.BooleanExprContext condition,
+                                       final Map<String, Table> relations) {
+        final Set<String> owners = new LinkedHashSet<>();
+        namesAColumn(condition, owners);
+        final List<FrostlakeParser.QualifiedNameExprContext> columns = new ArrayList<>();
+        collectColumns(condition, columns);
+        for (final FrostlakeParser.QualifiedNameExprContext column : columns) {
+            final String[] parts = ParseTreeText.qualifiedNameParts(column.qualifiedName());
+            if (parts.length > 1) {
+                continue;
+            }
+            for (final Map.Entry<String, Table> relation : relations.entrySet()) {
+                if (relation.getValue().hasColumn(parts[0])) {
+                    owners.add(relation.getKey());
+                }
+            }
+        }
+        return owners.size() == 1 && relations.containsKey(owners.iterator().next()) ? owners.iterator().next() : null;
+    }
+
+    /**
+     * The catalog tables a FROM list, or the references of an UPDATE or a DELETE, reads, by the names they are read
+     * under, upper-cased: each a table, or a derived table of columns of one, joined by commas, CROSS JOINs and inner
+     * joins ON a condition, which leave no column NULL that its table does not hold NULL. Null where the list reads
+     * anything else, a table that holds no row or more than {@link #MOST_WEIGHED_ROWS}, or two under one name.
+     */
+    private Map<String, Table> weighedRelations(final ParserRuleContext list) {
+        final Map<String, Table> relations = new LinkedHashMap<>();
+        for (int i = 0; list != null && i < list.getChildCount(); i++) {
+            final ParseTree child = list.getChild(i);
+            FrostlakeParser.TableReferenceContext reference = null;
+            if (child instanceof FrostlakeParser.JoinClauseContext) {
+                final FrostlakeParser.JoinClauseContext join = (FrostlakeParser.JoinClauseContext) child;
+                if (!innerOn(join) && !plainCross(join)) {
+                    return null;
+                }
+                reference = join.tableReference();
+            } else if (child instanceof FrostlakeParser.TableReferenceContext) {
+                reference = (FrostlakeParser.TableReferenceContext) child;
+            }
+            if (reference == null) {
+                continue;
+            }
+            final Table table = weighedTable(reference);
+            if (table == null) {
+                return null;
+            }
+            final String alias = aliasOf(reference);
+            if (relations.put((alias == null ? table.getName() : alias).toUpperCase(Locale.ROOT), table) != null) {
+                return null;
+            }
+        }
+        return relations;
+    }
+
+    /** The catalog table whose statistics tell of a FROM item's columns under their own names, or null. */
+    private Table weighedTable(final FrostlakeParser.TableReferenceContext reference) {
+        try {
+            final FrostlakeParser.SelectStatementContext expression = expressionRead(reference);
+            final Long held = expression == null ? storedRows(reference) : selectedRows(expression);
+            if (held == null || held.longValue() == 0 || held.longValue() > MOST_WEIGHED_ROWS) {
+                return null;
+            }
+            final FrostlakeParser.SelectStatementContext query = expression != null ? expression
+                : reference.tableSource().selectStatement();
+            final FrostlakeParser.TableReferenceContext read = query == null ? reference
+                : reference.identifierList() != null ? null : columnsSource(query);
+            return read == null ? null : executor.statisticsTable(read.tableSource());
+        } catch (final RuntimeException unread) {
+            return null;
+        }
+    }
+
+    /**
+     * The query of the common table expression a FROM item names, and nothing more, read as a derived table is;
+     * null for any other item, and for an expression that lists its columns or reads its own name.
+     */
+    private static FrostlakeParser.SelectStatementContext expressionRead(
+            final FrostlakeParser.TableReferenceContext reference) {
+        final FrostlakeParser.TableSourceContext source = reference.tableSource();
+        if (source == null || source.tableQualifiedName() == null || source.timeTravelClause() != null
+                || !aliasOnly(reference)) {
+            return null;
+        }
+        final String[] parts = ParseTreeText.qualifiedNameParts(source.tableQualifiedName());
+        final FrostlakeParser.CteDefinitionContext expression =
+            parts.length == 1 ? DerivedRelationPins.cteNamed(reference, parts[0]) : null;
+        if (expression == null || expression.columnListOptional() != null
+                || RecursiveViewChain.reads(expression.selectStatement(), parts[0].toUpperCase(Locale.ROOT))) {
+            return null;
+        }
+        return expression.selectStatement();
+    }
+
+    /**
+     * The table a query that does nothing more than select from it reads (see {@link #selectedRows}), where it
+     * answers the table's columns under their own names; null where it computes or renames one.
+     */
+    private static FrostlakeParser.TableReferenceContext columnsSource(
+            final FrostlakeParser.SelectStatementContext query) {
+        final FrostlakeParser.SelectClauseContext select = query.selectOperand(0).selectClause();
+        for (final FrostlakeParser.SelectItemContext item : select.selectList().selectItem()) {
+            if (item instanceof FrostlakeParser.StarItemContext
+                    && ((FrostlakeParser.StarItemContext) item).starModifier().isEmpty()) {
+                continue;
+            }
+            final Expression column = item instanceof FrostlakeParser.ExprItemContext
+                ? parsed(SelectItemAccessors.getItemExpression(item)) : null;
+            final String alias = SelectItemAccessors.getItemAlias(item);
+            if (!(column instanceof ColumnReferenceExpression)
+                    || alias != null && !alias.equals(((ColumnReferenceExpression) column).getColumnName())) {
+                return null;
+            }
+        }
+        return (FrostlakeParser.TableReferenceContext) select.tableExpression().getChild(0);
+    }
+
+    private StoredColumnValues storedValues() {
+        if (storedValues == null) {
+            storedValues = new StoredColumnValues(executor);
+        }
+        return storedValues;
+    }
+
+    /**
+     * The step of its own an uncorrelated EXISTS, NOT EXISTS or constant IN of a WHERE is planned as, ahead of the
+     * query's (live-verified): a Generator of one row or none where the table's row count answers it, else a Limit of
+     * one row over what the subquery reads, an IN's comparison among its conditions. The condition then tests what the
+     * step answers: {@code Subquery(Step1) > 0}, and {@code = 0} for a NOT EXISTS.
+     *
+     * @param condition a condition of the WHERE
+     * @return whether it became a step
+     */
+    private boolean plannedAsStep(final FrostlakeParser.BooleanExprContext condition) {
+        FrostlakeParser.BooleanExprContext tested = bracketed(condition);
+        boolean negated = false;
+        while (tested instanceof FrostlakeParser.NotExprContext) {
+            negated = !negated;
+            tested = bracketed(((FrostlakeParser.NotExprContext) tested).booleanExpr());
+        }
+        final FrostlakeParser.ExpressionContext value = tested instanceof FrostlakeParser.ValueExprContext
+            ? ((FrostlakeParser.ValueExprContext) tested).expression() : null;
+        final PlanNode read;
+        if (value instanceof FrostlakeParser.ExistsExprContext) {
+            read = existsStep(((FrostlakeParser.ExistsExprContext) value).selectStatement());
+        } else if (value instanceof FrostlakeParser.InSubqueryExprContext && !negated
+                && ((FrostlakeParser.InSubqueryExprContext) value).NOT() == null) {
+            read = memberStep((FrostlakeParser.InSubqueryExprContext) value);
+        } else {
+            read = null;
+        }
+        if (read == null) {
+            return false;
+        }
+        steps.add(bareResult().over(read));
+        stepTests.put(condition, "Subquery(Step" + steps.size() + ") " + (negated ? "= 0" : "> 0"));
+        return true;
+    }
+
+    private PlanNode existsStep(final FrostlakeParser.SelectStatementContext query) {
+        if (!standsAlone(query)) {
+            return null;
+        }
+        final Long rows = countedRows(query);
+        if (rows != null) {
+            final long held = Math.min(1, rows.longValue());
+            return new PlanNode("Generator", NONE, null, Arrays.asList(String.valueOf(held)))
+                .holding(Long.valueOf(held));
+        }
+        final PlanNode read = queryPlan(query, new HashMap<String, FrostlakeParser.SelectStatementContext>());
+        final FrostlakeParser.SelectClauseContext only =
+            query.selectOperand().size() == 1 ? query.selectOperand(0).selectClause() : null;
+        if (only != null && only.groupByClause() != null && only.havingClause() == null
+                && only.qualifyClause() == null && query.orderByClause() == null
+                && !groupsBySets(only.groupByClause()) && !computesAWindow(only.selectList())) {
+            // Nobody reads what the select list aggregates over the groups.
+            selects.get(only).leaveAggregatesOut();
+        }
+        return firstRowOf(read);
+    }
+
+    /** The rows an EXISTS counts without reading them (see {@link #constantRows}); null where it reads some. */
+    private Long countedRows(final FrostlakeParser.SelectStatementContext query) {
+        final FrostlakeParser.SelectClauseContext only =
+            query.selectOperand().size() == 1 ? query.selectOperand(0).selectClause() : null;
+        return only == null || only.FROM() == null ? null : constantRows(query, only);
+    }
+
+    /** The step of {@code 1 IN (SELECT n FROM t)}: a constant sought in the one column a plain select reads. */
+    private PlanNode memberStep(final FrostlakeParser.InSubqueryExprContext member) {
+        final FrostlakeParser.SelectStatementContext query = member.selectStatement();
+        final FrostlakeParser.SelectClauseContext only =
+            query.selectOperand().size() == 1 ? query.selectOperand(0).selectClause() : null;
+        final Expression sought = parsed(member.expression());
+        if (only == null || only.FROM() == null || only.DISTINCT() != null || only.groupByClause() != null
+                || only.havingClause() != null || only.qualifyClause() != null || only.topClause() != null
+                || query.withClause() != null || query.limitClause() != null || query.fetchClause() != null
+                || aggregates(only.selectList()) || computesAWindow(only.selectList()) || sought == null
+                || !standsAlone(query)) {
+            return null;
+        }
+        final PlanFreshCallWalk walk = new PlanFreshCallWalk(executor);
+        sought.accept(walk);
+        if (walk.readsColumn() || walk.readsQuery() || walk.fresh()) {
+            return null;
+        }
+        final PlanNode plan = queryPlan(query, new HashMap<String, FrostlakeParser.SelectStatementContext>());
+        final List<PlanColumn> answered = plan.getAnswered();
+        if (answered == null || answered.size() != 1) {
+            return null;
+        }
+        answered.get(0).markReads();
+        final String text = printer(new PlanScope(null)).spell(sought) + " = " + answered.get(0).getText();
+        return firstRowOf(filtered(plan, Collections.singletonList(text)));
+    }
+
+    private static PlanNode firstRowOf(final PlanNode plan) {
+        return new PlanNode("Limit", NONE, null, Collections.singletonList("rowCount: 1")).over(plan);
+    }
+
+    /** Whether a subquery reads nothing of the query it stands in: it compiles on its own. */
+    private boolean standsAlone(final FrostlakeParser.SelectStatementContext query) {
+        try {
+            return executor.resolveRelationShape(ParseTreeText.getOriginalText(query), null) != null;
+        } catch (final RuntimeException correlated) {
+            return false;
+        }
+    }
+
+    /**
+     * The steps the statement's plan carries out ahead of its own, each a Result over what it reads, in the order they
+     * are numbered from one.
+     *
+     * @return the steps
+     */
+    List<PlanNode> getSteps() {
+        return steps;
     }
 
     /**
@@ -1792,10 +2272,20 @@ final class PlanBuilder {
                     plan = drawn(plan, reference.tableSource(), starsEveryRelation);
                     continue;
                 }
-                final PlanNode read = referencePlan(reference, named, scope);
+                PlanNode read = referencePlan(reference, named, scope);
                 if (plan == null || read == null) {
                     plan = plan == null ? read : plan;
                 } else {
+                    // An item with an outer join of its own is joined before the comma pairs it; inner joins alone are
+                    // ordered by what they key, wherever they are written.
+                    if (outerJoined(list, i)) {
+                        while (i + 1 < list.getChildCount()
+                                && list.getChild(i + 1) instanceof FrostlakeParser.JoinClauseContext) {
+                            i++;
+                            read = joined(read, (FrostlakeParser.JoinClauseContext) list.getChild(i), conditions,
+                                named, scope);
+                        }
+                    }
                     plan = unconditioned(plan, read, conditions, scope);
                 }
             } else if (child instanceof FrostlakeParser.JoinClauseContext) {
@@ -1803,6 +2293,24 @@ final class PlanBuilder {
             }
         }
         return plan;
+    }
+
+    /**
+     * Whether an outer join stands among the joins written after a list's reference and before its next comma, none of
+     * them a lateral or an ASOF one.
+     */
+    private static boolean outerJoined(final ParserRuleContext list, final int reference) {
+        boolean outer = false;
+        for (int i = reference + 1; i < list.getChildCount()
+                && list.getChild(i) instanceof FrostlakeParser.JoinClauseContext; i++) {
+            final FrostlakeParser.JoinClauseContext join = (FrostlakeParser.JoinClauseContext) list.getChild(i);
+            if (join.LATERAL() != null || join.ASOF() != null || join.tableReference().LATERAL() != null) {
+                return false;
+            }
+            final FrostlakeParser.JoinTypeContext type = join.joinType();
+            outer = outer || type != null && (type.LEFT() != null || type.RIGHT() != null || type.FULL() != null);
+        }
+        return outer;
     }
 
     /**
@@ -1870,6 +2378,12 @@ final class PlanBuilder {
         return join.ON() != null && join.NATURAL() == null && join.CROSS() == null && join.ASOF() == null
             && join.LATERAL() == null && join.DIRECTED() == null && join.asofMatchCondition() == null
             && (join.joinType() == null || join.joinType().INNER() != null);
+    }
+
+    /** Whether a join is a CROSS JOIN and nothing more. */
+    private static boolean plainCross(final FrostlakeParser.JoinClauseContext join) {
+        return join.CROSS() != null && join.NATURAL() == null && join.LATERAL() == null && join.DIRECTED() == null
+            && join.ASOF() == null && join.booleanExpr() == null && join.usingColumnList() == null;
     }
 
     /** Whether a table reference is its source and an alias, nothing more. */
@@ -2217,6 +2731,221 @@ final class PlanBuilder {
     /** The one name a table's read answers to. */
     private static String nameOf(final PlanNode read) {
         return read.getNames().iterator().next();
+    }
+
+    /**
+     * Places the conditions of a WHERE over one relation below the inner joins the relation stands under, each as a
+     * Filter over what the relation reads, and over its JoinFilter where it has one; a comparison of a join key with a
+     * constant is one over each column the key equates as well, {@code b.n > 1} being {@code A.N > 1} too, and is left
+     * out wherever the statistics prove it.
+     *
+     * @param plan       the joined relations
+     * @param where      the conditions as written
+     * @param kept       those the statistics leave
+     * @param conditions those the joins leave, from which the ones placed are taken
+     * @param relations  the relations joined (see {@link #weighedRelations}), or null where they are not known to be
+     *                   joined by inner joins alone
+     * @param list       the parse tree that lists the relations and their joins
+     * @param state      the names the statement reads
+     * @return whether a condition a key implies keeps no row, so that the statement reads none
+     */
+    private boolean placedBelow(final PlanNode plan, final List<FrostlakeParser.BooleanExprContext> where,
+                                final List<FrostlakeParser.BooleanExprContext> kept,
+                                final List<FrostlakeParser.BooleanExprContext> conditions,
+                                final Map<String, Table> relations, final ParserRuleContext list,
+                                final PlanSelect state) {
+        if (plan == null || !joinsInner(plan)) {
+            return false;
+        }
+        final PlanScope scope = state.getScope();
+        final Map<String, List<String>> implied = new LinkedHashMap<>();
+        if (relations != null && relations.size() > 1) {
+            final List<FrostlakeParser.BooleanExprContext> equalities = new ArrayList<>(kept);
+            for (int i = 0; i < list.getChildCount(); i++) {
+                if (list.getChild(i) instanceof FrostlakeParser.JoinClauseContext
+                        && ((FrostlakeParser.JoinClauseContext) list.getChild(i)).booleanExpr() != null) {
+                    conjuncts(((FrostlakeParser.JoinClauseContext) list.getChild(i)).booleanExpr(), equalities);
+                }
+            }
+            for (final FrostlakeParser.BooleanExprContext condition : where) {
+                if (impliesNone(condition, equalities, relations, scope, implied)) {
+                    return true;
+                }
+            }
+        }
+        final Map<String, List<String>> placed = new LinkedHashMap<>();
+        final Iterator<FrostlakeParser.BooleanExprContext> each = conditions.iterator();
+        while (each.hasNext()) {
+            final FrostlakeParser.BooleanExprContext condition = each.next();
+            final String owner = stepTests.containsKey(condition) || holdsQuery(condition) ? null
+                : soleOwner(condition, scope);
+            if (owner == null || !standsBelow(plan, owner)) {
+                continue;
+            }
+            each.remove();
+            placedOn(placed, owner).addAll(texts(Collections.singletonList(condition), state));
+        }
+        for (final Map.Entry<String, List<String>> entry : implied.entrySet()) {
+            for (final String text : entry.getValue()) {
+                if (standsBelow(plan, entry.getKey()) && !placedOn(placed, entry.getKey()).contains(text)) {
+                    placedOn(placed, entry.getKey()).add(text);
+                }
+            }
+        }
+        for (final Map.Entry<String, List<String>> entry : placed.entrySet()) {
+            if (!entry.getValue().isEmpty()) {
+                filterBelow(plan, entry.getKey(), entry.getValue());
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Gathers what a comparison of one column with a constant implies for the columns equated with it, by the relation
+     * each belongs to, those the statistics prove left out; says whether one of them keeps no row.
+     */
+    private boolean impliesNone(final FrostlakeParser.BooleanExprContext condition,
+                                final List<FrostlakeParser.BooleanExprContext> equalities,
+                                final Map<String, Table> relations, final PlanScope scope,
+                                final Map<String, List<String>> implied) {
+        final FrostlakeParser.BooleanExprContext inner = bracketed(condition);
+        final FrostlakeParser.ExpressionContext value = inner instanceof FrostlakeParser.ValueExprContext
+            ? ((FrostlakeParser.ValueExprContext) inner).expression() : null;
+        if (!(value instanceof FrostlakeParser.ComparisonExprContext)) {
+            return false;
+        }
+        final FrostlakeParser.ComparisonExprContext comparison = (FrostlakeParser.ComparisonExprContext) value;
+        final PlanColumn left = columnRead(comparison.expression(0), scope);
+        final PlanColumn right = columnRead(comparison.expression(1), scope);
+        final PlanExpressionText constants = printer(scope);
+        final Expression other = parsed(comparison.expression(left == null ? 0 : 1));
+        if ((left == null) == (right == null) || other == null || !constants.isConstant(other)) {
+            return false;
+        }
+        final PlanColumn compared = left == null ? right : left;
+        for (final PlanColumn column : equatedWith(compared, equalities, scope)) {
+            final Table table = relations.get(column.getOwner());
+            if (table == null) {
+                continue;
+            }
+            final PlanScope renamed = new PlanScope(null);
+            final PlanFromItem item = new PlanFromItem(compared.getOwner());
+            item.bind(Collections.singletonList(column.named(compared.getName())));
+            renamed.add(item);
+            final PlanExpressionText printer = printer(renamed);
+            final Map<String, Table> read = Collections.singletonMap(column.getOwner(), table);
+            for (final String text : placedConjuncts(printer, parsed(condition), condition)) {
+                final Boolean settled = storedValues().settles(text, read);
+                if (Boolean.FALSE.equals(settled) || settled == null && storedValues().excludes(text, read)) {
+                    return true;
+                }
+                if (settled == null) {
+                    markReads(printer.getReads());
+                    placedOn(implied, column.getOwner()).add(text);
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The columns of other relations equalities of columns make equal to a column, one through another. */
+    private static List<PlanColumn> equatedWith(final PlanColumn column,
+                                                final List<FrostlakeParser.BooleanExprContext> equalities,
+                                                final PlanScope scope) {
+        final Map<String, PlanColumn> reached = new LinkedHashMap<>();
+        reached.put(columnKey(column), column);
+        boolean grows = true;
+        while (grows) {
+            grows = false;
+            for (final FrostlakeParser.BooleanExprContext condition : equalities) {
+                final FrostlakeParser.ComparisonExprContext equality = columnEquality(condition);
+                final PlanColumn one = equality == null ? null : columnRead(equality.expression(0), scope);
+                final PlanColumn other = equality == null ? null : columnRead(equality.expression(1), scope);
+                if (one != null && other != null
+                        && reached.containsKey(columnKey(one)) != reached.containsKey(columnKey(other))) {
+                    reached.putIfAbsent(columnKey(one), one);
+                    reached.putIfAbsent(columnKey(other), other);
+                    grows = true;
+                }
+            }
+        }
+        reached.remove(columnKey(column));
+        final List<PlanColumn> others = new ArrayList<>();
+        for (final PlanColumn equated : reached.values()) {
+            if (!equated.getOwner().equals(column.getOwner())) {
+                others.add(equated);
+            }
+        }
+        return others;
+    }
+
+    private static String columnKey(final PlanColumn column) {
+        return column.getOwner() + '\u0001' + column.getName();
+    }
+
+    /** The column of a relation an operand names, or null where it is anything else. */
+    private static PlanColumn columnRead(final FrostlakeParser.ExpressionContext operand, final PlanScope scope) {
+        final Expression column = operand instanceof FrostlakeParser.QualifiedNameExprContext ? parsed(operand) : null;
+        final PlanColumn read = column instanceof ColumnReferenceExpression
+            ? scope.resolve((ColumnReferenceExpression) column) : null;
+        return read == null || read.getOwner() == null || scope.item(read.getOwner()) == null ? null : read;
+    }
+
+    /** The one relation all the columns a condition names belong to; null for several, for none and for one unknown. */
+    private static String soleOwner(final FrostlakeParser.BooleanExprContext condition, final PlanScope scope) {
+        final List<FrostlakeParser.QualifiedNameExprContext> columns = new ArrayList<>();
+        collectColumns(condition, columns);
+        String owner = null;
+        for (final FrostlakeParser.QualifiedNameExprContext column : columns) {
+            final PlanColumn read = columnRead(column, scope);
+            if (read == null || owner != null && !owner.equals(read.getOwner())) {
+                return null;
+            }
+            owner = read.getOwner();
+        }
+        return owner;
+    }
+
+    private static List<String> placedOn(final Map<String, List<String>> placed, final String relation) {
+        List<String> texts = placed.get(relation);
+        if (texts == null) {
+            texts = new ArrayList<>();
+            placed.put(relation, texts);
+        }
+        return texts;
+    }
+
+    private static boolean joinsInner(final PlanNode plan) {
+        return "InnerJoin".equals(plan.getOperation()) || "CartesianJoin".equals(plan.getOperation());
+    }
+
+    /** Whether a relation stands below inner joins alone, itself no join. */
+    private static boolean standsBelow(final PlanNode plan, final String relation) {
+        for (final PlanNode child : plan.getChildren()) {
+            final boolean only = child.getNames().size() == 1 && child.getNames().contains(relation);
+            if (only || (joinsInner(child) || "JoinFilter".equals(child.getOperation()))
+                    && standsBelow(child, relation)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Puts what a relation reads below its inner joins (see {@link #standsBelow}) under a Filter. */
+    private static boolean filterBelow(final PlanNode plan, final String relation, final List<String> texts) {
+        final List<PlanNode> children = plan.getChildren();
+        for (int i = 0; i < children.size(); i++) {
+            final PlanNode child = children.get(i);
+            if (child.getNames().size() == 1 && child.getNames().contains(relation)) {
+                children.set(i, underFilter(child, texts));
+                return true;
+            }
+            if ((joinsInner(child) || "JoinFilter".equals(child.getOperation()))
+                    && filterBelow(child, relation, texts)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** What a JOIN makes of what stands before it and the reference it reads. */
@@ -2627,10 +3356,11 @@ final class PlanBuilder {
             }
         }
         final Set<String> names = plan.getNames();
-        if (reference.pivotClause() != null) {
-            plan = pivotPlan(reference.pivotClause(), plan, reference);
-        } else if (reference.unpivotClause() != null) {
-            plan = operator("Unpivot").over(plan);
+        final PlanNode source = plan;
+        for (final ParserRuleContext clause : PivotChain.clauses(reference)) {
+            plan = clause instanceof FrostlakeParser.PivotClauseContext
+                ? pivotPlan((FrostlakeParser.PivotClauseContext) clause, plan, plan == source ? reference : null)
+                : operator("Unpivot").over(plan);
         }
         if (reference.sampleClause() != null) {
             plan = operator("Sample").hidden().over(plan);
@@ -2679,8 +3409,14 @@ final class PlanBuilder {
         return false;
     }
 
-    /** The columns a pivot's source answers: a table's, or a derived table's; null for any other source. */
+    /**
+     * The columns a pivot's source answers: a table's, or a derived table's; null for any other source, and where the
+     * pivot reads what a step before it made, for which no FROM item is given.
+     */
     private List<String> sourceColumns(final PlanNode source, final FrostlakeParser.TableReferenceContext reference) {
+        if (reference == null) {
+            return null;
+        }
         final List<String> names = new ArrayList<>();
         if (reference.tableSource().selectStatement() != null) {
             final List<TableColumn> shape;
@@ -2750,6 +3486,10 @@ final class PlanBuilder {
         }
         if (source.selectStatement() != null) {
             return queryPlan(source.selectStatement(), named).named(Collections.<String>emptySet());
+        }
+        if (source.semanticViewQuery() != null) {
+            return queryPlan(executor.parseSelectStatement(executor.semanticViewText(source.semanticViewQuery())),
+                new HashMap<String, FrostlakeParser.SelectStatementContext>()).named(Collections.<String>emptySet());
         }
         if (ValueTuples.of(source) != null) {
             return values(ValueTuples.listOf(source));
@@ -2920,7 +3660,7 @@ final class PlanBuilder {
     }
 
     /** The name of the table function a source calls, upper-cased; null for a source that calls none. */
-    private static String calledName(final FrostlakeParser.TableSourceContext source) {
+    static String calledName(final FrostlakeParser.TableSourceContext source) {
         final ParseTree call = source.tableFunctionExpr() != null ? source.tableFunctionExpr()
             : source.TABLE() != null ? source.expression() : null;
         if (call == null) {
@@ -2997,29 +3737,7 @@ final class PlanBuilder {
 
     /** The query a TO_QUERY is handed as a string literal, first or by its SQL name, with no bind; null otherwise. */
     private static String queriedText(final FrostlakeParser.TableSourceContext source) {
-        ParserRuleContext text = null;
-        if (source.tableFunctionExpr() != null) {
-            if (!"TO_QUERY".equals(calledName(source))) {
-                return null;
-            }
-            final FrostlakeParser.TableFunctionExprContext call = source.tableFunctionExpr();
-            text = call.expression().isEmpty() ? null : call.expression(0);
-            for (final FrostlakeParser.NamedArgumentContext argument : call.namedArgument()) {
-                if (!"SQL".equalsIgnoreCase(argument.variableName().getText())) {
-                    return null;
-                }
-                text = argument.expression();
-            }
-        } else if (source.TABLE() != null && source.expression() != null) {
-            // TABLE(TO_QUERY('…')) with its text alone reads as a call within an expression.
-            final FrostlakeParser.FunctionCallExprContext call = onlyCall(source.expression());
-            if (call == null || call.functionName() == null
-                    || !"TO_QUERY".equalsIgnoreCase(call.functionName().getText()) || call.functionArgList() == null
-                    || call.functionArgList().functionArg().size() != 1) {
-                return null;
-            }
-            text = call.functionArgList().functionArg(0).booleanExpr();
-        }
+        final ParserRuleContext text = QueryTextCalls.handed(source);
         if (text == null) {
             return null;
         }
@@ -3029,7 +3747,7 @@ final class PlanBuilder {
     }
 
     /** The call a tree is, through the single children around it; null when it is anything else. */
-    private static FrostlakeParser.FunctionCallExprContext onlyCall(final ParseTree tree) {
+    static FrostlakeParser.FunctionCallExprContext onlyCall(final ParseTree tree) {
         ParseTree at = tree;
         while (at != null && !(at instanceof FrostlakeParser.FunctionCallExprContext)) {
             at = at.getChildCount() == 1 ? at.getChild(0) : null;
@@ -3107,8 +3825,7 @@ final class PlanBuilder {
             return null;
         }
         try {
-            final Table table = executor.getCatalog().resolveTable(
-                ParseTreeText.getQualifiedName(source.tableQualifiedName()));
+            final Table table = executor.statisticsTable(source);
             if (table == null || !table.isCatalogResident() || !table.hasColumn(parts[1])) {
                 return null;
             }
@@ -3386,8 +4103,10 @@ final class PlanBuilder {
 
     /**
      * What an UPDATE or a DELETE reads: the other tables it names joined with its target, as with a table written
-     * after them, by the conditions of its WHERE, and filtered by the rest, its expressions spelled as a SELECT's. The
-     * target's rows are read whatever columns are, and a DELETE of every row reads no column of its target.
+     * after them, by the conditions of its WHERE, and filtered by the rest, less those true of every row, its
+     * expressions spelled as a SELECT's; a Generator of no rows where a condition is true of none. The target's rows
+     * are read whatever columns are, and a DELETE of every row reads no column of its target and is assigned no
+     * partition of it.
      */
     private PlanNode read(final String target, final ParserRuleContext statement,
                           final FrostlakeParser.IdentifierContext alias,
@@ -3408,9 +4127,22 @@ final class PlanBuilder {
         }
         awaitItems(statement, scope);
         final List<FrostlakeParser.BooleanExprContext> conditions = new ArrayList<>();
+        final List<FrostlakeParser.BooleanExprContext> asWritten = new ArrayList<>();
+        final Map<String, Table> relations = writtenRelations(target, key, statement);
         if (where != null) {
-            conjuncts(where.booleanExpr(), conditions);
+            conjuncts(where.booleanExpr(), asWritten);
+            for (final FrostlakeParser.BooleanExprContext condition : asWritten) {
+                final Object truth = rowTruth(condition, relations);
+                if (Boolean.FALSE.equals(truth)) {
+                    // A write no row satisfies the condition of reads none.
+                    return nothingRead();
+                }
+                if (!Boolean.TRUE.equals(truth)) {
+                    conditions.add(condition);
+                }
+            }
         }
+        final List<FrostlakeParser.BooleanExprContext> kept = new ArrayList<>(conditions);
         final List<FrostlakeParser.BooleanExprContext> on = new ArrayList<>();
         final List<PlanNode> reads = plainReads(statement, named, scope, on);
         PlanNode plan = null;
@@ -3430,15 +4162,18 @@ final class PlanBuilder {
         if (plan == null) {
             final PlanNode others = reads != null && on.isEmpty() ? fold(reads, conditions, scope)
                 : listPlan(null, statement, conditions, named, scope);
-            if (others == null && where == null && deletes) {
+            if (others == null && conditions.isEmpty() && deletes) {
                 return scan.unread();
             }
             plan = others == null ? scan : unconditioned(others, scan, conditions, scope);
         }
+        if (placedBelow(plan, asWritten, kept, conditions, relations, statement, state)) {
+            return nothingRead();
+        }
         if (statement instanceof FrostlakeParser.UpdateStatementContext) {
             for (final FrostlakeParser.AssignmentContext assignment
                     : ((FrostlakeParser.UpdateStatementContext) statement).assignmentList().assignment()) {
-                text(assignment.expression(), state);
+                text(assignment.booleanExpr(), state);
             }
         }
         if (!conditions.isEmpty()) {
@@ -3447,6 +4182,38 @@ final class PlanBuilder {
         scan.readsUnlisted();
         listReads(plan);
         return plan;
+    }
+
+    /**
+     * The table an UPDATE or a DELETE writes and those it reads beside it, where the statistics of all are weighed
+     * (see {@link #weighedRelations}); null otherwise.
+     */
+    private Map<String, Table> writtenRelations(final String target, final String name,
+                                                final ParserRuleContext statement) {
+        final Map<String, Table> others = weighedRelations(statement);
+        final Table written = weighedTarget(target);
+        if (others == null || written == null || others.containsKey(name)) {
+            return null;
+        }
+        final Map<String, Table> relations = new LinkedHashMap<>();
+        relations.put(name, written);
+        relations.putAll(others);
+        return relations;
+    }
+
+    /** The table a statement writes, where its statistics are weighed (see {@link #weighedRelations}), or null. */
+    private Table weighedTarget(final String target) {
+        try {
+            final Table table = executor.getCatalog().resolveTable(target);
+            if (table == null || !table.isCatalogResident()) {
+                return null;
+            }
+            table.setQualifiedName(executor.getFullyQualifiedTableName(target));
+            final Long held = executor.baseTableRowCount(table);
+            return held == null || held.longValue() == 0 || held.longValue() > MOST_WEIGHED_ROWS ? null : table;
+        } catch (final RuntimeException unread) {
+            return null;
+        }
     }
 
     /**
@@ -3482,6 +4249,280 @@ final class PlanBuilder {
     }
 
     /**
+     * The join of a MERGE by the equalities of its ON; null, for the join that spells no condition,
+     * where the ON holds anything else or the columns of a side are not known.
+     * <ul>
+     *   <li>With MATCHED clauses alone an InnerJoin, the side that holds fewer rows first and the target where both
+     *       hold as many. A key is checked against NULL where its rows hold one.</li>
+     *   <li>With NOT MATCHED clauses alone an AntiJoin, the target under an Aggregate that groups by its keys; it is
+     *       not listed, though numbered, where the source stands first.</li>
+     *   <li>With both a LeftOuterJoin that keeps the source, the target's keys checked against NULL.</li>
+     *   <li>By a value of a VALUES source of one row, no key at all (see {@link #valueMerge}).</li>
+     * </ul>
+     */
+    private PlanNode spelledMerge(final FrostlakeParser.MergeStatementContext merge, final PlanNode target,
+                                  final PlanNode source, final boolean inserts, final boolean writes) {
+        final String sourceName = mergeSourceName(merge);
+        final String targetName = relationKey(target);
+        final List<PlanColumn> targetColumns = scannedColumns(target);
+        final List<PlanColumn> sourceColumns = mergeSourceColumns(merge, source, sourceName);
+        if (sourceName == null || sourceName.equals(targetName) || targetColumns == null || sourceColumns == null) {
+            return null;
+        }
+        final PlanScope names = new PlanScope(null);
+        final PlanFromItem targetItem = new PlanFromItem(targetName);
+        targetItem.bind(targetColumns);
+        names.add(targetItem);
+        final PlanFromItem sourceItem = new PlanFromItem(sourceName);
+        sourceItem.bind(sourceColumns);
+        names.add(sourceItem);
+        final PlanNode namedTarget = target.named(Collections.singleton(targetName));
+        final PlanNode namedSource = source.named(Collections.singleton(sourceName));
+        if (!inserts && merge.mergeSource() instanceof FrostlakeParser.MergeSourceValuesContext) {
+            final PlanNode valued = valueMerge(merge, namedTarget, targetItem, sourceItem, names);
+            if (valued != null) {
+                return valued;
+            }
+        }
+        final List<FrostlakeParser.BooleanExprContext> on = new ArrayList<>();
+        conjuncts(merge.booleanExpr(), on);
+        final PlanJoinKeys keys = new PlanJoinKeys(namedTarget, namedSource);
+        final List<FrostlakeParser.BooleanExprContext> equalities =
+            takeKeys(on, namedTarget.getNames(), namedSource.getNames());
+        if (!on.isEmpty() || !keyedBy(equalities, on, namedTarget, namedSource, keys, names)) {
+            return null;
+        }
+        for (final FrostlakeParser.MergeClauseContext clause : merge.mergeClause()) {
+            readByClause(clause, sourceColumns, names);
+        }
+        listReads(namedTarget);
+        listReads(namedSource);
+        if (inserts && writes) {
+            return outer(namedSource, namedTarget, true, keys);
+        }
+        if (inserts) {
+            final List<PlanColumn> keyColumns = new ArrayList<>();
+            final List<String> checks = keys.nullChecks(namedTarget);
+            for (final PlanColumn column : targetColumns) {
+                if (checks.contains(column.getText() + NOT_NULL)) {
+                    keyColumns.add(column);
+                }
+            }
+            if (!holdsFewer(namedSource, namedTarget)) {
+                return operator("AntiJoin").expressed(keys.texts(namedTarget))
+                    .over(grouped(keyColumns, namedTarget)).over(namedSource);
+            }
+            final List<String> texts = keys.texts(namedSource);
+            final PlanNode aggregate = grouped(keyColumns, joinFiltered(namedTarget, texts));
+            return operator("AntiJoin").expressed(texts).over(namedSource)
+                .over(aggregate.hidden());
+        }
+        final List<String> targetChecks = keys.nullChecks(namedTarget);
+        final List<String> sourceChecks = keys.nullChecks(namedSource);
+        keepNullable(targetChecks, namedTarget, targetColumns);
+        keepNullable(sourceChecks, namedSource, sourceColumns);
+        final boolean sourceFirst = holdsFewer(namedSource, namedTarget);
+        final PlanNode first = sourceFirst ? namedSource : namedTarget;
+        final PlanNode second = joinFiltered(sourceFirst ? namedTarget : namedSource, keys.texts(first));
+        final List<String> firstChecks = sourceFirst ? sourceChecks : targetChecks;
+        final List<String> secondChecks = sourceFirst ? targetChecks : sourceChecks;
+        return operator("InnerJoin").expressed(keys.texts(first))
+            .over(firstChecks.isEmpty() ? first : underFilter(first, firstChecks))
+            .over(secondChecks.isEmpty() ? second : underFilter(second, secondChecks));
+    }
+
+    /** Leaves of a side's NULL checks those over a stored column that holds a NULL. */
+    private void keepNullable(final List<String> checks, final PlanNode side, final List<PlanColumn> columns) {
+        final List<String> nullable = new ArrayList<>();
+        for (final PlanColumn column : columns) {
+            if (side.isScan() && checks.contains(column.getText() + NOT_NULL) && column.getStoredTable() != null
+                    && mayHoldNull(column, side)) {
+                nullable.add(column.getText() + NOT_NULL);
+            }
+        }
+        checks.retainAll(nullable);
+    }
+
+    /** Records the columns a clause of a MERGE reads: in its condition, in what it sets and in what it inserts. */
+    private void readByClause(final FrostlakeParser.MergeClauseContext clause, final List<PlanColumn> sourceColumns,
+                              final PlanScope names) {
+        final List<FrostlakeParser.BooleanExprContext> read = new ArrayList<>();
+        if (clause.booleanExpr() != null) {
+            read.add(clause.booleanExpr());
+        }
+        if (clause.ALL() != null) {
+            for (final PlanColumn column : sourceColumns) {
+                column.markReads();
+            }
+        }
+        if (clause.assignmentList() != null) {
+            for (final FrostlakeParser.AssignmentContext assignment : clause.assignmentList().assignment()) {
+                read.add(assignment.booleanExpr());
+            }
+        }
+        if (clause.valueTuple() != null) {
+            read.addAll(clause.valueTuple().valueList().booleanExpr());
+        }
+        for (final FrostlakeParser.BooleanExprContext part : read) {
+            final List<FrostlakeParser.QualifiedNameExprContext> columns = new ArrayList<>();
+            collectColumns(part, columns);
+            for (final FrostlakeParser.QualifiedNameExprContext column : columns) {
+                final PlanColumn named = columnRead(column, names);
+                if (named != null) {
+                    named.markReads();
+                }
+            }
+        }
+    }
+
+    /**
+     * A MERGE that writes the rows of a table by comparing a column with a value of a VALUES source of one
+     * row: the value stands in a Filter of the target, {@code E.N = 1}, beside a ValuesClause that
+     * answers no column, and a target whose values the comparison excludes is assigned no partition. A whole number
+     * written as a text is that number, compared with the column in parentheses, {@code (E.N) = 1}, and the
+     * ValuesClause stands first then. Null for any other source or ON, for a value
+     * that is no literal, and for a text compared
+     * with anything but whole numbers or texts.
+     */
+    private PlanNode valueMerge(final FrostlakeParser.MergeStatementContext merge, final PlanNode target,
+                                final PlanFromItem targetItem, final PlanFromItem sourceItem,
+                                final PlanScope names) {
+        final List<FrostlakeParser.ValueTupleContext> rows =
+            ((FrostlakeParser.MergeSourceValuesContext) merge.mergeSource()).valueTupleList().valueTuple();
+        final FrostlakeParser.BooleanExprContext on = bracketed(merge.booleanExpr());
+        final FrostlakeParser.ExpressionContext compared = on instanceof FrostlakeParser.ValueExprContext
+            ? ((FrostlakeParser.ValueExprContext) on).expression() : null;
+        if (rows.size() != 1 || !(compared instanceof FrostlakeParser.ComparisonExprContext)) {
+            return null;
+        }
+        final FrostlakeParser.ComparisonExprContext comparison = (FrostlakeParser.ComparisonExprContext) compared;
+        final PlanColumn left = columnRead(comparison.expression(0), names);
+        final PlanColumn right = columnRead(comparison.expression(1), names);
+        if (left == null || right == null || left.getOwner().equals(right.getOwner())) {
+            return null;
+        }
+        final boolean targetLeft = left.getOwner().equals(targetItem.getKey());
+        final PlanColumn column = targetLeft ? left : right;
+        int place = 0;
+        while (!sourceItem.getColumns().get(place).getName().equals((targetLeft ? right : left).getName())) {
+            place++;
+        }
+        final FrostlakeParser.BooleanExprContext written = rows.get(0).valueList().booleanExpr(place);
+        final Expression value = parsed(written);
+        final boolean negated = value instanceof UnaryOperationExpression
+            && ((UnaryOperationExpression) value).getOperator() == UnaryOperator.NEGATE
+            && ((UnaryOperationExpression) value).getOperand() instanceof LiteralExpression;
+        if (!negated && !(value instanceof LiteralExpression)
+                || value instanceof LiteralExpression && ((LiteralExpression) value).getType() == LiteralType.NULL) {
+            return null;
+        }
+        String literal = ParseTreeText.getOriginalText(written);
+        String operand = column.getText();
+        boolean converted = false;
+        if (value instanceof LiteralExpression && ((LiteralExpression) value).getType() == LiteralType.STRING
+                && !(column.getType() instanceof StringType)) {
+            final Long number = numberOfText(String.valueOf(((LiteralExpression) value).getValue()));
+            if (number == null || !(column.getType() instanceof NumericType)
+                    || NumericType.isApproximate(column.getType()) || ((NumericType) column.getType()).getScale() != 0) {
+                return null;
+            }
+            literal = number.toString();
+            operand = "(" + operand + ")";
+            converted = true;
+        }
+        final String operator = " " + comparison.op.getText() + " ";
+        final String condition = targetLeft ? operand + operator + literal : literal + operator + operand;
+        final List<String> texts;
+        if (converted) {
+            texts = Collections.singletonList(condition);
+        } else {
+            texts = printer(names).conjuncts(ExpressionEvaluator.parse(condition));
+        }
+        column.markReads();
+        for (final FrostlakeParser.MergeClauseContext clause : merge.mergeClause()) {
+            readByClause(clause, sourceItem.getColumns(), names);
+        }
+        listReads(target);
+        final Table table = weighedTarget(target.getObjects().get(0));
+        if (table != null && storedValues().excludes(condition, Collections.singletonMap(targetItem.getKey(), table))) {
+            target.unread();
+        }
+        final PlanNode filter = filtered(target, texts);
+        final PlanNode row = new PlanNode("ValuesClause", NONE, null, Arrays.asList("()"));
+        return operator("CartesianJoin").over(converted ? row : filter).over(converted ? filter : row);
+    }
+
+    /**
+     * Whether a key of a MERGE may be NULL: its rows hold one, or cannot be read. Of a table of more than
+     * {@link #MOST_WEIGHED_ROWS} rows none is taken to.
+     */
+    private boolean mayHoldNull(final PlanColumn column, final PlanNode target) {
+        return target.getRows().longValue() <= MOST_WEIGHED_ROWS
+            && !Boolean.FALSE.equals(storedValues().holdsNull(column.getStoredTable(), column.getStoredColumn()));
+    }
+
+    /** The name a MERGE's source is read under, upper-cased: its alias, else its table's name; null for none. */
+    private String mergeSourceName(final FrostlakeParser.MergeStatementContext merge) {
+        final FrostlakeParser.IdentifierContext alias = mergeAlias(merge, false);
+        if (alias != null) {
+            return ParseTreeText.getIdentifier(alias).toUpperCase(Locale.ROOT);
+        }
+        if (merge.mergeSource() instanceof FrostlakeParser.MergeSourceTableContext) {
+            final String[] parts = QualifiedName.parse(executor.resolveObjectName(
+                ((FrostlakeParser.MergeSourceTableContext) merge.mergeSource()).objectName())).parts();
+            return parts[parts.length - 1].toUpperCase(Locale.ROOT);
+        }
+        return null;
+    }
+
+    /** The alias a MERGE gives its target, or its source; null where it gives none. */
+    private static FrostlakeParser.IdentifierContext mergeAlias(final FrostlakeParser.MergeStatementContext merge,
+                                                                final boolean ofTarget) {
+        for (final FrostlakeParser.IdentifierContext alias : merge.identifier()) {
+            if (alias.getStart().getTokenIndex() < merge.USING().getSymbol().getTokenIndex() == ofTarget) {
+                return alias;
+            }
+        }
+        return null;
+    }
+
+    /** The columns a MERGE's source answers, under the names its column list gives them; null where not known. */
+    private List<PlanColumn> mergeSourceColumns(final FrostlakeParser.MergeStatementContext merge,
+                                                final PlanNode source, final String sourceName) {
+        final List<PlanColumn> columns = new ArrayList<>();
+        if (merge.mergeSource() instanceof FrostlakeParser.MergeSourceValuesContext) {
+            final int width = ((FrostlakeParser.MergeSourceValuesContext) merge.mergeSource()).valueTupleList()
+                .valueTuple(0).valueList().booleanExpr().size();
+            for (int i = 0; i < width && sourceName != null; i++) {
+                final String name = listedName(merge, i, "COLUMN" + (i + 1));
+                columns.add(new PlanColumn(name, SqlIdentifiers.spellCanonical(sourceName) + "."
+                    + SqlIdentifiers.spellCanonical(name), null, Collections.<PlanRead>emptyList(),
+                    Collections.<String>emptyList(), false));
+            }
+            return columns;
+        }
+        final List<PlanColumn> answered = source.getAnswered() != null ? source.getAnswered()
+            : source.isScan() ? scannedColumns(source) : null;
+        for (int i = 0; answered != null && i < answered.size(); i++) {
+            columns.add(answered.get(i).named(listedName(merge, i, answered.get(i).getName())));
+        }
+        return answered == null ? null : columns;
+    }
+
+    /** The name a MERGE's source column list gives the column at an index, or the one it has without. */
+    private static String listedName(final FrostlakeParser.MergeStatementContext merge, final int index,
+                                     final String unlisted) {
+        return merge.identifierList() == null || merge.identifierList().identifier().size() <= index ? unlisted
+            : ParseTreeText.getIdentifier(merge.identifierList().identifier(index));
+    }
+
+    /** The name a scan's relation is referred to by, upper-cased: its alias, else its table's name. */
+    private static String relationKey(final PlanNode scan) {
+        final String[] parts = QualifiedName.parse(scan.getObjects().get(0)).parts();
+        return (scan.getAlias() != null ? scan.getAlias() : parts[parts.length - 1]).toUpperCase(Locale.ROOT);
+    }
+
+    /**
      * A MERGE: the counts its clauses answer, the write, and its source joined with its target as with a table
      * written after it — an InnerJoin when every clause is for a match, an AntiJoin of the source with the aggregated
      * target when none is, and otherwise a LeftOuterJoin that keeps the source.
@@ -3498,34 +4539,41 @@ final class PlanBuilder {
         }
         final List<String> counts = new ArrayList<>();
         if (inserts) {
-            counts.add("number of rows inserted");
+            counts.add(MERGE_INSERTS);
         }
         if (updates) {
-            counts.add("number of rows updated");
+            counts.add(MERGE_UPDATES);
         }
         if (deletes) {
-            counts.add("number of rows deleted");
+            counts.add(MERGE_DELETES);
         }
         final String object = qualified(executor.resolveObjectName(merge.objectName()));
-        final PlanNode target = scan(object, null);
+        final FrostlakeParser.IdentifierContext targetAlias = mergeAlias(merge, true);
+        final FrostlakeParser.IdentifierContext sourceAlias = mergeAlias(merge, false);
+        final PlanNode target = scan(object, targetAlias == null ? null : ParseTreeText.getIdentifier(targetAlias));
         final FrostlakeParser.MergeSourceContext written = merge.mergeSource();
         final PlanNode source;
         if (written instanceof FrostlakeParser.MergeSourceTableContext) {
             final String name = executor.resolveObjectName(((FrostlakeParser.MergeSourceTableContext) written).objectName());
             final PlanNode viewed = viewPlan(name);
-            source = viewed != null ? viewed : scan(qualified(name), null);
+            source = viewed != null ? viewed
+                : scan(qualified(name), sourceAlias == null ? null : ParseTreeText.getIdentifier(sourceAlias));
         } else if (written instanceof FrostlakeParser.MergeSourceSubqueryContext) {
             source = queryPlan(((FrostlakeParser.MergeSourceSubqueryContext) written).selectStatement(), named);
         } else {
             source = values(((FrostlakeParser.MergeSourceValuesContext) written).valueTupleList());
         }
+        final PlanNode spelled = spelledMerge(merge, target, source, inserts, updates || deletes);
         final PlanNode join;
-        if (!inserts) {
+        if (spelled != null) {
+            join = spelled;
+        } else if (!inserts) {
             join = inner(source, target, PlanJoinKeys.none());
         } else if (updates || deletes) {
             join = outer(source, target, true, PlanJoinKeys.none());
         } else if (holdsFewer(source, target)) {
-            join = operator("AntiJoin").over(source).over(operator("Aggregate").over(joinFiltered(target, NONE)));
+            join = operator("AntiJoin").over(source)
+                .over(operator("Aggregate").hidden().over(joinFiltered(target, NONE)));
         } else {
             join = operator("AntiJoin").over(operator("Aggregate").over(target)).over(source);
         }

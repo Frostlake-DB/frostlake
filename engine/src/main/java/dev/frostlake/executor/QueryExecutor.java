@@ -17,14 +17,21 @@
 package dev.frostlake.executor;
 
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.executor.commands.DataTypeParser;
+import dev.frostlake.executor.commands.DefaultExpressionCalls;
 import dev.frostlake.executor.commands.DeferredHandlerCheck;
 import dev.frostlake.executor.commands.FailureCode;
+import dev.frostlake.executor.commands.InteractiveWarehouses;
+import dev.frostlake.executor.commands.NewDataReads;
+import dev.frostlake.executor.commands.ShareRows;
 import dev.frostlake.executor.commands.UnknownTypeJudgement;
 import dev.frostlake.executor.copy.CopyCommandExecutor;
+import dev.frostlake.executor.copy.StreamedBatch;
+import dev.frostlake.executor.expressions.AggregateOuterRow;
 import dev.frostlake.executor.expressions.AntlrExpressionParser;
 import dev.frostlake.executor.expressions.AstPrinterVisitor;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
@@ -35,7 +42,6 @@ import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.executor.expressions.ColumnReferenceCollectWalk;
 import dev.frostlake.executor.expressions.ColumnReferenceExpression;
 import dev.frostlake.executor.expressions.Expression;
-import dev.frostlake.executor.expressions.ExpressionArithmetic;
 import dev.frostlake.executor.expressions.ExpressionCollation;
 import dev.frostlake.executor.expressions.ExpressionEvaluatorVisitor;
 import dev.frostlake.executor.expressions.ExpressionSource;
@@ -43,6 +49,7 @@ import dev.frostlake.executor.expressions.FoldedValues;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.executor.expressions.GroupingKeys;
 import dev.frostlake.executor.expressions.GroupingSetScope;
+import dev.frostlake.executor.expressions.ImpliedTextNumber;
 import dev.frostlake.executor.expressions.IntervalCasts;
 import dev.frostlake.executor.expressions.IntervalLiteralSyntax;
 import dev.frostlake.executor.expressions.LateConstantRefusal;
@@ -50,6 +57,8 @@ import dev.frostlake.executor.expressions.LiteralExpression;
 import dev.frostlake.executor.expressions.LiteralType;
 import dev.frostlake.executor.expressions.MultiColumnScalarSubqueryException;
 import dev.frostlake.executor.expressions.NamedCallRewrite;
+import dev.frostlake.executor.expressions.ObjectAccessExpression;
+import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.OuterNameBindings;
 import dev.frostlake.executor.expressions.ParsedEchoPrinter;
 import dev.frostlake.executor.expressions.PerGroupNegations;
@@ -59,6 +68,7 @@ import dev.frostlake.executor.expressions.QualifyWithoutWindow;
 import dev.frostlake.executor.expressions.RelationScopes;
 import dev.frostlake.executor.expressions.RowExpression;
 import dev.frostlake.executor.expressions.RowOrdinal;
+import dev.frostlake.executor.expressions.SequenceReferenceException;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.SqlTruth;
 import dev.frostlake.executor.expressions.SqlUdfBodyFrame;
@@ -76,10 +86,13 @@ import dev.frostlake.executor.expressions.UntypedNullFold;
 import dev.frostlake.executor.expressions.ValueCaster;
 import dev.frostlake.executor.expressions.VariantNumbers;
 import dev.frostlake.executor.expressions.VolatileCalls;
+import dev.frostlake.executor.operators.ArrayMemberKey;
 import dev.frostlake.executor.operators.AsofJoinOperator;
+import dev.frostlake.executor.operators.ChunkSkipping;
 import dev.frostlake.executor.operators.HavingEvaluator;
 import dev.frostlake.executor.operators.HavingOperator;
 import dev.frostlake.executor.operators.JoinConditionEvaluator;
+import dev.frostlake.executor.operators.JoinKeyReading;
 import dev.frostlake.executor.operators.JoinOperator;
 import dev.frostlake.executor.operators.JoinSideKey;
 import dev.frostlake.executor.operators.JoinType;
@@ -90,6 +103,7 @@ import dev.frostlake.executor.operators.OperatorContext;
 import dev.frostlake.executor.operators.OperatorContextBuilder;
 import dev.frostlake.executor.operators.PipelineStage;
 import dev.frostlake.executor.operators.ProjectOperator;
+import dev.frostlake.executor.operators.ProjectionOrder;
 import dev.frostlake.executor.operators.QualifyEvaluator;
 import dev.frostlake.executor.operators.QualifyOperator;
 import dev.frostlake.executor.operators.RelationOrderOperator;
@@ -111,6 +125,7 @@ import dev.frostlake.executor.streaming.RowStream;
 import dev.frostlake.executor.udf.ConstantTableArguments;
 import dev.frostlake.executor.udf.HandlerStateScope;
 import dev.frostlake.executor.udf.HostLockdown;
+import dev.frostlake.executor.udf.ImportDirectory;
 import dev.frostlake.executor.udf.ImportLocalizer;
 import dev.frostlake.executor.udf.JarHandlerLoader;
 import dev.frostlake.executor.udf.JavaTableFunctions;
@@ -120,7 +135,6 @@ import dev.frostlake.executor.udf.UdfRuntimes;
 import dev.frostlake.executor.udf.UserAggregateFunction;
 import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.functions.BuiltInFunction;
-import dev.frostlake.functions.CollationMatching;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.functions.TableFunction;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
@@ -149,6 +163,7 @@ import dev.frostlake.functions.scalar.file.ToFile;
 import dev.frostlake.functions.scalar.file.TryToFile;
 import dev.frostlake.functions.table.CompleteTaskGraphsFunction;
 import dev.frostlake.functions.table.CurrentTaskGraphsFunction;
+import dev.frostlake.functions.table.FlattenCall;
 import dev.frostlake.functions.table.Generator;
 import dev.frostlake.functions.table.Getnextval;
 import dev.frostlake.functions.table.InferSchema;
@@ -156,6 +171,7 @@ import dev.frostlake.functions.table.InputRecordSequence;
 import dev.frostlake.functions.table.QueryHistoryFunction;
 import dev.frostlake.functions.table.QueryHistoryScope;
 import dev.frostlake.functions.table.QueryHistoryScopeDefaults;
+import dev.frostlake.functions.table.QueryHistorySight;
 import dev.frostlake.functions.table.QueryRunner;
 import dev.frostlake.functions.table.ResultScan;
 import dev.frostlake.functions.table.StreamBacklogFunction;
@@ -174,7 +190,9 @@ import dev.frostlake.metastore.DroppedObject;
 import dev.frostlake.metastore.DroppedVersionPurge;
 import dev.frostlake.metastore.GrantNames;
 import dev.frostlake.metastore.HybridKeys;
+import dev.frostlake.metastore.ListedLoad;
 import dev.frostlake.metastore.LoadRecord;
+import dev.frostlake.metastore.LoggedStatementText;
 import dev.frostlake.metastore.MaterializedViewValidity;
 import dev.frostlake.metastore.NoCurrentDatabaseRefusal;
 import dev.frostlake.metastore.PolicyReferences;
@@ -189,40 +207,49 @@ import dev.frostlake.metastore.StatementKind;
 import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.SystemDatabase;
 import dev.frostlake.metastore.SystemSchema;
+import dev.frostlake.metastore.Taggable;
 import dev.frostlake.metastore.TemporaryObjects;
 import dev.frostlake.metastore.model.AggregationPolicy;
 import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.ChangeType;
 import dev.frostlake.metastore.model.CheckConstraint;
+import dev.frostlake.metastore.model.ComputePool;
 import dev.frostlake.metastore.model.CortexSearchService;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DefaultValueExpression;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableColumn;
+import dev.frostlake.metastore.model.DynamicTableComputing;
 import dev.frostlake.metastore.model.DynamicTableRefresh;
 import dev.frostlake.metastore.model.DynamicTableRefreshInput;
 import dev.frostlake.metastore.model.DynamicTableRefreshRecord;
+import dev.frostlake.metastore.model.ExternalIcebergTableRefusal;
 import dev.frostlake.metastore.model.ExternalVolume;
 import dev.frostlake.metastore.model.FileFormat;
 import dev.frostlake.metastore.model.Function;
+import dev.frostlake.metastore.model.GroupedRows;
 import dev.frostlake.metastore.model.InformationSchemaViews;
 import dev.frostlake.metastore.model.Integration;
 import dev.frostlake.metastore.model.JoinPolicy;
 import dev.frostlake.metastore.model.JoinedRelations;
 import dev.frostlake.metastore.model.MaskingPolicy;
 import dev.frostlake.metastore.model.MaterializedView;
+import dev.frostlake.metastore.model.MergedKeyPlaces;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.Pipe;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.Procedure;
 import dev.frostlake.metastore.model.ProjectionPolicy;
+import dev.frostlake.metastore.model.RefreshTrigger;
 import dev.frostlake.metastore.model.RefreshTriggers;
+import dev.frostlake.metastore.model.RelationKind;
 import dev.frostlake.metastore.model.RelationSlot;
 import dev.frostlake.metastore.model.RoutineSignatures;
 import dev.frostlake.metastore.model.RowAccessPolicy;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.SecurityObject;
 import dev.frostlake.metastore.model.SecurityObjectKind;
+import dev.frostlake.metastore.model.SemanticView;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.SequenceDefault;
 import dev.frostlake.metastore.model.Stage;
@@ -288,16 +315,25 @@ import dev.frostlake.parser.WindowedOperand;
 import dev.frostlake.persistence.CheckpointDebt;
 import dev.frostlake.persistence.PurgedFileHold;
 import dev.frostlake.persistence.WalStatementKinds;
+import dev.frostlake.security.ListingRights;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.security.SessionDirectory;
 import dev.frostlake.security.SessionRoles;
 import dev.frostlake.security.SessionSettings;
+import dev.frostlake.storage.ColumnFactReader;
 import dev.frostlake.storage.ColumnSource;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.RowReads;
+import dev.frostlake.storage.RowsAtPoint;
+import dev.frostlake.storage.RowsCopiedOnRead;
+import dev.frostlake.storage.RowsLocked;
+import dev.frostlake.storage.RowsProjectedOnRead;
+import dev.frostlake.storage.ScannedRows;
 import dev.frostlake.storage.SnapshotSequence;
+import dev.frostlake.storage.StatementReadSet;
 import dev.frostlake.storage.StatementResults;
 import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.storage.TableSnapshot;
@@ -309,8 +345,16 @@ import dev.frostlake.system.ObjectVisibility;
 import dev.frostlake.system.SystemViews;
 import dev.frostlake.system.UnmodeledSystemViews;
 import dev.frostlake.task.TaskScheduler;
+import dev.frostlake.transaction.EngineLockRelease;
 import dev.frostlake.transaction.LockWaitStop;
+import dev.frostlake.transaction.OptimisticWrite;
+import dev.frostlake.transaction.OptimisticWriteGate;
+import dev.frostlake.transaction.RowsToHold;
+import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.ScriptedStep;
 import dev.frostlake.transaction.SetAsideTransaction;
+import dev.frostlake.transaction.SharedRefresh;
+import dev.frostlake.transaction.SharedRefreshHolds;
 import dev.frostlake.transaction.StreamReadScope;
 import dev.frostlake.transaction.TableLockGate;
 import dev.frostlake.transaction.TableLockWait;
@@ -343,14 +387,18 @@ import dev.frostlake.types.UuidType;
 import dev.frostlake.types.VariantType;
 import dev.frostlake.types.VectorType;
 import dev.frostlake.types.WidthlessStringType;
+import dev.frostlake.values.AggregationFloor;
 import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.ApproximateValues;
 import dev.frostlake.values.BinaryValue;
 import dev.frostlake.values.CodePointText;
 import dev.frostlake.values.Decfloats;
 import dev.frostlake.values.ExactValues;
+import dev.frostlake.values.FloorRows;
 import dev.frostlake.values.GeoValue;
 import dev.frostlake.values.NonFiniteDoubles;
+import dev.frostlake.values.PolicedTrait;
+import dev.frostlake.values.RecentTimestamps;
 import dev.frostlake.values.ValueRange;
 import dev.frostlake.values.VariantValue;
 import dev.frostlake.values.VectorValue;
@@ -375,6 +423,7 @@ import java.time.OffsetDateTime;
 import java.time.ZoneId;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.time.temporal.ChronoUnit;
 import java.util.regex.Pattern;
 import java.util.zip.GZIPOutputStream;
 import org.antlr.v4.runtime.CharStream;
@@ -394,6 +443,7 @@ import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Deque;
+import java.util.EnumSet;
 import java.util.HashMap;
 import java.util.HashSet;
 import java.util.HexFormat;
@@ -410,12 +460,24 @@ import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
 import java.util.WeakHashMap;
+import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.TimeUnit;
 
 /**
  * Query Executor - Executes SQL statements using ANTLR-based parsing
  */
 public class QueryExecutor implements ImportLocalizer {
+
+    /** The kinds whose names one schema holds once between them. */
+    private static final Set<String> RELATION_NAMESPACE = Set.of("TABLE", "VIEW", "MATERIALIZED_VIEW", "DYNAMIC_TABLE",
+        "EVENT_TABLE", "EXTERNAL_TABLE", "SEMANTIC_VIEW", "STREAM");
+
+    /** The kinds a GRANT names a missing object of as the statement wrote it, any other by its full name. */
+    private static final Set<String> NAMED_AS_WRITTEN = Set.of("TABLE", "VIEW", "MATERIALIZED_VIEW", "FILE_FORMAT",
+        "STREAM");
+
+    /** How often {@link #awaitStatements} looks whether a statement still runs. */
+    private static final long STATEMENT_POLL_MILLIS = 5L;
 
     private static final Logger logger = LoggerFactory.getLogger(QueryExecutor.class);
     /** The directory kind of a table's stage, below the internal stage root. */
@@ -427,35 +489,22 @@ public class QueryExecutor implements ImportLocalizer {
 
     private final Catalog catalog;
 
-    /** True while CREATE VIEW compiles its body in the view's own schema. */
-    private boolean compilingViewBody;
-
     /**
      * The last decision on a derived table's or a CTE's body per body as written: its blanked text, or "" where it
      * runs whole (see prunedBody).
      */
     private final Map<ParserRuleContext, String> prunedBodies =
         Collections.synchronizedMap(new WeakHashMap<ParserRuleContext, String>());
-    /** The derived tables' bodies planned for a select counting their rows (see GeneratorRowReads#countsThrough). */
-    private final Set<FrostlakeParser.SelectStatementContext> countedThroughBodies =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>());
-    /** The relation bodies planned for a reader that cannot tell duplicate rows apart (see DuplicateBlindReading). */
-    private final Set<FrostlakeParser.SelectStatementContext> duplicateBlindBodies =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectStatementContext, Boolean>());
-    /** The SELECT DISTINCT blocks planned without their DISTINCT for such a reader (see DuplicateBlindReading). */
-    private final Set<FrostlakeParser.SelectClauseContext> redundantDistincts =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
-    /** The grouped blocks planned without their grouping for such a reader (see DuplicateBlindReading). */
-    private final Set<FrostlakeParser.SelectClauseContext> redundantGroupings =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
-    /** The blocks passing their rows through to such a reader, readers of the same kind (see DuplicateBlindReading). */
-    private final Set<FrostlakeParser.SelectClauseContext> blindReaders =
-        Collections.newSetFromMap(new IdentityHashMap<FrostlakeParser.SelectClauseContext, Boolean>());
-    /** Whether the view body planned next is read so (see DuplicateBlindReading); taken by planRelationBody. */
-    private boolean duplicateBlindView;
+    /** The outermost statements running on this engine now, each by its cancellation. */
+    private final Set<StatementCancellation> runningStatements = ConcurrentHashMap.newKeySet();
+    /** Whether {@link #awaitStatements} cancels what runs, and what begins meanwhile. */
+    private volatile boolean cancelingStatements;
     private final StorageEngine storageEngine;
     /** The point a view read AT or BEFORE one reads its tables as of, while its body is planned (see ViewTimePoint). */
-    private final ThreadLocal<ViewTimePoint> viewTimePoint = new ThreadLocal<ViewTimePoint>();
+    private final ThreadLocal<ViewTimePoint> viewTimePoint = new EngineThreadLocal<ViewTimePoint>();
+    // The relations whose NULLs are being read as their reader is handed them, by stored name: a policy whose body
+    // asks the same of the relation it guards is told that it may hold one (see holdsNullAsRead).
+    private final ThreadLocal<Set<String>> readingNulls = new EngineThreadLocal<Set<String>>();
     private final FunctionRegistry functionRegistry;
     private final TransactionManager transactionManager;
     private final boolean deferredApply;   // transaction.deferredApply: buffer DML into a write set, apply on COMMIT
@@ -490,21 +539,76 @@ public class QueryExecutor implements ImportLocalizer {
     /** Set while a dynamic table refreshes on this thread; see {@link #beginDynamicTableRefresh}. */
     private final ThreadLocal<Boolean> refreshingDynamicTable = new ThreadLocal<>();
     /** The dynamic tables planned while a refresh looks for the ones a table reads (see upstreamOf), or null. */
-    private final ThreadLocal<Map<DynamicTable, Schema>> plannedDynamicTables = new ThreadLocal<>();
+    private final ThreadLocal<Map<DynamicTable, Schema>> plannedDynamicTables = new EngineThreadLocal<>();
+    /** Set while a dynamic table's query is planned for its columns alone; see {@link #plannedRefreshShape}. */
+    private final ThreadLocal<Boolean> planningRefreshShape = new EngineThreadLocal<>();
     // Stream consumption (Snowflake CDC): a stream read inside a consuming DML is registered on the current
     // transaction and its offset advances when that txn COMMITS (discarded on ROLLBACK); a plain SELECT reads
-    // it non-destructively. consumingStreamContext marks the DML window during which reads register; the
-    // window opens in SQLCommandVisitor.visitDmlStatement so EVERY execution path (top-level statement,
+    // it non-destructively. The thread's consumingStreamContext marks the DML window during which reads register;
+    // the window opens in SQLCommandVisitor.visitDmlStatement so EVERY execution path (top-level statement,
     // procedural block body, task body) marks it — not just the string entry point.
-    private boolean consumingStreamContext = false;
-    // Streams read by a CTAS source SELECT (atomic DDL — no transaction to register on); consumed once the
-    // CTAS table is created + populated (consumeCtasStreams), so a failed CTAS does not consume.
-    private final List<Stream> ctasStreamsRead = new ArrayList<>();
-    // Where the transaction a statement ended had begun, while that statement runs: a CTAS reads and consumes its
-    // streams up to there, as a read inside the transaction would (see beginEndedTransactionWindow); null otherwise.
-    private Long endedTransactionStart;
-    // The cut each stream a CTAS read under such a window ends at, consumed to it once the CTAS succeeds.
-    private final Map<Stream, StreamReadScope> ctasStreamScopes = new IdentityHashMap<>();
+    /** What each thread's running statement keeps (see {@link ExecutorThreadState}). */
+    private final ThreadLocal<ExecutorThreadState> threadStates = new EngineThreadLocal<ExecutorThreadState>() {
+        @Override
+        protected ExecutorThreadState initialValue() {
+            return new ExecutorThreadState();
+        }
+    };
+
+    private ExecutorThreadState threadState() {
+        return threadStates.get();
+    }
+
+    /**
+     * Waits until no other thread runs a statement on this engine, which is shutting down: those that run on past a
+     * while are canceled.
+     *
+     * @param graceMillis how long they may run on
+     * @param limitMillis how long to wait for the canceled ones after that
+     * @return whether none runs any more
+     */
+    public boolean awaitStatements(final long graceMillis, final long limitMillis) {
+        final StatementCancellation own = StatementCancellation.pinned();
+        final long began = System.nanoTime();
+        try {
+            return awaitStatements(own, began, graceMillis, limitMillis);
+        } finally {
+            cancelingStatements = false;
+        }
+    }
+
+    private boolean awaitStatements(final StatementCancellation own, final long began, final long graceMillis,
+                                    final long limitMillis) {
+        while (true) {
+            boolean running = false;
+            for (final StatementCancellation statement : runningStatements) {
+                running |= statement != own;
+            }
+            if (!running) {
+                return true;
+            }
+            final long waited = TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began);
+            if (waited >= graceMillis + limitMillis) {
+                return false;
+            }
+            if (waited >= graceMillis && !cancelingStatements) {
+                // Set first: a statement that begins now is canceled here or by itself.
+                cancelingStatements = true;
+                for (final StatementCancellation statement : runningStatements) {
+                    if (statement != own) {
+                        statement.cancel();
+                    }
+                }
+            }
+            try {
+                Thread.sleep(STATEMENT_POLL_MILLIS);
+            } catch (final InterruptedException interrupted) {
+                Thread.currentThread().interrupt();
+                return false;
+            }
+        }
+    }
+
     private TaskScheduler taskScheduler;
     private SecurityManager securityManager;
     private DatabaseEngine databaseEngine;
@@ -531,13 +635,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
     };
     /** Told where each top-level statement of a request of several begins and ends; see {@link StatementBoundaries}. */
-    private final ThreadLocal<StatementBoundaries> statementBoundaries = new ThreadLocal<StatementBoundaries>();
+    private final ThreadLocal<StatementBoundaries> statementBoundaries = new EngineThreadLocal<StatementBoundaries>();
     /** The plan of the last SELECT operand this thread planned, as text — see {@link #describeLastSelectPlan()}. */
     private final ThreadLocal<String> lastSelectPlan = new ThreadLocal<String>();
-    /** Set by WAL replay only; see {@link #setNextStatementInstant}. */
-    private Instant pendingStatementInstant;
-    /** What the last outermost statement called "now"; see {@link #currentStatementInstant}. */
-    private Instant lastStatementInstant;
     /** Guards {@link #ownSetAsideRoot}, {@link #ownStageRoot} and {@link #setAsideCleanup}. */
     private final Object setAsideLock = new Object();
     /** The engine's own directory its dropped objects' stages wait in, or null before one is set aside. */
@@ -557,6 +657,24 @@ public class QueryExecutor implements ImportLocalizer {
     private final S3PathResolver s3PathResolver;
     // Window-function query stage (partitioning, ranking/navigation/value/aggregate window fns, frames).
     private final WindowFunctionEvaluator windowEvaluator = new WindowFunctionEvaluator(this);
+    /** Refreshes a dynamic table by the change of its input (see {@link DynamicTableDeltaRefresher}). */
+    private final DynamicTableDeltaRefresher deltaRefresher;
+    /** How many times one refresh computes with the engine let go before it computes holding the engine. */
+    private static final int BESIDE_ATTEMPTS = 2;
+    /**
+     * Tells at DEBUG, for each refresh that computed with the engine let go, how long it held the engine to look,
+     * computed holding nothing, waited for the engine and held it to publish.
+     */
+    private static final Logger BESIDE_LOG = LoggerFactory.getLogger(RefreshAside.class);
+    private static final long NANOS_PER_MILLI = 1_000_000L;
+    /** Told of the refreshes that compute with the engine let go, or null (see {@link #listenToRefreshesBeside}). */
+    private volatile DynamicTableBesideListener besideListener;
+
+    /** From how many rows on a refresh by the whole query lets the engine go to write them out for the log. */
+    private static final int ROWS_WRITTEN_BESIDE = 1000;
+
+    /** Logs the refreshes of dynamic tables on an engine that keeps a write-ahead log. */
+    private final DynamicTableRefreshLog refreshLog;
     // The multi-table (alias) context in force while window functions / QUALIFY compute over the rows of a
     // JOIN. The window stage resolves each PARTITION BY / ORDER BY / argument expression through
     // evaluateExpression(expr, row, table), which builds a single-table evaluator; over joined rows an
@@ -564,7 +682,7 @@ public class QueryExecutor implements ImportLocalizer {
     // available here. A per-thread stack (never shared: SELECTs run under the engine read lock, so several
     // may evaluate at once) keeps it re-entrancy-safe for a subquery nested inside an ORDER BY / PARTITION key.
     private final ThreadLocal<Deque<Map<String, Table>>> windowAliasToTableStack =
-        new ThreadLocal<Deque<Map<String, Table>>>() {
+        new EngineThreadLocal<Deque<Map<String, Table>>>() {
             @Override
             protected Deque<Map<String, Table>> initialValue() {
                 return new ArrayDeque<>();
@@ -573,7 +691,7 @@ public class QueryExecutor implements ImportLocalizer {
     /** The relations the running LATERAL item's arguments read, typing the names they evaluate. */
     private final LateralArgumentTypes lateralArgumentTypes = new LateralArgumentTypes();
     private final ThreadLocal<Deque<List<Table>>> windowAllTablesStack =
-        new ThreadLocal<Deque<List<Table>>>() {
+        new EngineThreadLocal<Deque<List<Table>>>() {
             @Override
             protected Deque<List<Table>> initialValue() {
                 return new ArrayDeque<>();
@@ -581,9 +699,14 @@ public class QueryExecutor implements ImportLocalizer {
         };
     // The statistics bound of the SELECT clause executing on this thread (see CountStatisticsBound),
     // per thread like the stacks above; executeSingleSelect scopes it to its own clause.
-    private final ThreadLocal<CountStatisticsBound> statisticsBound = new ThreadLocal<>();
+    private final ThreadLocal<CountStatisticsBound> statisticsBound = new EngineThreadLocal<>();
+    /**
+     * The column statistics already drawn while a statement computes its rows over tables it does not write until
+     * every row is computed, by table and column; null outside such a stretch (see {@link #holdColumnStatistics}).
+     */
+    private final ThreadLocal<Map<String, ValueRange[]>> heldColumnStatistics = new EngineThreadLocal<>();
     /** The relations of the clause being judged, which a call's arguments are typed over (see callChoosesAggregate). */
-    private final ThreadLocal<CallTypingScope> callTypingScope = new ThreadLocal<>();
+    private final ThreadLocal<CallTypingScope> callTypingScope = new EngineThreadLocal<>();
     // PIVOT / UNPIVOT query stage (row<->column transforms).
     private final PivotUnpivotExecutor pivotExecutor = new PivotUnpivotExecutor(this);
     // COPY subsystem: COPY INTO <table> load, COPY INTO <stage> unload, VALIDATION_MODE, transformations,
@@ -602,35 +725,49 @@ public class QueryExecutor implements ImportLocalizer {
     // UPDATE / DELETE write-path query stage (plain + UPDATE…FROM / DELETE…USING + deferred-apply variants).
     private final UpdateDeleteExecutor updateDeleteExecutor = new UpdateDeleteExecutor(this);
 
-    // Parsed scripts keyed by SQL text. Correlated subqueries re-run the same SQL once per outer row,
-    // so caching the (immutable, read-only re-walked) parse tree turns N re-parses into one; top-level
-    // execute() also flows through here, so repeated identical statements parse once. Bounded (LRU +
-    // max-size guard) so a bulk load issuing thousands of distinct multi-row INSERTs can't grow it
-    // without limit — ANTLR trees run ~100x their source text. See BoundedParseCache.
+    /** The characters the texts over a statement cache's key cap may hold together in it. */
+    private static final long LARGE_TEXT_BUDGET = 1L << 19;
+
     /** The parsed scripts found to call nothing over a bare star under DISTINCT (see DistinctStarCalls). */
     private static final Map<ParseTree, Boolean> STAR_JUDGED =
         Collections.synchronizedMap(new WeakHashMap<ParseTree, Boolean>());
 
+    // Parsed scripts keyed by SQL text. Correlated subqueries re-run the same SQL once per outer row,
+    // so caching the (immutable, read-only re-walked) parse tree turns N re-parses into one; top-level
+    // execute() also flows through here, so repeated identical statements parse once. Bounded (LRU +
+    // max-size guard) so a bulk load issuing thousands of distinct multi-row INSERTs can't grow it
+    // without limit — ANTLR trees run ~100x their source text. Texts over 4,096 characters share a budget of
+    // LARGE_TEXT_BUDGET characters of their own, so the several consumers of one large request (the read-only
+    // check, the abort and cancel scans, the run) parse it once. See BoundedParseCache.
     private static final BoundedParseCache<FrostlakeParser.SqlScriptContext> SCRIPT_CACHE =
-        new BoundedParseCache<>(256, 4096);
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
+    // The texts a speculative parse found no script in (see speculativeScript): a refused parse is the costly one,
+    // read a second time on a prediction cache of its own to place its fault, and the questions a CREATE asks of one
+    // body in turn would otherwise each pay for it.
+    private static final BoundedParseCache<Boolean> UNPARSEABLE_SCRIPTS =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
     // Caches whether a SQL-UDF body parses as a query statement (vs a bare scalar expression), so the
     // classifying parse — and its throw for expression bodies — happens once per distinct body, not per row.
-    private static final BoundedParseCache<Boolean> QUERY_BODY_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<Boolean> QUERY_BODY_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     /**
      * Whether a text is one scripting block, by the text: a SQL function's body is asked on every call, and a body
      * that is no block - an expression - never parses as a script, so the answer was a failed parse each time.
      */
-    private static final BoundedParseCache<Boolean> BLOCK_BODY_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<Boolean> BLOCK_BODY_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     /** A body written without a block as the block it runs in, by the text; the empty text for a body that has none. */
-    private static final BoundedParseCache<String> BLOCKLESS_BODY_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<String> BLOCKLESS_BODY_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     /** Whether a text's first token opens a scripting block, by the text, for the same callers. */
-    private static final BoundedParseCache<Boolean> BLOCK_OPENING_CACHE = new BoundedParseCache<>(256, 4096);
+    private static final BoundedParseCache<Boolean> BLOCK_OPENING_CACHE =
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
     // A view's, a materialized view's or a dynamic table's body parses once, however many statements read it.
     private static final BoundedParseCache<FrostlakeParser.SelectStatementContext> SELECT_CACHE =
-        new BoundedParseCache<>(256, 4096);
+        new BoundedParseCache<>(256, 4096, LARGE_TEXT_BUDGET);
 
     public QueryExecutor(final Catalog catalog, final StorageEngine storageEngine,
                         final FunctionRegistry functionRegistry, final TransactionManager transactionManager,
@@ -639,8 +776,15 @@ public class QueryExecutor implements ImportLocalizer {
         this.storageEngine = storageEngine;
         this.functionRegistry = functionRegistry;
         this.transactionManager = transactionManager;
+        this.deltaRefresher = new DynamicTableDeltaRefresher(this, catalog, storageEngine, functionRegistry,
+            transactionManager);
+        this.refreshLog = new DynamicTableRefreshLog(storageEngine);
         this.deferredApply = config != null && config.isDeferredApply();
         this.enforceTypes = config != null && config.isEnforceTypes();
+        if (config != null) {
+            // Read here to refuse a value that is none as the engine starts.
+            config.isCorrelatedSubqueriesRestricted();
+        }
         this.engineConfig = config;
         this.s3PathResolver = config != null ? new S3PathResolver(config) : null;
         this.systemViews = new SystemViews(catalog, storageEngine);
@@ -694,7 +838,8 @@ public class QueryExecutor implements ImportLocalizer {
         this.visitor = new SQLCommandVisitor(catalog, this);
         this.resultCache = new QueryResultCache(
             config != null ? config.getQueryResultCacheSize() : 100,
-            config != null ? config.getQueryResultCacheCells() : QueryResultCache.DEFAULT_MAX_CACHED_CELLS);
+            config != null ? config.getQueryResultCacheCells() : QueryResultCache.DEFAULT_MAX_CACHED_CELLS,
+            config != null ? config.getQueryResultCacheBytes() : Long.MAX_VALUE);
         this.resultCache.ownResultsBy(new ResultUser() {
             @Override
             public String currentUser() {
@@ -721,7 +866,16 @@ public class QueryExecutor implements ImportLocalizer {
         }));
         // INFORMATION_SCHEMA.QUERY_HISTORY is a TABLE FUNCTION in Snowflake (the bare-object form
         // does not exist there, live-verified); registered here because it needs the tracker.
-        functionRegistry.registerTableFunction(new QueryHistoryFunction(queryHistoryTracker));
+        // Each lists the statements the caller sees alone.
+        final QueryHistorySight historySight = new QueryHistorySight() {
+            @Override
+            public boolean sees(final QueryHistory statement) {
+                return securityManager == null
+                    || securityManager.seesQuery(statement.getUser(), statement.getWarehouse());
+            }
+        };
+        functionRegistry.registerTableFunction(
+            new QueryHistoryFunction(queryHistoryTracker, QueryHistoryScope.ALL, null, historySight));
         // The scoped listings default to the CALLER's session, user and warehouse, read as each call runs.
         final QueryHistoryScopeDefaults callerScope = new QueryHistoryScopeDefaults() {
             @Override
@@ -740,11 +894,11 @@ public class QueryExecutor implements ImportLocalizer {
             }
         };
         functionRegistry.registerTableFunction(
-            new QueryHistoryFunction(queryHistoryTracker, QueryHistoryScope.SESSION, callerScope));
+            new QueryHistoryFunction(queryHistoryTracker, QueryHistoryScope.SESSION, callerScope, historySight));
         functionRegistry.registerTableFunction(
-            new QueryHistoryFunction(queryHistoryTracker, QueryHistoryScope.USER, callerScope));
+            new QueryHistoryFunction(queryHistoryTracker, QueryHistoryScope.USER, callerScope, historySight));
         functionRegistry.registerTableFunction(
-            new QueryHistoryFunction(queryHistoryTracker, QueryHistoryScope.WAREHOUSE, callerScope));
+            new QueryHistoryFunction(queryHistoryTracker, QueryHistoryScope.WAREHOUSE, callerScope, historySight));
         this.systemFunctionEvaluator = new SystemFunctionEvaluator(catalog, storageEngine, transactionManager,
             sessionDirectory, definitionOwnership());
 
@@ -757,6 +911,10 @@ public class QueryExecutor implements ImportLocalizer {
             @Override
             public ResultSet runQuery(final String sql) {
                 final String query = ToQueryText.requireQuery(sql);
+                if (EngineDemand.guarding()) {
+                    EngineDemand.running(EngineDemand.judgesTexts() ? EngineDemand.judged(sql) : query != null
+                        && ReadOnlyBodies.keepsCatalog(catalog, query, boundSessionSettings()));
+                }
                 if (query == null) {
                     // A CALL: while a plan is asked for nothing is carried out, and it answers no rows.
                     if (ExplainPlan.planning()) {
@@ -764,8 +922,12 @@ public class QueryExecutor implements ImportLocalizer {
                         shape.add(new ResultSetColumn("RESULT", VariantType.VARIANT));
                         return new ResultSet(shape, new ArrayList<>());
                     }
-                    final List<ResultSet> called = executeUnrecorded(sql);
-                    return called.isEmpty() ? null : called.get(called.size() - 1);
+                    return QueryTextAnswers.answer(sql, new ResultSetProvider() {
+                        @Override
+                        public ResultSet getResultSet() {
+                            return calledFromQuery(sql);
+                        }
+                    });
                 }
                 final List<ResultSet> results = executeUnrecorded(query);
                 return results.isEmpty() ? null : results.get(results.size() - 1);
@@ -880,6 +1042,7 @@ public class QueryExecutor implements ImportLocalizer {
     public void setSecurityManager(final SecurityManager securityManager) {
         this.securityManager = securityManager;
         showExecutor.setSecurityManager(securityManager);
+        systemFunctionEvaluator.setSecurityManager(securityManager);
     }
 
     void checkNotReadOnly() {
@@ -915,13 +1078,13 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * Refuses a CALL whose name reaches no routine, as compiling it does, without running it (see
-     * {@link SQLCommandVisitor#requireCalledRoutine}).
+     * Compiles a CALL without running it: its arguments, the name it calls, the procedure's arity and argument types
+     * (see {@link SQLCommandVisitor#compileCall}).
      *
      * @param call the CALL as written
      */
-    public void requireCalledRoutine(final FrostlakeParser.CallStatementContext call) {
-        visitor.requireCalledRoutine(call);
+    public void compileCall(final FrostlakeParser.CallStatementContext call) {
+        visitor.compileCall(call);
     }
 
     /** Whether the body of a procedure that runs with its owner's rights is executing. */
@@ -1130,6 +1293,8 @@ public class QueryExecutor implements ImportLocalizer {
         if (outermost) {
             // The subqueries an earlier statement compiled say nothing about this one's.
             ProjectionLineage.forgetSubqueries();
+            // A transaction the thread ran in that another thread ended since is none of this statement's.
+            transactionManager.dropEndedBinding();
         }
         if (!outermost) {
             // A statement a block or a procedure runs is where its outermost statement's timeout or cancel ends it.
@@ -1139,12 +1304,23 @@ public class QueryExecutor implements ImportLocalizer {
         // The outermost statement's timeout and cancel are pinned with its clock (see StatementCancellation).
         final StatementCancellation displacedCancellation = outermost
             ? StatementCancellation.begin(statementTimeoutSeconds(), boundSessionSettings()) : null;
+        final StatementCancellation started = outermost ? StatementCancellation.pinned() : null;
+        if (started != null) {
+            runningStatements.add(started);
+            if (cancelingStatements) {
+                started.cancel();
+            }
+        }
+        if (outermost && (databaseEngine == null || !databaseEngine.replays())) {
+            // The heap's guard may stop it, but none the log replays: what it changed was committed.
+            StatementCancellation.guard(getEngineConfig());
+        }
         // So is its memory budget (see QueryMemory).
         final QueryMemory displacedMemory = outermost ? QueryMemory.begin(getEngineConfig()) : null;
         // Read the clock ONCE for this statement, and only for the outermost one: Snowflake's
         // CURRENT_TIMESTAMP is statement-stable, so every row and every nested call inside a procedural
         // block sees the same instant. See StatementClock.
-        final Instant displacedInstant = outermost ? StatementClock.pin(pendingStatementInstant) : null;
+        final Instant displacedInstant = outermost ? StatementClock.pin(threadState().pendingStatementInstant) : null;
         if (outermost) {
             // Its tokens are drawn from its start alone, the first draw first (see StatementTokens.restart).
             StatementTokens.restart();
@@ -1168,8 +1344,6 @@ public class QueryExecutor implements ImportLocalizer {
         // And its input formats, which every reading of text as a date, a time or a timestamp follows.
         final Map<String, String> displacedInputs = outermost
             ? SessionInputFormats.pin(sessionFormats(SessionInputFormats.names())) : null;
-        // And the tables it reads only as they were at a point, whose statistics are that version's.
-        final Map<String, Object> displacedReads = outermost ? TimeTravelReads.begin() : null;
         // So does the role a missing-object refusal addresses, with the account its hint may name.
         final SessionRole displacedRole = outermost ? SessionRole.pin(
             securityManager == null ? null : securityManager.getSessionContext(),
@@ -1184,9 +1358,9 @@ public class QueryExecutor implements ImportLocalizer {
             // which point the pin has been released, and reading the clock again there would log the
             // commit time instead of the statement's. What is logged is the statement's START, which carries
             // its place in its millisecond, so the replay derives the same tokens (see StatementClock).
-            lastStatementInstant = StatementClock.statementStart();
+            threadState().lastStatementInstant = StatementClock.statementStart();
         }
-        pendingStatementInstant = null;
+        threadState().pendingStatementInstant = null;
         // A statement a block or a procedure runs records apart from the one running it, so one that commits work in
         // a session of its own can go to the write-ahead log by itself (see ApartRecording).
         final ApartRecording apart = outermost ? null : beginApartRecording(sql);
@@ -1206,7 +1380,7 @@ public class QueryExecutor implements ImportLocalizer {
             }
             if (outermost) {
                 // Read again before the pin goes: a statement that read the time may have moved past a commit.
-                lastStatementInstant = StatementClock.statementStart();
+                threadState().lastStatementInstant = StatementClock.statementStart();
                 StatementClock.restore(displacedInstant);
                 SessionZone.restore(displacedZone);
                 SessionTimestampMapping.restore(displacedMapping);
@@ -1214,8 +1388,10 @@ public class QueryExecutor implements ImportLocalizer {
                 SessionNullOrdering.restore(displacedNulls);
                 SessionOutputFormats.restore(displacedFormats);
                 SessionInputFormats.restore(displacedInputs);
-                TimeTravelReads.end(displacedReads);
                 SessionRole.restore(displacedRole);
+                if (started != null) {
+                    runningStatements.remove(started);
+                }
                 StatementCancellation.end(displacedCancellation);
                 QueryMemory.end(displacedMemory);
             }
@@ -1433,7 +1609,8 @@ public class QueryExecutor implements ImportLocalizer {
         final long session = sessionTimeoutSeconds();
         final String current = catalog.getCurrentWarehouse();
         final Warehouse warehouse = current == null ? null : catalog.getWarehouse(current);
-        final long held = warehouse == null ? 0L : warehouse.getStatementTimeoutSeconds();
+        final long held = warehouse == null ? 0L : warehouse.isInteractive()
+            ? InteractiveWarehouses.statementTimeoutSeconds(warehouse, this) : warehouse.getStatementTimeoutSeconds();
         if (held <= 0) {
             return session;
         }
@@ -1527,7 +1704,7 @@ public class QueryExecutor implements ImportLocalizer {
      * Consumed by the next {@link #execute}; null means read the wall clock, which is every normal call.
      */
     public void setNextStatementInstant(final Instant instant) {
-        this.pendingStatementInstant = instant;
+        threadState().pendingStatementInstant = instant;
     }
 
     /**
@@ -1535,7 +1712,16 @@ public class QueryExecutor implements ImportLocalizer {
      * Read after execution — at commit — so it is the remembered value, not a fresh clock reading.
      */
     public Instant currentStatementInstant() {
-        return lastStatementInstant != null ? lastStatementInstant : StatementClock.instant();
+        return threadState().lastStatementInstant != null ? threadState().lastStatementInstant : StatementClock.instant();
+    }
+
+    /** Whether a text is one statement that runs a task or an alert (see {@link WalStatementKinds#runsTaskOrAlert}). */
+    public boolean runsTaskOrAlert(final String sql) {
+        try {
+            return WalStatementKinds.runsTaskOrAlert(parseScript(sql, true));
+        } catch (final RuntimeException unparseable) {
+            return false;
+        }
     }
 
     public boolean isDurableStatement(final String sql) {
@@ -1564,7 +1750,7 @@ public class QueryExecutor implements ImportLocalizer {
     // Parse a SQL script to a parse tree, caching by text. The tree is immutable and re-walking it is
     // read-only, so reuse across executions (and concurrent sessions) is safe; only successfully-parsed
     // SQL is cached, so syntax errors still surface every call.
-    private FrostlakeParser.SqlScriptContext parseScript(final String sql) {
+    FrostlakeParser.SqlScriptContext parseScript(final String sql) {
         FrostlakeParser.SqlScriptContext script;
         try {
             script = parseScript(sql, false, !visitor.getProceduralExecutor().isExecutingBlock());
@@ -1631,7 +1817,7 @@ public class QueryExecutor implements ImportLocalizer {
         long total = 0;
         for (final String table : tables) {
             final TableStorage storage = storageEngine.hasTable(table) ? storageEngine.getTableStorage(table) : null;
-            total += (storage != null ? storage.getRowCount() : 0) + pending.rowDelta(table);
+            total += (storage != null ? storage.rowCountNow() : 0) + pending.rowDelta(table);
         }
         return total;
     }
@@ -1644,7 +1830,7 @@ public class QueryExecutor implements ImportLocalizer {
         final Set<TableStorage> stored = storageEngine.takeWrittenTables();
         long total = 0;
         for (final TableStorage table : stored) {
-            total += table.getRowCount();
+            total += table.rowCountNow();
         }
         final Transaction open = transactionManager.getCurrentTransaction();
         final Set<String> pending = open == null ? Collections.<String>emptySet()
@@ -1676,9 +1862,10 @@ public class QueryExecutor implements ImportLocalizer {
      * completed.
      *
      * @param statement the statement
+     * @param produced  whether the statement answered a row
      * @return whether the statistics answered it
      */
-    boolean answeredFromStatistics(final FrostlakeParser.StatementContext statement) {
+    boolean answeredFromStatistics(final FrostlakeParser.StatementContext statement, final boolean produced) {
         final CountStatisticsBound bound = lastRunBound.get();
         lastRunBound.remove();
         final FrostlakeParser.SelectStatementContext query = StatementHistoryCells.outermostQuery(statement);
@@ -1690,7 +1877,7 @@ public class QueryExecutor implements ImportLocalizer {
             level = level.selectOperand().get(0).selectStatement();
         }
         return level.selectOperand().size() == 1 && level.selectOperand().get(0).selectClause() == bound.clause()
-            && bound.answersFromStatistics();
+            && bound.answersFromStatistics(produced);
     }
 
     /**
@@ -1972,13 +2159,8 @@ public class QueryExecutor implements ImportLocalizer {
      * A subquery's text is a statement of its own, so its shape can be read without running it.
      */
     public FrostlakeParser.SelectStatementContext subqueryStatement(final String sql) {
-        final FrostlakeParser.SqlScriptContext tree;
-        try {
-            tree = parseScript(sql, true);
-        } catch (final RuntimeException unparseable) {
-            return null;
-        }
-        if (tree.flowChain().isEmpty() || tree.flowChain().get(0).statement().isEmpty()) {
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null || tree.flowChain().isEmpty() || tree.flowChain().get(0).statement().isEmpty()) {
             return null;
         }
         final FrostlakeParser.QueryStatementContext query =
@@ -2030,6 +2212,18 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * Whether a set operation may answer NULL by its rule over its branches (see NullableAntiJoins): over an
+     * {@code nn.k} declared nullable that holds no NULL, {@code SELECT k FROM nn UNION ALL SELECT 1::INT} may, two
+     * constants do not.
+     *
+     * @param query the set operation, reading nothing of an outer row
+     * @return whether it may
+     */
+    public boolean setOperationMayAnswerNull(final FrostlakeParser.SelectStatementContext query) {
+        return new NullableAntiJoins(this, null, null).answersNull(query);
+    }
+
+    /**
      * Enters the mode in which a catalog column answers NULL by what its rows hold, as the account's statistics
      * tell it, rather than by its declaration (see HeldNullReading).
      *
@@ -2049,17 +2243,26 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * The rows a catalog table's storage holds right now, by its storage key, or -1 when there is none: a
-     * metadata question, as live's planner asks it before any row is read.
+     * The rows a relation's table holds as the statement reads them (see {@link #baseTableRowCount}), or -1 where that
+     * is not known: a metadata question, as live's planner asks it before any row is read.
+     *
+     * @param owner the relation, as the FROM clause resolved it, or null
+     * @return the count, or -1
      */
-    public long storedRowCount(final String storageKey) {
-        if (storageKey == null || !storageEngine.hasTable(storageKey)) {
+    public long storedRowCount(final Table owner) {
+        if (owner == null || !owner.isCatalogResident() || StatementReadSet.liveRowsForbidden()) {
+            // A refresh that computes from rows taken earlier reads its names as those rows: none of them reaches
+            // a table's storage as it stands.
             return -1;
         }
-        return storageEngine.getTableStorage(storageKey).getRowCount();
+        final Long rows = baseTableRowCount(owner);
+        return rows == null ? -1 : rows.longValue();
     }
 
-    /** {@link #storedRowCount} for a table named as a query writes it, or -1 when the name reaches no storage. */
+    /**
+     * The rows the storage of a table named as a query writes it holds right now, whoever may read them: what a stream
+     * over it answers of its data by. -1 when the name reaches no storage.
+     */
     public long storedRowCountOf(final String writtenName) {
         final String key;
         try {
@@ -2067,7 +2270,82 @@ public class QueryExecutor implements ImportLocalizer {
         } catch (final RuntimeException unresolvable) {
             return -1;
         }
-        return storedRowCount(key);
+        return key == null || !storageEngine.hasTable(key) || StatementReadSet.liveRowsForbidden() ? -1
+            : storageEngine.getTableStorage(key).getRowCount();
+    }
+
+    /**
+     * The catalog table a FROM item names, as the item reads it, for what its rows tell the plan: at the item's AT or
+     * BEFORE point, or at that of the view being read. Null for a name that reaches no table, one a common table
+     * expression takes, and a CHANGES clause, which reads no table's rows.
+     *
+     * @param source the FROM item's source
+     * @return the table, or null
+     */
+    public Table statisticsTable(final FrostlakeParser.TableSourceContext source) {
+        if (source == null || source.tableQualifiedName() == null) {
+            return null;
+        }
+        final FrostlakeParser.TableQualifiedNameContext name = source.tableQualifiedName();
+        if (namesCte(name)) {
+            return null;
+        }
+        try {
+            final String written = SqlIdentifiers.canonicalText(name.getText());
+            final Table named = catalog.resolveTable(written);
+            if (named == null || !named.isCatalogResident()) {
+                return named;
+            }
+            final String key = getFullyQualifiedTableName(written);
+            named.setQualifiedName(key);
+            final FrostlakeParser.TimeTravelClauseContext travel = source.timeTravelClause();
+            if (travel == null) {
+                final RowsAtPoint version = versionOf(named);
+                return version == null ? named : named.readAs(version);
+            }
+            return travel.changesClause() != null ? null
+                : tableAtTravelPoint(named, storageEngine.getTableStorage(key), key, null, travel).table;
+        } catch (final RuntimeException notATable) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether a policy of a view's own stands between its body's rows and its reader: a row access policy, or a
+     * masking policy on one of its columns. What the tables beneath it hold is then no fact of what the view hands
+     * out.
+     *
+     * @param view the view, or null
+     * @return whether it reads through one
+     */
+    boolean readsThroughPolicies(final View view) {
+        if (view == null) {
+            return false;
+        }
+        if (view.hasRowAccessPolicy() || catalog.isTagMaskingInUse()) {
+            return true;   // a tag that carries a masking policy may reach any column
+        }
+        if (view.hasResolvedColumns()) {
+            for (final TableColumn column : view.getResolvedColumns()) {
+                if (column.hasMaskingPolicy()) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a name written in a FROM reads a common table expression, of its own query or of a query around it. */
+    boolean namesCte(final FrostlakeParser.TableQualifiedNameContext name) {
+        if (!name.namePart().isEmpty()) {
+            return false;
+        }
+        final String part = ParseTreeText.getQualifiedName(name);
+        if (DerivedRelationPins.cteNamed(name, part) != null) {
+            return true;
+        }
+        final Map<String, ResultSet> ctes = getCurrentCteContext();
+        return ctes != null && ctes.containsKey(part);
     }
 
     /**
@@ -2208,8 +2486,11 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null) {
             return null;
         }
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null) {
+            return null;
+        }
         try {
-            final FrostlakeParser.SqlScriptContext tree = parseScript(sql, true);
             final boolean isQuery = !tree.flowChain().isEmpty()
                 && tree.flowChain().get(0).statement().get(0).queryStatement() != null;
             return isQuery ? tree : null;
@@ -2307,6 +2588,22 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * The one item of a query that selects it from a relation and has no other clause but a WHERE.
+     *
+     * @param sql the query
+     * @return the item parsed, or null for any other query
+     */
+    public Expression plainItemOverRelation(final String sql) {
+        final FrostlakeParser.SqlScriptContext script = queryStatementOf(sql);
+        if (script == null) {
+            return null;
+        }
+        final FrostlakeParser.ExpressionContext item = SelectItemAccessors.plainItem(
+            script.flowChain().get(0).statement().get(0).queryStatement().selectStatement(), true);
+        return item == null ? null : ExpressionEvaluator.parse(getOriginalText(item));
+    }
+
+    /**
      * {@code sql} parsed as a script, or null when it does not parse.
      *
      * @param sql the text
@@ -2316,9 +2613,28 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null) {
             return null;
         }
+        return speculativeScript(sql);
+    }
+
+    /**
+     * {@code sql} parsed as a script for a question that wants only the tree - does the text parse, and as what - or
+     * null when it does not parse. A text that does not parse is remembered and not parsed again: whether a text
+     * parses is a matter of the text alone, as the cache of parsed scripts already holds (see parseScriptAsWritten).
+     * A statement canceled while the text was being read says nothing about the text and is not remembered.
+     *
+     * @param sql the text
+     * @return the parse tree, or null
+     */
+    private static FrostlakeParser.SqlScriptContext speculativeScript(final String sql) {
+        if (UNPARSEABLE_SCRIPTS.get(sql) != null) {
+            return null;
+        }
         try {
             return parseScript(sql, true);
+        } catch (final StatementCanceledException canceled) {
+            return null;
         } catch (final RuntimeException notAScript) {
+            UNPARSEABLE_SCRIPTS.put(sql, Boolean.TRUE);
             return null;
         }
     }
@@ -2402,15 +2718,15 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null) {
             return 0;
         }
-        try {
-            int count = 0;
-            for (final FrostlakeParser.FlowChainContext chain : parseScript(sql, true).flowChain()) {
-                count += chain.statement().size();
-            }
-            return count;
-        } catch (final RuntimeException doesNotParse) {
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null) {
             return 0;
         }
+        int count = 0;
+        for (final FrostlakeParser.FlowChainContext chain : tree.flowChain()) {
+            count += chain.statement().size();
+        }
+        return count;
     }
 
     /**
@@ -2540,8 +2856,11 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null || sql.trim().isEmpty()) {
             return null;
         }
+        final FrostlakeParser.SqlScriptContext tree = speculativeScript(sql);
+        if (tree == null) {
+            return null;   // does not even parse → certainly not a block
+        }
         try {
-            final FrostlakeParser.SqlScriptContext tree = parseScript(sql, true);
             if (tree.flowChain().size() != 1) {
                 return null;
             }
@@ -2571,12 +2890,7 @@ public class QueryExecutor implements ImportLocalizer {
         if (sql == null || sql.trim().isEmpty()) {
             return false;
         }
-        try {
-            parseScript(sql, true);
-            return true;
-        } catch (final RuntimeException doesNotParse) {
-            return false;
-        }
+        return speculativeScript(sql) != null;
     }
 
     /**
@@ -2586,8 +2900,29 @@ public class QueryExecutor implements ImportLocalizer {
      * first: a text that will not parse is refused for its syntax whatever its count. The parse is the one running
      * the text would make, not a speculative one, so it names the fault running it would name.
      */
+    /**
+     * The calling thread's outermost statement is over: what the aggregate and window stages kept on the thread to
+     * answer it - facts keyed by its tables, its partitions' rows - is let go. A thread serving requests kept them
+     * until its next statement of the kind, and with them the tables and rows of statements long over.
+     */
+    public void releaseThreadCaches() {
+        groupByEvaluator.forgetStatementFacts();
+        windowEvaluator.resetPartitionOrderCache();
+    }
+
     public static void requireParses(final String sql) {
         parseScript(sql, false);
+    }
+
+    /**
+     * As {@link #requireParses}, answering the tree the text parses to, for a caller that reads a definition kept
+     * as text - a pipe's COPY - by its parse.
+     *
+     * @param sql the text
+     * @return its parse tree
+     */
+    public static FrostlakeParser.SqlScriptContext parsed(final String sql) {
+        return parseScript(sql, false);
     }
 
     /**
@@ -2616,13 +2951,10 @@ public class QueryExecutor implements ImportLocalizer {
     /**
      * Execute SQL with lateral context support (for correlated subqueries)
      */
-    /** Depth of correlated / lateral re-execution — non-zero while a subquery runs with an OUTER
-     *  context, whose names a plan-time scope walk cannot see (they resolve per row). */
-    private int lateralExecutionDepth;
 
     /** Whether a correlated / lateral re-execution is on the stack. */
     public boolean isInLateralExecution() {
-        return lateralExecutionDepth > 0;
+        return threadState().lateralExecutionDepth > 0;
     }
 
     /**
@@ -2644,7 +2976,7 @@ public class QueryExecutor implements ImportLocalizer {
     /** LOCK_TIMEOUT's default: twelve hours. */
     private static final long DEFAULT_LOCK_TIMEOUT_SECONDS = 43200L;
 
-    private final ThreadLocal<Map<String, Object[]>> compiledAborts = new ThreadLocal<Map<String, Object[]>>() {
+    private final ThreadLocal<Map<String, Object[]>> compiledAborts = new EngineThreadLocal<Map<String, Object[]>>() {
         @Override
         protected Map<String, Object[]> initialValue() {
             return new HashMap<String, Object[]>();
@@ -2733,6 +3065,94 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * Empties the transaction the running statement began of what the statement computed: the statement runs again
+     * in it (see OptimisticWrite), and waits in it where it waits for a lock. A statement inside a transaction that
+     * was open before it undoes itself through its savepoint instead.
+     *
+     * @param hadTransaction whether a transaction was open as the statement began
+     */
+    void dropComputedChanges(final boolean hadTransaction) {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        if (!hadTransaction && own != null) {
+            own.rollback();
+        }
+    }
+
+    /**
+     * A statement of a transaction that outlives it begins to compute beside other sessions' statements: from here
+     * on those sessions find what the transaction holds in its claims, since its write set moves (see
+     * Transaction#claimWritten).
+     */
+    void beginComputingInTransaction() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        final OptimisticWriteGate gate = OptimisticWrite.gate();
+        if (own == null || gate == null || gate.isExclusive()) {
+            return;
+        }
+        gate.holdDataShared();
+        try {
+            own.claimWritten(gate);
+        } finally {
+            gate.releaseDataShared();
+        }
+    }
+
+    /** Lets go of the claims of the running transaction on tables a statement that was undone had changed. */
+    void dropUnwrittenClaims() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        if (own != null && OptimisticWrite.gate() != null) {
+            own.dropUnwrittenClaims();
+        }
+    }
+
+    /**
+     * A statement that shares the engine holds the engine's data alone and has changes computed: each table it
+     * asked to find free before it wrote it is looked for again in the other sessions' open transactions, at a moment
+     * no other statement settles - two statements that computed beside each other both found the table free then.
+     * One of them finds it held here, and waits for the other and runs again (see TableLockGate). What the statement
+     * changed is its transaction's from here on, where the transaction outlives it. A table the statement never
+     * asked about - a plain INSERT's - is not looked for, as before.
+     */
+    void claimWrittenTables() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        final OptimisticWriteGate gate = OptimisticWrite.gate();
+        if (own == null || gate == null || !gate.isExclusive()) {
+            return;
+        }
+        for (final String[] required : threadState().requiredUnlocked) {
+            requireTableFree(required[0], required[1]);
+        }
+        // So is each stream it read without taking it: a transaction that took the stream meanwhile reads what this
+        // statement would consume, and the statement waits for it.
+        for (final RequiredStream required : threadState().requiredStreams) {
+            TableLockGate.requireStreamFree(transactionManager, required.getSession(), required.getStream(),
+                required.getResource(), required.getStream().getName());
+        }
+        if (own.isLasting()) {
+            for (final String written : own.getWriteSet().changedTables()) {
+                own.claim(written);
+            }
+        }
+    }
+
+    /**
+     * What tells the tables the running DML statement holds the rows of while it applies what it computed, and
+     * commits where its session commits each statement (see {@link TransactionManager#rowsToHold}).
+     *
+     * @return what tells them, or null where the statement has no transaction
+     */
+    RowsToHold rowsToHold() {
+        final Transaction own = transactionManager.getCurrentTransaction();
+        return own == null ? null : transactionManager.rowsToHold(own);
+    }
+
+    /** A DML statement begins, or begins again: it has asked for no table yet. */
+    void forgetRequiredTables() {
+        threadState().requiredUnlocked.clear();
+        threadState().requiredStreams.clear();
+    }
+
+    /**
      * Refuses to let the running statement write rows of a table another session's open transaction holds: the
      * statement is to wait for the holder and run again (see {@link TableLockGate}). A statement calls this only
      * once it knows it changes a row, and before it writes any.
@@ -2743,8 +3163,16 @@ public class QueryExecutor implements ImportLocalizer {
     public void requireTableUnlocked(final String fullyQualifiedName, final String tableName) {
         // A session's own temporary table is no other session's to hold.
         if (storageEngine.isOwnSessionTable(fullyQualifiedName)) {
+            TableLockGate.requireFreeOfOuter(transactionManager, fullyQualifiedName, tableName);
             return;
         }
+        if (OptimisticWrite.gate() != null) {
+            threadState().requiredUnlocked.add(new String[] {fullyQualifiedName, tableName});
+        }
+        requireTableFree(fullyQualifiedName, tableName);
+    }
+
+    private void requireTableFree(final String fullyQualifiedName, final String tableName) {
         final Long session = securityManager != null && securityManager.getSessionContext() != null
             ? Long.valueOf(securityManager.getSessionContext().getSessionNumber()) : null;
         TableLockGate.requireFree(transactionManager, session, fullyQualifiedName, tableName,
@@ -2763,8 +3191,17 @@ public class QueryExecutor implements ImportLocalizer {
     public void requireLoadUnheld(final Transaction loader, final String fullyQualifiedName, final String tableName) {
         final Long session = securityManager != null && securityManager.getSessionContext() != null
             ? Long.valueOf(securityManager.getSessionContext().getSessionNumber()) : null;
-        TableLockGate.requireLoadFree(transactionManager, loader, session, fullyQualifiedName, tableName,
-            storageEngine.sessionsHoldingTable(fullyQualifiedName));
+        try {
+            TableLockGate.requireLoadFree(transactionManager, loader, session, fullyQualifiedName, tableName,
+                storageEngine.sessionsHoldingTable(fullyQualifiedName));
+        } catch (final TableLockWait held) {
+            // The load's transaction begins here where the session has none open, as a waiting UPDATE's has begun by
+            // the time it waits: the wait is listed under it in SHOW LOCKS.
+            if (!transactionManager.hasActiveTransaction()) {
+                transactionManager.beginTransaction();
+            }
+            throw held;
+        }
     }
 
     /**
@@ -2775,22 +3212,62 @@ public class QueryExecutor implements ImportLocalizer {
      * @param waitingSince when this wait began ({@link System#nanoTime()})
      */
     public void awaitTableLock(final TableLockWait held, final long waitingSince) {
+        if (TableLockGate.sharesOnly() && ScriptedRequest.outermostLeaf()) {
+            // A statement of a request that runs beside others' and only shares the engine - one judged to reach no
+            // lock - would wait giving nothing up: the holder's COMMIT could not run until the timeout. It has
+            // changed nothing, and runs again from its start holding the engine alone, where it waits.
+            final Object running = StatementsHoldingRows.innermost();
+            if (running != null) {
+                throw EngineDemand.toWait(running);
+            }
+        }
         // The wait gives the engine up, and the statements other sessions run meanwhile share this executor: the
         // waiting request's block or procedure and its statement's start are set aside, so that those statements run
         // as their own and the request finds its own again when it holds the engine once more.
         final SuspendedProceduralState procedural = visitor.suspendProceduralState();
-        final Instant statementStart = lastStatementInstant;
+        final Instant statementStart = threadState().lastStatementInstant;
         final long began = System.nanoTime();
         try {
             awaitHolder(held, waitingSince);
         } finally {
             visitor.resumeProceduralState(procedural);
-            lastStatementInstant = statementStart;
+            threadState().lastStatementInstant = statementStart;
             // The wait is the running statement's blocked time, which QUERY_HISTORY lists apart from its execution
             // time: the innermost statement this thread runs that is listed under an ID of its own.
             final QueryHistory waiting = runningRows.get().peek();
             if (waiting != null) {
                 waiting.addBlockedTime(TimeUnit.NANOSECONDS.toMillis(System.nanoTime() - began));
+            }
+        }
+    }
+
+    /**
+     * Runs again a read a block makes outside a statement of its own - an expression's query, a cursor's as it opens
+     * - that met a stream another session's transaction holds: it waits for the holder and reads over what the
+     * holder left, as a query the block runs as a statement does (see TableLockGate#requireStreamFree), each holder
+     * it meets waited for LOCK_TIMEOUT on its own. A block that runs beside other sessions holds the engine alone
+     * from the wait to the answer, which the wait gives up: one that only shared it would keep the holder's COMMIT
+     * out for as long as it waited.
+     *
+     * @param first the holder the read met
+     * @param read  the read
+     * @return what it answers once nothing it reads is held
+     */
+    Object readOnceFree(final TableLockWait first, final ComputedStatement read) {
+        final ScriptedStep step = ScriptedRequest.carrying() ? ScriptedRequest.enter(ScriptedStep.ALONE) : null;
+        try {
+            TableLockWait held = first;
+            while (true) {
+                awaitTableLock(held, System.nanoTime());
+                try {
+                    return read.compute();
+                } catch (final TableLockWait again) {
+                    held = again;
+                }
+            }
+        } finally {
+            if (step != null) {
+                ScriptedRequest.leave(step, false);
             }
         }
     }
@@ -2897,7 +3374,7 @@ public class QueryExecutor implements ImportLocalizer {
 
     /** The handler states of the child statements running on this thread, by the row begun for each. */
     private final ThreadLocal<Map<QueryHistory, HandlerStateScope>> childHandlerStates =
-        new ThreadLocal<Map<QueryHistory, HandlerStateScope>>() {
+        new EngineThreadLocal<Map<QueryHistory, HandlerStateScope>>() {
             @Override
             protected Map<QueryHistory, HandlerStateScope> initialValue() {
                 return new IdentityHashMap<>();
@@ -2906,7 +3383,7 @@ public class QueryExecutor implements ImportLocalizer {
 
     /** What the child statements running on this thread began with, by the row begun for each. */
     private final ThreadLocal<Map<QueryHistory, ChildStatementStart>> childStarts =
-        new ThreadLocal<Map<QueryHistory, ChildStatementStart>>() {
+        new EngineThreadLocal<Map<QueryHistory, ChildStatementStart>>() {
             @Override
             protected Map<QueryHistory, ChildStatementStart> initialValue() {
                 return new IdentityHashMap<>();
@@ -2914,7 +3391,7 @@ public class QueryExecutor implements ImportLocalizer {
         };
 
     /** The rows of the recorded statements running on this thread, the innermost first (see listChildAs). */
-    private final ThreadLocal<Deque<QueryHistory>> runningRows = new ThreadLocal<Deque<QueryHistory>>() {
+    private final ThreadLocal<Deque<QueryHistory>> runningRows = new EngineThreadLocal<Deque<QueryHistory>>() {
         @Override
         protected Deque<QueryHistory> initialValue() {
             return new ArrayDeque<QueryHistory>();
@@ -2953,7 +3430,7 @@ public class QueryExecutor implements ImportLocalizer {
 
     /** The statements running rows are listed as (see listChildAs), by row. */
     private final ThreadLocal<Map<QueryHistory, FrostlakeParser.StatementContext>> listedStatements =
-        new ThreadLocal<Map<QueryHistory, FrostlakeParser.StatementContext>>() {
+        new EngineThreadLocal<Map<QueryHistory, FrostlakeParser.StatementContext>>() {
             @Override
             protected Map<QueryHistory, FrostlakeParser.StatementContext> initialValue() {
                 return new IdentityHashMap<QueryHistory, FrostlakeParser.StatementContext>();
@@ -2968,7 +3445,16 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /** The statistics bound of the select clause that ran last on this thread (see answeredFromStatistics). */
-    private final ThreadLocal<CountStatisticsBound> lastRunBound = new ThreadLocal<CountStatisticsBound>();
+    private final ThreadLocal<CountStatisticsBound> lastRunBound = new EngineThreadLocal<CountStatisticsBound>();
+
+    /**
+     * Lets go of the bound of the select clause that ran last on this thread. A statement that is no query never
+     * asks for it (see answeredFromStatistics), and the bound holds the rows its clause read - a load's whole batch,
+     * a dynamic table's rows - which the thread would keep until its next query.
+     */
+    void forgetRunBound() {
+        lastRunBound.remove();
+    }
 
     /**
      * Begins the QUERY_HISTORY row of a statement a script runs itself: a statement of a block, of an exception
@@ -3014,6 +3500,33 @@ public class QueryExecutor implements ImportLocalizer {
             open == null ? Collections.<String>emptySet() : open.getWriteSet().takeWrittenTables(), reserved,
             StatementCancellation.childRunningAs(reserved)));
         return row;
+    }
+
+    /**
+     * Lists a statement of a request of several statements in the query history while it runs: RUNNING, under its
+     * own text and kind and the query ID it ends with, newer than the request's own running row.
+     *
+     * @param row the row begun for it, or null when it is not recorded
+     */
+    private void listRunning(final QueryHistory row) {
+        if (row == null) {
+            return;
+        }
+        final ChildStatementStart start = childStarts.get().get(row);
+        if (start != null) {
+            row.setQueryId(start.reservedId());
+        }
+        queryHistoryTracker.begin(row);
+    }
+
+    /** Begins the row of one stage of a chain whose stages are recorded, else none. */
+    private QueryHistory beginStage(final boolean recorded, final FrostlakeParser.StatementContext stage) {
+        return recorded ? beginChildStatement(visitor.getOriginalText(stage), stage) : null;
+    }
+
+    /** The text a stage's row lists, or null for a stage that records none. */
+    private static String stageText(final QueryHistory row) {
+        return row == null ? null : row.getQueryText();
     }
 
     /**
@@ -3113,12 +3626,33 @@ public class QueryExecutor implements ImportLocalizer {
         this.ownSessionStatementSink = sink;
     }
 
+    /** What logged statements read of files, as the log keeps it. */
+    private final RecordedReads recordedReads = new RecordedReads();
+
+    /**
+     * What logged statements read of files, as the write-ahead log keeps it.
+     *
+     * @return the reads
+     */
+    public RecordedReads recordedReads() {
+        return recordedReads;
+    }
+
+    /**
+     * What a COPY into a table about to run reads, as the write-ahead log keeps it.
+     *
+     * @return the load, not begun
+     */
+    public CopyLoadReads copyLoadReads() {
+        return new CopyLoadReads(recordedReads);
+    }
+
     /** Where a load's purge keeps its files until a checkpoint holds the load, or null to delete them at once. */
     private PurgedFileHold purgedFileHold;
 
     /**
      * Wires where a load's purge keeps its files until a checkpoint holds the load: beside the engine's write-ahead
-     * log, which replays the load from its text.
+     * log, which replays a load it does not hold the rows of from its text.
      *
      * @param hold the hold, or null to delete purged files at once
      */
@@ -3147,6 +3681,16 @@ public class QueryExecutor implements ImportLocalizer {
         } else {
             runsLoggedApart.remove();
         }
+    }
+
+    /**
+     * Whether the statement this thread replays had its tasks' runs and alerts' evaluations logged apart, so that it
+     * runs none.
+     *
+     * @return true during such a replay
+     */
+    public boolean replaysRunsLoggedApart() {
+        return Boolean.TRUE.equals(runsLoggedApart.get());
     }
 
     /**
@@ -3204,6 +3748,84 @@ public class QueryExecutor implements ImportLocalizer {
             apart.rejoin();
         }
         if (apart.ranBefore() || ran && apart.isCompleted() && !logged) {
+            ranInOwnSession.set(Boolean.TRUE);
+        }
+    }
+
+    /**
+     * Starts recording a statement of a request that runs its statements beside other sessions' requests, on an
+     * engine that logs: the statement goes to the log where it ran rather than with the CALL or the block that
+     * carries it (see {@link OwnSessionStatementSink#logWhereItRan}). A statement no record of its own can carry -
+     * a block's own statement that may write, a query that reaches a write - owes a checkpoint instead.
+     *
+     * @param statement the statement
+     * @param step      what the request holds for it
+     * @return the recording, or null when the statement is not logged this way
+     */
+    ApartRecording beginScriptedRecording(final FrostlakeParser.StatementContext statement, final ScriptedStep step) {
+        if (ownSessionStatementSink == null || step == null || step == ScriptedStep.CARRIES
+                || !StatementResults.isRecording() || !ScriptedRequest.outermostLeaf()) {
+            return null;
+        }
+        final FrostlakeParser.ProceduralStatementContext procedural = statement.proceduralStatement();
+        final boolean carried = procedural == null ? WalStatementKinds.isDurable(statement)
+            : procedural.callStatement() != null;
+        // What a query or a block's expression before it read of a handler or a stage left no trace in the log.
+        CheckpointDebt.settle();
+        if (WalStatementKinds.runsTaskOrAlert(statement)) {
+            // The run logs its statements itself, or owes the checkpoint where it cannot.
+            return null;
+        }
+        if (carried && !WalStatementKinds.runsInOwnSession(statement)) {
+            // Its tokens and random values are its own, as its record's replay draws them.
+            StatementTokens.restart();
+            return ApartRecording.begin(takeRanInOwnSession(), StatementClock.instant());
+        }
+        if (carried || ScriptedStatements.changesWhatNoRecordCarries(statement, this)) {
+            CheckpointDebt.oweUnlogged();
+        }
+        return null;
+    }
+
+    /**
+     * Ends what {@link #beginScriptedRecording} began. A statement that completed is logged where it ran; one that
+     * failed left nothing, and what it recorded is the carrying statement's again.
+     *
+     * @param recording the recording
+     * @param statement the statement
+     * @param completed whether it completed
+     */
+    void endScriptedRecording(final ApartRecording recording, final FrostlakeParser.StatementContext statement,
+                              final boolean completed) {
+        final boolean ran = takeRanInOwnSession();
+        if (completed) {
+            recording.complete();
+        }
+        recording.end();
+        StatementTokens.restart();
+        final boolean readUnreplayable = CheckpointDebt.settle();
+        boolean logged = false;
+        if (completed) {
+            final String text = boundText(ParseTreeText.getOriginalText(statement));
+            logged = text != null && ownSessionStatementSink.logWhereItRan(text, recording);
+        }
+        if (logged && readUnreplayable) {
+            // Its record's replay would read other files, or call a handler again.
+            CheckpointDebt.oweUnlogged();
+        }
+        if (!logged) {
+            recording.rejoin();
+            if (completed) {
+                // Its work stands and no record carries it.
+                CheckpointDebt.oweUnlogged();
+            }
+        } else {
+            // A statement that commits as it ends commits here, while it still holds what it took: its record
+            // goes to the log with the commit, and a checkpoint another session writes falls before both or
+            // after both.
+            transactionManager.autocommitStatementEnd();
+        }
+        if (recording.ranBefore() || ran) {
             ranInOwnSession.set(Boolean.TRUE);
         }
     }
@@ -3364,11 +3986,11 @@ public class QueryExecutor implements ImportLocalizer {
         // Any other lateral run inside a subquery's compilation runs as it runs anywhere else.
         final boolean suspends = SubqueryCompilation.outerNames() != null && !SubqueryCompilation.compiles(lateralContext);
         final Map<String, Object> compiling = suspends ? SubqueryCompilation.begin(null) : null;
-        lateralExecutionDepth++;
+        threadState().lateralExecutionDepth++;
         try {
             return executeWithLateralContextInner(sql, lateralContext);
         } finally {
-            lateralExecutionDepth--;
+            threadState().lateralExecutionDepth--;
             if (suspends) {
                 SubqueryCompilation.end(compiling);
             }
@@ -3408,7 +4030,7 @@ public class QueryExecutor implements ImportLocalizer {
         // The statement the row is listed under; the tables it writes are counted from here.
         FrostlakeParser.StatementContext recordedStatement = null;
         if (queryHistory != null) {
-            storageEngine.takeWrittenRows();
+            storageEngine.forgetWrittenTables();
         }
         // A statement is listed in the query history while it runs, under the ID it ends with: the ID is
         // reserved here and taken by the request's statement - or, when it is several statements, by the request
@@ -3419,7 +4041,7 @@ public class QueryExecutor implements ImportLocalizer {
             queryHistoryTracker.begin(queryHistory);
             runningRows.get().push(queryHistory);
             // SYSTEM$CANCEL_QUERY finds the running statement by the ID it is listed under.
-            StatementCancellation.runningAs(reservedId[0]);
+            StatementCancellation.runningAs(reservedId[0], queryHistory.getUser(), queryHistory.getWarehouse());
         }
 
         try {
@@ -3479,15 +4101,25 @@ public class QueryExecutor implements ImportLocalizer {
             // Visit each flow chain (a chain is usually a single statement; with the ->> flow
             // operator it is several, executed in order — each stage may read a prior stage's
             // result via $n, and only the LAST stage's result is the chain's result).
+            final FrostlakeParser.FlowChainContext arrowChain = lateralContext == null
+                && executeReentryDepth.get()[0] == 1 ? ArrowInRequest.chainOf(tree, laterStatement != null) : null;
             for (final FrostlakeParser.FlowChainContext chainCtx : tree.flowChain()) {
-                final List<FrostlakeParser.StatementContext> stages = chainCtx.statement();
+                // Among several statements a chain is its first statement alone (see ArrowInRequest).
+                final List<FrostlakeParser.StatementContext> stages = chainCtx == arrowChain
+                    ? chainCtx.statement().subList(0, 1) : chainCtx.statement();
+                final String statementText = visitor.getOriginalText(chainCtx == arrowChain ? stages.get(0) : chainCtx);
+                if (stages.size() > 1) {
+                    // An interactive warehouse chains no statements with the flow operator (documented).
+                    InteractiveWarehouses.refuseIn(catalog, "->>");
+                }
                 // The statement actually run, kept for the status row built after the try below.
                 FrostlakeParser.StatementContext executedStatement = null;
-                final List<ResultSet> priorFlowResults = flowChainResults;
+                final List<ResultSet> priorFlowResults = threadState().flowChainResults;
                 // The row of one statement of a request of several, which it is listed under while it runs.
                 final String childText = ownsId
-                    ? BlockStatementText.of(chainCtx, visitor.getOriginalText(chainCtx)) : null;
+                    ? BlockStatementText.of(chainCtx == arrowChain ? stages.get(0) : chainCtx, statementText) : null;
                 QueryHistory childRow = ownsId ? beginChildStatement(childText, stages.get(stages.size() - 1)) : null;
+                listRunning(childRow);
                 final Object result;
                 // The statement a failure names: the stage being run, so a flow chain names its own.
                 FrostlakeParser.StatementContext failingStage = stages.get(stages.size() - 1);
@@ -3502,6 +4134,11 @@ public class QueryExecutor implements ImportLocalizer {
                 final boolean chained = stages.size() > 1 && lateralContext == null
                     && (depth == 1 || depth == ownChainDepth.get()[0]);
                 boolean stagesRunning = false;
+                // Each stage of a recorded chain is a child statement of the chain's: it takes a query ID and a row
+                // of its own as it completes, so LAST_QUERY_ID in a later stage names the stage before it, and the
+                // chain, which ends last, is named after its stages (live-verified).
+                final boolean recordsStages = chained && (recordsItself || childRow != null);
+                QueryHistory stageRow = null;
                 // Each stage of such a chain is a statement of its own (see StatementBoundaries#beginStage).
                 final StatementBoundaries stageBoundaries = chained ? statementBoundaries.get() : null;
                 WriteSetSavepoint stageSavepoint = null;
@@ -3537,7 +4174,7 @@ public class QueryExecutor implements ImportLocalizer {
                     }
                     stagesRunning = true;
                     if (stages.size() > 1) {
-                        flowChainResults = new ArrayList<>();
+                        threadState().flowChainResults = new ArrayList<>();
                         for (int stage = 0; stage < stages.size() - 1; stage++) {
                             failingStage = stages.get(stage);
                             final SourcePosition stageOrigin = chained
@@ -3546,6 +4183,7 @@ public class QueryExecutor implements ImportLocalizer {
                             if (stageBoundaries != null) {
                                 stageSavepoint = stageBoundaries.beginStage();
                             }
+                            stageRow = beginStage(recordsStages, failingStage);
                             try {
                                 stageResult = visitor.visit(stages.get(stage));
                             } finally {
@@ -3558,11 +4196,14 @@ public class QueryExecutor implements ImportLocalizer {
                                 stageSavepoint = null;
                             }
                             // A stage that answers no rows - a DDL statement - hands on its status row (live-verified).
-                            flowChainResults.add(stageResult instanceof ResultSet ? (ResultSet) stageResult
-                                : statusAnswer(stages.get(stage)));
+                            final ResultSet stageAnswer = stageResult instanceof ResultSet ? (ResultSet) stageResult
+                                : statusAnswer(stages.get(stage));
+                            completeChildStatement(stageRow, stageText(stageRow), stageAnswer);
+                            stageRow = null;
+                            threadState().flowChainResults.add(stageAnswer);
                             // Time-travel snapshots per stage, mirroring the per-statement behavior below.
                             if (lateralContext == null) {
-                                storageEngine.snapshotDirtyTables();
+                                snapshotWrittenTables();
                             }
                         }
                     }
@@ -3572,6 +4213,7 @@ public class QueryExecutor implements ImportLocalizer {
                     if (stageBoundaries != null) {
                         stageSavepoint = stageBoundaries.beginStage();
                     }
+                    stageRow = beginStage(recordsStages, stmtCtx);
                     // The conditional-DDL branch is per STATEMENT: whatever an earlier statement's
                     // handler reported must not leak into this one's status sentence.
                     ConditionalDdlOutcome.clear();
@@ -3622,6 +4264,8 @@ public class QueryExecutor implements ImportLocalizer {
                     if (stageBoundaries != null && stagesRunning) {
                         stageBoundaries.failStage(stageSavepoint, raised);
                     }
+                    failChildStatement(stageRow, stageText(stageRow), raised);
+                    stageRow = null;
                     final RuntimeException statementFailure = chained && stagesRunning
                         ? FlowChainFailure.wrapping(failingStage, raised, sql) : raised;
                     if (boundaries != null) {
@@ -3634,7 +4278,7 @@ public class QueryExecutor implements ImportLocalizer {
                     throw MultiStatementFailure.wrappingInRequest(tree, failingStage, statementFailure,
                         lateralContext == null, laterStatement != null);
                 } finally {
-                    flowChainResults = priorFlowResults;
+                    threadState().flowChainResults = priorFlowResults;
                     StatementHandlerStates.end(handlerStates);
                 }
                 // An anonymous block run as a statement answers one row even when it finished without a
@@ -3648,6 +4292,8 @@ public class QueryExecutor implements ImportLocalizer {
                         && !isProceduralControlFlow(tree)) {
                     final ResultSet status = statusAnswer(executedStatement);
                     results.add(status);
+                    completeChildStatement(stageRow, stageText(stageRow), status);
+                    stageRow = null;
                     // The status row is the statement's result like any other: RESULT_SCAN reads it under the
                     // statement's id, after a DDL, a SET, a USE or an ALTER SESSION as after a query. SQL the engine
                     // composes for itself is no statement and takes no id.
@@ -3673,6 +4319,8 @@ public class QueryExecutor implements ImportLocalizer {
                     && executedStatement.proceduralStatement().executeImmediateStatement() != null;
                 if (answer instanceof ResultSet) {
                     final ResultSet resultSet = (ResultSet) answer;
+                    completeChildStatement(stageRow, stageText(stageRow), resultSet);
+                    stageRow = null;
                     // Cache the result for RESULT_SCAN (only for non-correlated, recorded queries)
                     if (childRow != null) {
                         resultSet.markQueryId(completeChildStatement(childRow, childText, resultSet));
@@ -3703,12 +4351,16 @@ public class QueryExecutor implements ImportLocalizer {
 
                 // One time-travel snapshot per statement for any table it mutated (was per row → O(N^2)).
                 if (lateralContext == null) {
-                    storageEngine.snapshotDirtyTables();
+                    snapshotWrittenTables();
                 }
                 // A statement that answered nothing to hand out - one a block's flow runs - completes all the same.
+                completeChildStatement(stageRow, stageText(stageRow), null);
                 completeChildStatement(childRow, childText, null);
                 if (boundaries != null) {
-                    boundaries.complete(visitor.getOriginalText(chainCtx));
+                    boundaries.complete(statementText);
+                }
+                if (chainCtx == arrowChain) {
+                    throw ArrowInRequest.refusal(chainCtx);
                 }
             }
 
@@ -3815,7 +4467,7 @@ public class QueryExecutor implements ImportLocalizer {
                     lastTransactionId(), transactionManager, catalog);
                 queryHistoryTracker.addQuery(queryHistory);
             }
-            logger.error("Error executing SQL: {}", SecretLiteralMask.of(sql), e);
+            logFailure(sql, e);
             if (e instanceof ProceduralException) throw (ProceduralException) e;
             throw StatementErrors.propagate(e);
         } catch (final StackOverflowError overflow) {
@@ -3839,8 +4491,16 @@ public class QueryExecutor implements ImportLocalizer {
                 listedStatements.get().remove(queryHistory);
                 final Deque<QueryHistory> rows = runningRows.get();
                 while (!rows.isEmpty()) {
-                    if (rows.pop() == queryHistory) {
+                    final QueryHistory ended = rows.pop();
+                    if (ended == queryHistory) {
                         break;
+                    }
+                    // Left by an Error, which no handler that completes a child statement catches.
+                    queryHistoryTracker.end(ended);
+                    StatementHandlerStates.end(childHandlerStates.get().remove(ended));
+                    final ChildStatementStart start = childStarts.get().remove(ended);
+                    if (start != null) {
+                        StatementCancellation.childEnded(start.reservedId(), start.runningBefore());
                     }
                 }
                 queryHistoryTracker.end(queryHistory);
@@ -3977,8 +4637,8 @@ public class QueryExecutor implements ImportLocalizer {
         // A projection policy restricts the select list the USER sees; an inner select may project a
         // restricted column freely as long as the outermost one does not (live-verified), so the
         // statement's own select is remembered here and nowhere else.
-        final FrostlakeParser.SelectStatementContext outerSelect = outermostSelect;
-        outermostSelect = ctx;
+        final FrostlakeParser.SelectStatementContext outerSelect = threadState().outermostSelect;
+        threadState().outermostSelect = ctx;
         LateConstantRefusal.begin();
         try {
             final ResultSet selected = executeSelectFromContext(ctx, null);
@@ -3989,7 +4649,7 @@ public class QueryExecutor implements ImportLocalizer {
             throw sourceFaultAhead(ctx, LateConstantRefusal.ahead(refused));
         } finally {
             LateConstantRefusal.end();
-            outermostSelect = outerSelect;
+            threadState().outermostSelect = outerSelect;
         }
     }
 
@@ -4002,28 +4662,28 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the planned statement
      */
     PlannedQuery planSelectStatement(final FrostlakeParser.SelectStatementContext ctx) {
-        final FrostlakeParser.SelectStatementContext outerSelect = outermostSelect;
-        outermostSelect = ctx;
+        final FrostlakeParser.SelectStatementContext outerSelect = threadState().outermostSelect;
+        threadState().outermostSelect = ctx;
         try {
             final PlannedQuery planned = planSelectFromContext(ctx, null, null);
             return new PlannedQuery(planned.shape, planned.description) {
                 @Override
                 ResultSet run() {
-                    final FrostlakeParser.SelectStatementContext outer = outermostSelect;
-                    outermostSelect = ctx;
+                    final FrostlakeParser.SelectStatementContext outer = threadState().outermostSelect;
+                    threadState().outermostSelect = ctx;
                     try {
                         return planned.run();
                     } catch (final RuntimeException refused) {
                         throw sourceFaultAhead(ctx, refused);
                     } finally {
-                        outermostSelect = outer;
+                        threadState().outermostSelect = outer;
                     }
                 }
             };
         } catch (final RuntimeException refused) {
             throw sourceFaultAhead(ctx, refused);
         } finally {
-            outermostSelect = outerSelect;
+            threadState().outermostSelect = outerSelect;
         }
     }
 
@@ -4050,8 +4710,6 @@ public class QueryExecutor implements ImportLocalizer {
         return refused;
     }
 
-    /** The SELECT whose projection list is the statement's result — see the entry point above. */
-    private FrostlakeParser.SelectStatementContext outermostSelect;
 
     /**
      * Execute SELECT with pre-computed CTE results (for use in DML statements)
@@ -4073,12 +4731,27 @@ public class QueryExecutor implements ImportLocalizer {
      */
     ResultSet executeExportedSelect(final FrostlakeParser.SelectStatementContext ctx,
                                     final Map<String, ResultSet> cteResults) {
-        final FrostlakeParser.SelectStatementContext outerSelect = outermostSelect;
-        outermostSelect = ctx;
+        final FrostlakeParser.SelectStatementContext outerSelect = threadState().outermostSelect;
+        threadState().outermostSelect = ctx;
         try {
             return executeSelectFromContextWithCTEs(ctx, null, cteResults);
         } finally {
-            outermostSelect = outerSelect;
+            threadState().outermostSelect = outerSelect;
+        }
+    }
+
+    /**
+     * Plans the select a MATCH_RECOGNIZE reads its input by. The rows a pattern matches are the relation's no more, so
+     * no aggregation policy guards them.
+     */
+    PlannedQuery planPatternInput(final FrostlakeParser.SelectStatementContext input,
+                                  final Map<String, Object> lateralContext, final Map<String, ResultSet> cteResults) {
+        final FrostlakeParser.SelectClauseContext outer = threadState().unpolicedSelect;
+        threadState().unpolicedSelect = input.selectOperand(0).selectClause();
+        try {
+            return planSelectFromContext(input, lateralContext, cteResults);
+        } finally {
+            threadState().unpolicedSelect = outer;
         }
     }
 
@@ -4091,17 +4764,31 @@ public class QueryExecutor implements ImportLocalizer {
      * @param cteResults     CTEs already computed by the statement around this one, or null
      * @return the planned query
      */
-    PlannedQuery planSelectFromContext(final FrostlakeParser.SelectStatementContext ctx,
+    PlannedQuery planSelectFromContext(final FrostlakeParser.SelectStatementContext written,
                                        final Map<String, Object> lateralContext,
                                        final Map<String, ResultSet> cteResults) {
+        // A relation's own column names stay readable behind its alias column list (see AliasListReferences).
+        final FrostlakeParser.SelectStatementContext ctx = AliasListReferences.read(written,
+            cteResults != null ? cteResults : getCurrentCteContext(), this);
+        if (ctx != written) {
+            final FrostlakeParser.SelectStatementContext outermost = threadState().outermostSelect;
+            if (outermost == written) {
+                threadState().outermostSelect = ctx;
+            }
+            try {
+                return planSelectFromContext(ctx, lateralContext, cteResults);
+            } finally {
+                threadState().outermostSelect = outermost;
+            }
+        }
         if (lateralContext == null) {
             return planSelectFromContextInner(ctx, null, cteResults);
         }
-        lateralExecutionDepth++;
+        threadState().lateralExecutionDepth++;
         try {
             return planSelectFromContextInner(ctx, lateralContext, cteResults);
         } finally {
-            lateralExecutionDepth--;
+            threadState().lateralExecutionDepth--;
         }
     }
 
@@ -4145,12 +4832,17 @@ public class QueryExecutor implements ImportLocalizer {
             } finally {
                 setCurrentCteContext(savedCteContext);
             }
+            if (ctx == threadState().outermostSelect && !RelationBody.isActive()
+                    && !planned.shape.getCarriedFloors().isEmpty()) {
+                // Whatever the statement is made of - a set operation's arms, a parenthesized query - it hands out rows.
+                throw AggregationPolicyViolation.required();
+            }
             final Map<String, ResultSet> ctes = allCTEs;
             return new PlannedQuery(planned.shape, planned.description) {
                 @Override
                 ResultSet run() {
                     if (lateralContext != null) {
-                        lateralExecutionDepth++;
+                        threadState().lateralExecutionDepth++;
                     }
                     try {
                         final Map<String, ResultSet> saved = getCurrentCteContext();
@@ -4158,7 +4850,10 @@ public class QueryExecutor implements ImportLocalizer {
                             setCurrentCteContext(ctes);
                         }
                         try {
-                            return planned.run();
+                            final ResultSet answered = planned.run();
+                            answered.setCarriedFloors(planned.shape.getCarriedFloors());
+                            answered.setPolicedTraits(planned.shape.getPolicedTraits());
+                            return answered;
                         } finally {
                             setCurrentCteContext(saved);
                         }
@@ -4166,12 +4861,12 @@ public class QueryExecutor implements ImportLocalizer {
                         // Re-throw security exceptions as-is
                         throw e;
                     } catch (final Exception e) {
-                        logger.error("Error executing SQL: {}", SecretLiteralMask.of(getOriginalText(ctx)), e);
+                        logFailure(getOriginalText(ctx), e);
                         if (e instanceof ProceduralException) throw (ProceduralException) e;
                         throw StatementErrors.propagate(e);
                     } finally {
                         if (lateralContext != null) {
-                            lateralExecutionDepth--;
+                            threadState().lateralExecutionDepth--;
                         }
                     }
                 }
@@ -4182,7 +4877,7 @@ public class QueryExecutor implements ImportLocalizer {
         } catch (final Exception e) {
             // getOriginalText, not getText: ANTLR getText concatenates tokens without whitespace,
             // which rendered every logged statement as an unreadable single word.
-            logger.error("Error executing SQL: {}", SecretLiteralMask.of(getOriginalText(ctx)), e);
+            logFailure(getOriginalText(ctx), e);
             if (e instanceof ProceduralException) throw (ProceduralException) e;
             throw StatementErrors.propagate(e);
         }
@@ -4255,7 +4950,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final boolean blind = prunedBody == null && DuplicateBlindReading.hasTopCheck(cteCtx.selectStatement())
                     && DuplicateBlindReading.readWithoutDuplicates(cteCtx, cteName, functionRegistry);
                 if (blind) {
-                    duplicateBlindBodies.add(cteCtx.selectStatement());
+                    threadState().duplicateBlindBodies.add(cteCtx.selectStatement());
                 }
                 // And a body that is one SELECT DISTINCT block without its DISTINCT.
                 final FrostlakeParser.SelectClauseContext redundant = prunedBody == null
@@ -4263,7 +4958,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final boolean dropsDistinct = redundant != null
                     && DuplicateBlindReading.readWithoutDuplicates(cteCtx, cteName, functionRegistry);
                 if (dropsDistinct) {
-                    redundantDistincts.add(redundant);
+                    threadState().redundantDistincts.add(redundant);
                 }
                 final FrostlakeParser.SelectStatementContext planned = prunedBody != null
                     ? parseSelectStatement(prunedBody) : cteCtx.selectStatement();
@@ -4275,14 +4970,19 @@ public class QueryExecutor implements ImportLocalizer {
                 // The body's items wait for the reading statement (see RelationBody).
                 final boolean outerBody = RelationBody.begin();
                 try {
-                    cteResult = executeSelectFromContextWithCTEs(planned, lateralContext, cteResults);
+                    // Planned for its columns alone, the statement asks the CTE for no more (see plannedRefreshShape).
+                    cteResult = Boolean.TRUE.equals(planningRefreshShape.get())
+                        ? planSelectFromContext(planned, lateralContext, cteResults).shape
+                        : executeSelectFromContextWithCTEs(planned, lateralContext, cteResults);
+                } catch (final AggregationPolicyViolation refused) {
+                    throw refused.named(planned, cteColumnNames(cteCtx));
                 } finally {
                     RelationBody.end(outerBody);
                     if (blind) {
-                        duplicateBlindBodies.remove(cteCtx.selectStatement());
+                        threadState().duplicateBlindBodies.remove(cteCtx.selectStatement());
                     }
                     if (dropsDistinct) {
-                        redundantDistincts.remove(redundant);
+                        threadState().redundantDistincts.remove(redundant);
                     }
                     markBlindReading(grouped, null, false);
                 }
@@ -4333,8 +5033,8 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final FrostlakeParser.DdlStatementContext ddl = tree.flowChain().get(0).statement().get(0).ddlStatement();
         final FrostlakeParser.AlterStatementContext alter = ddl == null ? null : ddl.alterStatement();
-        return alter != null && alter.DYNAMIC() != null && alter.dynamicTableAction() != null
-            && alter.dynamicTableAction().REFRESH() != null;
+        return alter != null && (alter.DYNAMIC() != null && alter.dynamicTableAction() != null
+            && alter.dynamicTableAction().REFRESH() != null || alter.INTERACTIVE() != null && alter.REFRESH() != null);
     }
 
     /**
@@ -4370,7 +5070,7 @@ public class QueryExecutor implements ImportLocalizer {
         return false;
     }
 
-    private boolean isRecursiveCte(final FrostlakeParser.CteDefinitionContext cteCtx, final String cteName) {
+    boolean isRecursiveCte(final FrostlakeParser.CteDefinitionContext cteCtx, final String cteName) {
         return referencesAsTableSource(cteCtx.selectStatement(), cteName);
     }
 
@@ -4527,8 +5227,12 @@ public class QueryExecutor implements ImportLocalizer {
         // A term of several operands, or a parenthesized set operation, runs each of them in every step.
         final boolean intersected = members.size() > 1 || operandClause(members.get(0)) == null;
         // Execute the anchor: every operand before the recursive term, combined by its set operators
-        ResultSet anchorResult = anchorResult(stmtCtx, operands, operators, recursionAt, lateralContext,
-            workingCtes);
+        ResultSet anchorResult;
+        try {
+            anchorResult = anchorResult(stmtCtx, operands, operators, recursionAt, lateralContext, workingCtes);
+        } catch (final AggregationPolicyViolation refused) {
+            throw refused.named(stmtCtx, cteColumnNames(cteCtx));
+        }
         // Apply CTE column aliases to anchor so the recursive step can reference named columns
         if (cteCtx.columnListOptional() != null) {
             requireColumnListFits(cteCtx.columnListOptional().namePart().size(), anchorResult.getColumns().size(),
@@ -4541,16 +5245,20 @@ public class QueryExecutor implements ImportLocalizer {
         // The recursive terms are planned for their columns before any step runs: the CTE's columns are typed from
         // both branches (see RecursiveCteColumns), and its reference to itself carries those types from the first
         // step on.
+        final List<AggregationFloor> termFloors = new ArrayList<>();
         final RecursiveTermShapes shapes = new RecursiveTermShapes() {
             @Override
             public List<List<ResultSetColumn>> over(final List<ResultSetColumn> cteColumns) {
                 final List<List<ResultSetColumn>> planned = new ArrayList<>();
+                termFloors.clear();
                 final boolean previous = RelationShapeOnly.begin();
                 try {
                     workingCtes.put(cteName, new ResultSet(cteColumns, new ArrayList<Row>()));
                     for (int t = 0; t < terms.size(); t++) {
-                        planned.add(executeSingleSelect(termStatements.get(t), terms.get(t), lateralContext,
-                            workingCtes).getColumns());
+                        final ResultSet term = executeSingleSelect(termStatements.get(t), terms.get(t), lateralContext,
+                            workingCtes);
+                        planned.add(term.getColumns());
+                        termFloors.addAll(rowFloors(term.getCarriedFloors()));
                     }
                 } finally {
                     RelationShapeOnly.end(previous);
@@ -4559,6 +5267,9 @@ public class QueryExecutor implements ImportLocalizer {
             }
         };
         final List<List<ResultSetColumn>> termColumns = shapes.over(anchor.getColumns());
+        if (!anchor.getCarriedFloors().isEmpty() || !termFloors.isEmpty()) {
+            throw AggregationPolicyViolation.unsupported("recursive CTE");
+        }
         for (final List<ResultSetColumn> termShape : termColumns) {
             if (termShape.size() != anchor.getColumns().size()) {
                 throw new RuntimeException(SqlCompilationError.of("Anchor and recursive term in Recursive CTE '"
@@ -4634,6 +5345,7 @@ public class QueryExecutor implements ImportLocalizer {
                         break; // fixpoint reached
                     }
                     accumulated.addAll(stepRows);
+                    QueryMemory.gatherRows(stepRows.size());
                     lastStep = new ResultSet(columns, stepRows).markRecursiveStep();
                 }
                 return accumulated;
@@ -4780,9 +5492,12 @@ public class QueryExecutor implements ImportLocalizer {
         final List<List<Row>> termRows = new ArrayList<>();
         final List<FrostlakeParser.SetOperatorContext> termOperators = new ArrayList<>();
         List<Row> term = new ArrayList<>(first.getRows());
+        final List<AggregationFloor> floors = new ArrayList<>(rowFloors(first.getCarriedFloors()));
         for (int i = 1; i < count; i++) {
             final FrostlakeParser.SetOperatorContext operator = operators.get(i - 1);
-            final List<Row> rows = operandResult(stmtCtx, operands.get(i), lateralContext, ctes).getRows();
+            final ResultSet operand = operandResult(stmtCtx, operands.get(i), lateralContext, ctes);
+            floors.addAll(rowFloors(operand.getCarriedFloors()));
+            final List<Row> rows = operand.getRows();
             if (operator.INTERSECT() != null) {
                 term = SetOperations.applyIntersect(term, rows, false);
             } else {
@@ -4799,7 +5514,9 @@ public class QueryExecutor implements ImportLocalizer {
                 ? SetOperations.applyUnion(combined, termRows.get(j), operator.ALL() != null, first.getColumns())
                 : SetOperations.applyExcept(combined, termRows.get(j), false);
         }
-        return new ResultSet(first.getColumns(), combined);
+        final ResultSet anchor = new ResultSet(first.getColumns(), combined);
+        anchor.setCarriedFloors(floors);
+        return anchor;
     }
 
     /** The anchor's items for typing the CTE's columns: its first operand's, when the anchor is that one clause. */
@@ -4971,6 +5688,11 @@ public class QueryExecutor implements ImportLocalizer {
         final ResultSet renamedResult = new ResultSet(newCols, original.getRows());
         // Renaming keeps what the relation reads and the item each column stands for, position by position.
         renamedResult.setRelationStatistics(original.getRelationStatistics());
+        if (original.isFromless()) {
+            renamedResult.markFromless(original.getFromlessItems());
+        }
+        renamedResult.setCarriedFloors(renamedFloors(original.getCarriedFloors(),
+            GroupFloors.namesOfResult(original.getColumns()), newNames));
         return renamedResult;
     }
 
@@ -5145,6 +5867,9 @@ public class QueryExecutor implements ImportLocalizer {
             }
         }
         final List<List<NumericType>> literalMeasurements = stringLiteralMeasurements(operands);
+        if (!anyByName) {
+            rejectOverScaledTextArms(operands, branchColumns);
+        }
         final List<List<Boolean>> nullArms = withNullTextArms(
             withUntypedNullColumns(nullLiteralArms(operands), branchColumns), operands, branchColumns);
         // Eager conversion applies to all-UNION chains only: a subtractive operator over an EMPTY
@@ -5156,6 +5881,10 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final List<ResultSetColumn> reconciled = anyByName ? null
             : reconcileBranchTypes(firstColumns, branchColumns, literalMeasurements, nullArms);
+        if (!anyByName) {
+            SetOperandFolds.judge(operands, setOperators, reconciled, new ExpressionEvaluator(
+                new Table("DUMMY", new ArrayList<>(), false), functionRegistry, catalog, this));
+        }
         final List<ResultSetColumn> unified = allUnion ? reconciled : null;
         // Any other chain converts both sides of each combination toward the same types once it compares them, past
         // an empty left side's short-circuit (see SetOperations.emptyLeftResult), and answers in those types: an
@@ -5201,6 +5930,8 @@ public class QueryExecutor implements ImportLocalizer {
         // A column every arm projects as one folded constant wrap is judged from the arms' rows, so where an
         // arm's shape allows one the arms are read while planning.
         final boolean wrapsNeedRows = !anyByName && SetOperationFoldedWraps.needsRows(columnCount, branchColumns);
+        // So is a column every arm projects as a folded text (see SetOperationFoldedTexts).
+        final boolean textsNeedRows = !anyByName && SetOperationFoldedTexts.needsRows(columnCount, branchColumns, setOperators);
         // The plan: the first term's arms, then every later term combined with the rows so far.
         final SelectPlan plan = new SelectPlan(this, functionRegistry);
         final RowsProvider firstArm = armRows.get(0);
@@ -5220,7 +5951,7 @@ public class QueryExecutor implements ImportLocalizer {
         final boolean[] keptWraps = new boolean[columnCount];
         // Under a reader that cannot tell duplicate rows apart, the top UNION keeps every row (see
         // DuplicateBlindReading).
-        final boolean blindTop = duplicateBlindBodies.contains(ctx);
+        final boolean blindTop = threadState().duplicateBlindBodies.contains(ctx);
         for (int j = 1; j < terms.size(); j++) {
             final FrostlakeParser.SetOperatorContext operator = termOperators.get(j - 1);
             final boolean hasAll = operator.ALL() != null || blindTop && j == terms.size() - 1;
@@ -5278,6 +6009,7 @@ public class QueryExecutor implements ImportLocalizer {
                 });
             }
         }
+        rejectPolicedUnion(arms, terms, termOperators);
         // The arms' columns lined up with the result's, under BY NAME by their names.
         final List<List<ResultSetColumn>> named = new ArrayList<>();
         if (anyByName) {
@@ -5320,14 +6052,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
         stampCollations(accColumns, stamped);
         // A column takes the projection policy of any branch's column it combines: the values come out of every arm.
-        for (int i = 0; i < accColumns.size(); i++) {
-            for (final List<ResultSetColumn> branch : branchColumns) {
-                if (i < branch.size() && branch.get(i).getProjectionPolicyName() != null
-                        && accColumns.get(i).getProjectionPolicyName() == null) {
-                    accColumns.set(i, accColumns.get(i).withProjectionPolicy(branch.get(i).getProjectionPolicyName()));
-                }
-            }
-        }
+        stampArmPolicies(accColumns, branchColumns, setOperators);
         // A column can answer NULL where any arm's can, whatever the operator, and a BY NAME column always can
         // (live-verified): (SELECT 'inf'::FLOAT n UNION SELECT 1) reads n as not null, an EXCEPT of a NULL nullable.
         for (int i = 0; i < accColumns.size(); i++) {
@@ -5352,11 +6077,44 @@ public class QueryExecutor implements ImportLocalizer {
                 keptWraps[i] = accColumns.get(i).isUncheckedConstant();
             }
         }
+        if (textsNeedRows) {
+            final List<List<Row>> branchRows = new ArrayList<>();
+            for (final RowsProvider arm : armRows) {
+                branchRows.add(arm.rows());
+            }
+            SetOperationFoldedTexts.keep(accColumns, branchColumns, branchRows, setOperators);
+        }
         // ORDER BY / LIMIT / FETCH apply once to the combined result (statement level). A set
         // operation's ORDER BY resolves against the combined OUTPUT only (its column names,
         // ordinals, and expressions over those names) — never any branch's FROM scope.
         final List<ResultSetColumn> outputColumns = accColumns;
         final boolean convertsByName = anyByName;
+        final List<AggregationFloor> floors = armFloors(arms, terms, leadingTerms(termOperators), outputColumns,
+            anyByName);
+        final List<ArmRowCount> counted = armRowCounts(arms, terms, leadingTerms(termOperators), floors, armRows);
+        if (!counted.isEmpty()) {
+            final List<RowsProvider> laterTerms = new ArrayList<>();
+            for (int j = leadingTerms(termOperators); j < terms.size(); j++) {
+                laterTerms.add(termRows(terms.get(j), armRows, setOperators, setCollations, branchColumns, compared));
+            }
+            plan.add(new StageOperator("GUARDED ROWS") {
+                @Override
+                protected List<Row> apply(final List<Row> input) {
+                    final List<Integer> sizes = new ArrayList<>();
+                    int later = 0;
+                    for (final RowsProvider term : laterTerms) {
+                        sizes.add(Integer.valueOf(term.rows().size()));
+                        later += term.rows().size();
+                    }
+                    sizes.add(0, Integer.valueOf(input.size() - later));
+                    final List<Row> laidOut = convertsByName ? byNameConverted(input, named, outputColumns) : input;
+                    for (final ArmRowCount arm : counted) {
+                        arm.count(laidOut, sizes);
+                    }
+                    return input;
+                }
+            });
+        }
         final boolean sorted = ctx.orderByClause() != null;
         if (sorted) {
             plan.add(new StageOperator("ORDER BY[set operation]") {
@@ -5379,7 +6137,9 @@ public class QueryExecutor implements ImportLocalizer {
             plan.add(new LimitOperator(window[0], window[1]));
         }
         recordPlan(plan);
-        return new PlannedQuery(new ResultSet(outputColumns, new ArrayList<Row>()), plan.describeStages()) {
+        final ResultSet shape = new ResultSet(outputColumns, new ArrayList<Row>());
+        shape.setCarriedFloors(floors);
+        return new PlannedQuery(shape, plan.describeStages()) {
             @Override
             ResultSet run() {
                 final List<Row> rows = plan.execute();
@@ -5696,6 +6456,110 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * How many of a set operation's terms open it as one part: the terms after them are each listed behind the rows so
+     * far by UNION ALL, and any other operator takes the rows so far as one relation.
+     */
+    private static int leadingTerms(final List<FrostlakeParser.SetOperatorContext> termOperators) {
+        int leading = 1;
+        for (int j = 0; j < termOperators.size(); j++) {
+            if (termOperators.get(j).UNION() == null || termOperators.get(j).ALL() == null) {
+                leading = j + 2;
+            }
+        }
+        return leading;
+    }
+
+    /**
+     * The aggregation policies a set operation's rows are under: those of every arm that hands its rows out. Each
+     * counts the rows of its own part (see {@link #leadingTerms}), or the result's where the operation is one part.
+     */
+    private static List<AggregationFloor> armFloors(final List<PlannedQuery> arms, final List<List<Integer>> terms,
+                                                    final int leadingTerms, final List<ResultSetColumn> columns,
+                                                    final boolean byName) {
+        final List<AggregationFloor> floors = new ArrayList<>();
+        for (final List<Integer> term : terms) {
+            for (final Integer arm : term) {
+                final ResultSet shape = arms.get(arm.intValue()).shape;
+                final List<String> own = GroupFloors.namesOfResult(shape.getColumns());
+                for (final AggregationFloor floor : renamedFloors(shape.getCarriedFloors(), own,
+                        byName ? own : GroupFloors.namesOfResult(columns))) {
+                    floors.add(floor.counting(leadingTerms < terms.size() ? new FloorRows() : null));
+                }
+            }
+        }
+        return floors;
+    }
+
+    /** What finds the rows of each arm {@link #armFloors} has a policy count alone, in the order of its floors. */
+    private static List<ArmRowCount> armRowCounts(final List<PlannedQuery> arms, final List<List<Integer>> terms,
+                                                  final int leadingTerms, final List<AggregationFloor> floors,
+                                                  final List<RowsProvider> armRows) {
+        final List<ArmRowCount> counts = new ArrayList<>();
+        int next = 0;
+        for (int t = 0; t < terms.size(); t++) {
+            final boolean alone = terms.get(t).size() == 1 && (t >= leadingTerms || leadingTerms == 1);
+            for (final Integer arm : terms.get(t)) {
+                for (final AggregationFloor own : arms.get(arm.intValue()).shape.getCarriedFloors()) {
+                    final FloorRows counted = floors.get(next++).getCounted();
+                    if (counted != null) {
+                        counts.add(new ArmRowCount(counted, Math.max(0, t - leadingTerms + 1),
+                            alone ? own.getCounted() : null, armRows.get(arm.intValue())));
+                    }
+                }
+            }
+        }
+        return counts;
+    }
+
+    /**
+     * Refuses a UNION that drops duplicates where an arm hands out rows an aggregation policy guards. A UNION BY NAME
+     * is not refused.
+     */
+    private static void rejectPolicedUnion(final List<PlannedQuery> arms, final List<List<Integer>> terms,
+                                           final List<FrostlakeParser.SetOperatorContext> termOperators) {
+        boolean policed = false;
+        for (int j = 0; j < terms.size(); j++) {
+            for (final Integer arm : terms.get(j)) {
+                policed |= !arms.get(arm.intValue()).shape.getCarriedFloors().isEmpty();
+            }
+            if (policed && j > 0 && termOperators.get(j - 1).UNION() != null && termOperators.get(j - 1).ALL() == null
+                    && !isUnionByName(termOperators.get(j - 1))) {
+                throw AggregationPolicyViolation.unsupported("UNION");
+            }
+        }
+    }
+
+    /**
+     * Gives each column of a set operation the projection policy of the arms' columns it combines. UNION BY NAME
+     * combines an arm's column of the result column's name, any other operator the one at its position; an INTERSECT
+     * lines its arm up by position with the first arm of its run, wherever BY NAME places that arm's columns.
+     *
+     * @param columns       the set operation's columns, marked in place
+     * @param branchColumns each arm's own columns
+     * @param setOperators  the operators between the arms
+     */
+    private static void stampArmPolicies(final List<ResultSetColumn> columns,
+                                         final List<List<ResultSetColumn>> branchColumns,
+                                         final List<FrostlakeParser.SetOperatorContext> setOperators) {
+        int runStart = 0;
+        for (int k = 0; k < branchColumns.size(); k++) {
+            if (k > 0 && setOperators.get(k - 1).INTERSECT() == null) {
+                runStart = k;
+            }
+            // The first arm's columns open the layout, so its places are the result's.
+            final boolean byName = runStart > 0 && isUnionByName(setOperators.get(runStart - 1));
+            final List<ResultSetColumn> own = branchColumns.get(k);
+            for (int i = 0; i < columns.size(); i++) {
+                final int at = byName ? columnNamed(branchColumns.get(runStart), columns.get(i).getName()) : i;
+                if (at >= 0 && at < own.size() && own.get(at).getProjectionPolicyName() != null
+                        && columns.get(i).getProjectionPolicyName() == null) {
+                    columns.set(i, columns.get(i).withProjectionPolicy(own.get(at).getProjectionPolicyName()));
+                }
+            }
+        }
+    }
+
+    /**
      * The position of an arm's column of a name, matched as BY NAME matches, or -1: by the canonical names, so an
      * unquoted name matches whatever case it was written in and a quoted one only its own (live-verified).
      */
@@ -5710,15 +6574,18 @@ public class QueryExecutor implements ImportLocalizer {
 
     /**
      * Whether a set operator is {@code UNION [ALL] BY NAME}. Only UNION supports the BY NAME modifier;
-     * the identifier after BY must be {@code NAME} (case-insensitive) — anything else is an error.
+     * the identifier after BY must be {@code NAME} (case-insensitive) — any other word is a syntax error at
+     * that word.
      */
     private static boolean isUnionByName(final FrostlakeParser.SetOperatorContext op) {
         if (op.UNION() == null || op.BY() == null) {
             return false;
         }
-        final String modifier = op.identifier().getText();
-        if (!modifier.equalsIgnoreCase("NAME")) {
-            throw new RuntimeException("Unsupported UNION modifier 'BY " + modifier + "' (only BY NAME is supported)");
+        final Token modifier = op.identifier().getStart();
+        if (!modifier.getText().equalsIgnoreCase("NAME")) {
+            final int[] shown = LeadingCommentOffset.rebase(modifier.getLine(), modifier.getCharPositionInLine());
+            throw new RuntimeException(SqlCompilationError.of("syntax error line " + shown[0] + " at position "
+                + shown[1] + " unexpected '" + modifier.getText() + "'."));
         }
         return true;
     }
@@ -5944,11 +6811,16 @@ public class QueryExecutor implements ImportLocalizer {
         // the relation being resolved at all — measured, it outranks every neighbour it was put beside
         // and loses only to a syntax error. The walk covers the whole statement, so a window written in
         // a SUBQUERY is refused at its own OVER even when that subquery would never have been reached.
-        windowEvaluator.rejectFrameWithoutOrderBy(stmtCtx);
         // A windowed MEDIAN, MODE or PERCENTILE may not carry an ORDER BY or a moving frame — it
         // already ranks its input, and live refuses the second ordering outright. Ahead of the
         // relation, which it outranks.
-        windowEvaluator.rejectUnsupportedFrameForWholePartitionAggregate(stmtCtx);
+        // Both read nothing but the statement as written: one that passed is not walked again for each of its
+        // query blocks, nor each time it runs.
+        if (!WindowFunctionEvaluator.framesPassed(stmtCtx)) {
+            windowEvaluator.rejectFrameWithoutOrderBy(stmtCtx);
+            windowEvaluator.rejectUnsupportedFrameForWholePartitionAggregate(stmtCtx);
+            WindowFunctionEvaluator.framesPass(stmtCtx);
+        }
         if (ctx.tableExpression() == null && ctx.connectByClause() == null) {
             rejectQualifiedStarWithoutFrom(ctx);
         }
@@ -6046,28 +6918,16 @@ public class QueryExecutor implements ImportLocalizer {
             Table table = tableData.table;
             final String tableName = table.getName();
 
-            // A stream is read with SELECT on it, asked as its relation was planned, and on the table or view it
-            // tracks. A view of INFORMATION_SCHEMA and a common table expression track nothing.
-            if (securityManager != null && firstTableRef != null
-                    && firstTableRef.tableSource().tableQualifiedName() != null) {
-                final String qualifiedTableName = ParseTreeText.getQualifiedName(firstTableRef.tableSource().tableQualifiedName());
-                final String[] firstParts =
-                    ParseTreeText.qualifiedNameParts(firstTableRef.tableSource().tableQualifiedName());
-                final boolean asksNothing = namesInformationSchemaView(firstParts)
-                    || firstParts.length == 1 && cteResults != null && cteResults.containsKey(firstParts[0]);
-                final Stream stream = asksNothing ? null : streamNamed(qualifiedTableName);
-                if (stream != null && stream.getSourceTableName() != null
-                        && (stream.getSourceType() == StreamSourceType.TABLE
-                            || stream.getSourceType() == StreamSourceType.VIEW)) {
-                    requireSelect(stream.getSourceTableName());
-                }
-            }
+            requireSelectOnStreamSource(firstTableRef, cteResults, allTableRefs.size() + allJoins.size() > 1);
 
             // Track table aliases and tables for WHERE clause evaluation
             final FromClauseRelations aliasToTable = new FromClauseRelations();
             aliasToTable.putRelation(tableData.alias, table);
             final List<Table> allTables = new ArrayList<>();
             allTables.add(table);
+            // The rows of the relations joined, which tell a row an aggregation policy counts from its repetitions.
+            final Map<Table, RowsProvider> joinedRows = new IdentityHashMap<>();
+            joinedRows.put(table, tableData.source);
             // Which comma-separated item each relation came from: a USING join merges its own item's only.
             final FromItemRelations fromItems = new FromItemRelations(tableExpr);
             if (firstTableRef != null) {
@@ -6133,6 +6993,7 @@ public class QueryExecutor implements ImportLocalizer {
                     aliasToTable.clear();
                     allTables.clear();
                     table = firstItem.table;
+                    joinedRows.put(table, firstItem.source);
                     aliasToTable.putRelation(firstItem.alias, table);
                     allTables.add(table);
                     placed[first] = table;
@@ -6189,6 +7050,7 @@ public class QueryExecutor implements ImportLocalizer {
                                 table = mergeTableMetadata(table, right);
                             }
                             placed[i] = right;
+                            joinedRows.put(right, item.source);
                         }
                         fromItems.head(itemRef, placed[i]);
                     }
@@ -6217,17 +7079,43 @@ public class QueryExecutor implements ImportLocalizer {
             // before it — FROM d JOIN p ON p.k = e.k, e is "invalid identifier 'E.K'" — and SELECT * listing
             // FROM d JOIN p ON …, e as d, p, e (live-verified). A LATERAL item reads every relation before it,
             // the joined ones included: FROM a JOIN b USING (k), LATERAL FLATTEN(b.col).
-            for (final ParserRuleContext fromStep : fromStepsInWrittenOrder(
-                    plusHandled ? new ArrayList<FrostlakeParser.TableReferenceContext>() : allTableRefs, allJoins,
-                    drawHead && !plusHandled)) {
+            final List<ParserRuleContext> fromSteps = fromStepsInWrittenOrder(
+                plusHandled ? new ArrayList<FrostlakeParser.TableReferenceContext>() : allTableRefs, allJoins,
+                drawHead && !plusHandled);
+            for (int stepAt = 0; stepAt < fromSteps.size(); stepAt++) {
+                final ParserRuleContext fromStep = fromSteps.get(stepAt);
                 if (fromStep instanceof FrostlakeParser.TableReferenceContext) {
                     final FrostlakeParser.TableReferenceContext rightTableRef =
                         (FrostlakeParser.TableReferenceContext) fromStep;
+                    final List<FrostlakeParser.JoinClauseContext> ownJoins = joinsBeforeTheComma(fromSteps, stepAt);
+                    if (ownJoins != null) {
+                        // A join binds tighter than the comma: a, b RIGHT JOIN c is a beside every row of b RIGHT JOIN c
+                        // (live-verified), which no join of the pairs of a and b answers.
+                        final int relationsBefore = allTables.size();
+                        final PlannedJoinGroup item = planJoinGroup(rightTableRef, ownJoins, aliasToTable, allTables,
+                            joinedRows, ctx, lateralContext, cteResults, onCompile);
+                        final JoinOperator beside = JoinOperator.cross(table, item.table, item.rows);
+                        final EquiJoinKeys itemKeys = whereKeysOfItem(ctx, table, item.table, aliasToTable, allTables);
+                        if (itemKeys != null) {
+                            itemKeys.applyTo(beside);
+                        } else {
+                            beside.withMemberKey(whereMemberKey(ctx, table, item.table, aliasToTable, allTables));
+                        }
+                        plan.add(beside, OperatorContext.builder()
+                            .table(table).functionRegistry(functionRegistry).queryExecutor(this).build());
+                        table = besideItem(table, item.table);
+                        for (final Table joined : allTables.subList(relationsBefore, allTables.size())) {
+                            fromItems.head(rightTableRef, joined);
+                        }
+                        stepAt += ownJoins.size();
+                        continue;
+                    }
                     final boolean isLateral = rightTableRef.LATERAL() != null || isImplicitlyLateral(rightTableRef);
 
                     if (isLateral) {
                         // LATERAL takes a bare call, never TABLE( … ), whichever function it names (live-verified).
                         rejectLateralTableWrapper(rightTableRef.LATERAL() != null, rightTableRef.tableSource());
+                        rejectLateralValuesReads(rightTableRef, table, aliasToTable);
                         // LATERAL with comma syntax: evaluate right side for each left side row
                         subqueryRefusal = firstRefusal(subqueryRefusal,
                     compileLateralSubquery(rightTableRef, null, table, aliasToTable, allTables, lateralContext, ctx));
@@ -6241,7 +7129,16 @@ public class QueryExecutor implements ImportLocalizer {
                         fromItems.head(rightTableRef, lateralData.table);
                     } else {
                         // Regular comma-separated tables are CROSS JOIN
-                        final TableData rightData = executeTableReference(rightTableRef, sourceContext(rightTableRef, lateralContext), cteResults);
+                        // A VALUES clause resolves the names of the relations before it, to refuse them as no constant.
+                        final Set<String> offered = ValuesOuterNames.begin(rightTableRef.tableSource() != null
+                            && rightTableRef.tableSource().VALUES() != null ? aliasToTable : null);
+                        final TableData rightData;
+                        try {
+                            rightData = executeTableReference(rightTableRef, sourceContext(rightTableRef, lateralContext),
+                                cteResults);
+                        } finally {
+                            ValuesOuterNames.end(offered);
+                        }
 
                         // Self-join guard: a distinct Table instance so each alias resolves to its own side.
                         final Table rightJoinTable = distinctJoinTable(rightData.table, allTables);
@@ -6264,6 +7161,9 @@ public class QueryExecutor implements ImportLocalizer {
                                 : rightJoinTable.getName());
                         if (whereKeys != null) {
                             whereKeys.applyTo(joinOp);
+                        } else {
+                            joinOp.withMemberKey(whereMemberKey(ctx, table, rightJoinTable, aliasToTable, allTables,
+                                rightData.alias != null ? rightData.alias : rightJoinTable.getName()));
                         }
                         plan.add(joinOp, opContext);
 
@@ -6271,6 +7171,7 @@ public class QueryExecutor implements ImportLocalizer {
                         table = mergeTableMetadata(table, rightJoinTable);
                         aliasToTable.putRelation(rightData.alias, rightJoinTable);
                         allTables.add(rightJoinTable);
+                        joinedRows.put(rightJoinTable, rightData.source);
                         fromItems.head(rightTableRef, rightJoinTable);
                     }
                     continue;
@@ -6301,6 +7202,7 @@ public class QueryExecutor implements ImportLocalizer {
                         aliasToTable.markAlias(asofAlias);
                     }
                     allTables.add(asofRightTable);
+                    joinedRows.put(asofRightTable, asofRight.source);
                     AsofJoinCompilation.rejectMissingUsingColumns(joinCtx, table, asofRightTable);
                     // A condition that does not compile joins no rows: its refusal waits for its rank.
                     plan.add(AsofJoinCompilation.conditionsCompile(this, joinCtx, table, aliasToTable, allTables,
@@ -6401,12 +7303,15 @@ public class QueryExecutor implements ImportLocalizer {
                     // A join group on the RIGHT side — x JOIN (a JOIN b ON ...) ON ... : execute the
                     // inner chain first; its aliases join the outer scope so the outer ON can see them.
                     final PlannedJoinGroup groupData =
-                        planJoinGroup(rightTableRef.tableSource(), aliasToTable, allTables, ctx, cteResults, onCompile);
+                        planJoinGroup(rightTableRef.tableSource().tableReference(),
+                            rightTableRef.tableSource().joinClause(), aliasToTable, allTables, joinedRows, ctx, null,
+                            cteResults, onCompile);
                     plan.add(planJoin(table, groupData.rows, groupData.table, joinCtx, aliasToTable, allTables, ctx,
                         lateralContext, onCompile));
                     final Table groupLeft = table;
                     final Set<String> groupKeys = usingJoinColumnNames(joinCtx, table, groupData.table);
-                    table = mergeTableMetadata(table, groupData.table, groupKeys);
+                    table = keepMergedKeys(mergeTableMetadata(table, groupData.table, groupKeys), table,
+                        groupData.table, groupKeys);
                     recordNullExtension(table, groupLeft, groupData.table, joinTypeOf(joinCtx));
                     fromItems.mergeScopes(table, groupLeft, groupData.table, joinCtx, joinTypeOf(joinCtx), groupKeys,
                         allTables);
@@ -6420,6 +7325,7 @@ public class QueryExecutor implements ImportLocalizer {
                     // Add right table to maps BEFORE executing join so condition evaluation can resolve columns
                     aliasToTable.putRelation(rightData.alias, rightJoinTable);
                     allTables.add(rightJoinTable);
+                    joinedRows.put(rightJoinTable, rightData.source);
 
                     // The JOIN stage; its condition compiles here, where the join is reached
                     plan.add(planJoin(table, rightData.source, rightJoinTable, joinCtx, aliasToTable, allTables, ctx,
@@ -6443,6 +7349,10 @@ public class QueryExecutor implements ImportLocalizer {
                 synthesizedSingleRow ? null : allTables,
                 stmtCtx.selectOperand().size() == 1 && stmtCtx.orderByClause() != null
                     ? starOutputNames(ctx, table, aliasToTable) : null);
+
+            // The aggregation policies of the relations read, counted over the rows as the FROM clause joins them.
+            GroupFloors floors = ctx == threadState().unpolicedSelect ? GroupFloors.NONE
+                : GroupFloors.over(this, allTables, joinedRows);
 
             // CONNECT BY expands the FROM clause into a hierarchy BEFORE the WHERE stage: Snowflake
             // filters the expanded rows, so a WHERE that removes a parent still keeps its children
@@ -6469,6 +7379,9 @@ public class QueryExecutor implements ImportLocalizer {
                     }
                 }
                 table = hierarchyTable;
+                if (!floors.isEmpty()) {
+                    throw AggregationPolicyViolation.unsupported("UNION");
+                }
             }
 
             // Apply WHERE clause. For a simple single-table SELECT ... LIMIT (no join / group / order /
@@ -6515,6 +7428,9 @@ public class QueryExecutor implements ImportLocalizer {
             // QUALIFY and ORDER BY, each with a different name in each clause.
             if (!hasPivotSource && planTime) {
                 validateSelectListNames(ctx, table, aliasToTable, allTables);
+                if (ctx.connectByClause() != null) {
+                    rejectHierarchyNames(ctx, table, aliasToTable, allTables);
+                }
             }
             // A join condition's names come next, ahead of the WHERE's; its types wait for every clause's names.
             if (onCompile != null && onCompile.names() != null) {
@@ -6614,7 +7530,9 @@ public class QueryExecutor implements ImportLocalizer {
             // the query's shape — the per-shape sort paths each resolve ordinals their own way (and a
             // grouped or star-projected one did not range-check at all), so the range is judged once,
             // here, where the relation is known and the rows are not yet built.
-            if (!isEarlierSetOperationArm(stmtCtx, ctx)) {
+            // A PIVOT or UNPIVOT makes the columns a star stands for, so its positions are judged over what it
+            // answers, below.
+            if (!isEarlierSetOperationArm(stmtCtx, ctx) && !hasPivotSource) {
                 orderByExecutor.validateOrderOrdinals(stmtCtx, table, aliasToTable);
             }
             // QUALIFY's own NAMES, resolved here rather than beside the clause's other rules further
@@ -6711,6 +7629,32 @@ public class QueryExecutor implements ImportLocalizer {
                 displacedCorrelations = PlannedCorrelations.begin(correlations.refusedKeys());
                 plannedCorrelations = true;
             }
+            if (correlations == null && planTime && !hasPivotSource && !qualifiesWithoutWindow(ctx)) {
+                // A select no judgement reads is held to the QUALIFY rule as a statement of its own.
+                final boolean compiled = lateralContext != null && SubqueryCompilation.compiles(lateralContext);
+                final Set<String> enclosingNames = new HashSet<>();
+                if (compiled) {
+                    for (final String name : lateralContext.keySet()) {
+                        enclosingNames.add(name.toUpperCase(Locale.ROOT));
+                    }
+                }
+                subqueryRefusal = firstRefusal(subqueryRefusal, QualifiedQuantifiedSubqueries.blockRefusal(this, ctx,
+                    stmtCtx, compiled, enclosingNames));
+            }
+            if (planTime && !hasPivotSource && !qualifiesWithoutWindow(ctx)) {
+                // A derived table's select items are the statement's own once it is merged (DerivedItemAntiJoins).
+                subqueryRefusal = firstRefusal(subqueryRefusal,
+                    DerivedItemAntiJoins.refusal(this, ctx, lateralContext));
+            }
+            if (planTime && !hasPivotSource) {
+                // A ROW NOT IN over a query naming one column twice is refused for the name ahead of its shape.
+                final RuntimeException duplicated = QualifiedQuantifiedSubqueries.duplicateNameRefusal(this, ctx,
+                    stmtCtx, aliasToTable);
+                if (duplicated != null && (subqueryRefusal == null
+                        || subqueryRefusal instanceof UnsupportedSubqueryException)) {
+                    subqueryRefusal = duplicated;
+                }
+            }
             if (planTime && !hasPivotSource) {
                 // A select item opening with this query's aggregate is refused last of all, so a row reaching a
                 // subquery is refused first, as it always was, and no row reaching any refuses it still.
@@ -6731,7 +7675,7 @@ public class QueryExecutor implements ImportLocalizer {
             // The values a WHERE computes for the select aliases it reads, kept for the projection to show
             // (see WhereAliasValues); null where the account computes the items again.
             final WhereAliasValues whereAliasValues = carriesWhereAliasValues(ctx, tableExpr, allTables)
-                ? new WhereAliasValues() : null;
+                && !sortsByComputedKey(stmtCtx, ctx, table, whereExpr) ? new WhereAliasValues() : null;
             // The values a QUALIFY, a window call or an ORDER BY key computes for the select items it reads over the
             // FROM rows, kept for the projection to show: a volatile item it reads - a sequence's NEXTVAL, RANDOM() -
             // is computed once and shown as it was read, over a join too (live-verified); over a join only a select
@@ -6755,9 +7699,13 @@ public class QueryExecutor implements ImportLocalizer {
             if (prunedWhere) {
                 plan.add(emptyRelation("correlated subquery refused"));
             } else if (streamedWhere) {
-                plan.add(planStreamFilterLimit(table, whereExpr, stmtCtx.limitClause(), tableData.streamedRows));
+                plan.add(planStreamFilterLimit(table, whereExpr, stmtCtx.limitClause(), tableData.streamedRows,
+                    aliasToTable, allTables, ctx));
                 limitApplied = true;
             } else if (whereExpr != null && !hasPivotSource) {
+                if (plan.isSourceAlone()) {
+                    askGroupedRows(tableData, whereExpr, lateralContext, allTables, tableExpr);
+                }
                 plan.add(planWhere(table, whereExpr, lateralContext, aliasToTable, allTables, tableExpr, ctx,
                     whereAliasValues, true));
             }
@@ -6771,30 +7719,33 @@ public class QueryExecutor implements ImportLocalizer {
             final FrostlakeParser.TableSourceContext firstSource = firstTableRef == null
                 ? null : firstTableRef.tableSource();
             if (hasPivotSource) {
-                final String pivotName = firstTableRef.pivotAlias() != null
-                    ? getIdentifier(firstTableRef.pivotAlias().identifier())
-                    : table.getName();
-                final FrostlakeParser.PivotClauseContext pivotClause = firstTableRef.pivotClause();
+                final String pivotName = PivotChain.name(firstTableRef, sourceAlias(firstTableRef), table.getName());
                 // IN (ANY) takes its column list from the FOR column's distinct values, resolved while planning
                 // as the account resolves them: the stages before the pivot run now, the pivot itself in the
                 // pipeline. Every other pivot knows its columns from its clause alone.
-                final boolean valuesFromRows = pivotClause != null && pivotClause.pivotInList().ANY() != null;
-                final PlannedRelation pivoted = pivotClause != null
-                    ? planPivot(table, pivotClause, firstTableRef.pivotAlias(), pivotName,
-                        valuesFromRows ? plan.materialize() : null)
-                    : planUnpivot(table, firstTableRef.unpivotClause(), firstTableRef.pivotAlias(), pivotName);
+                final boolean valuesFromRows = PivotChain.readsValuesFromRows(firstTableRef);
+                final PlannedRelation pivoted = pivotExecutor.planChain(table, firstTableRef,
+                    valuesFromRows ? plan.materialize() : null, pivotName);
                 if (valuesFromRows) {
                     plan.addResolvedWhilePlanning(pivoted.stage);
                 } else {
                     plan.add(pivoted.stage);
                 }
                 table = pivoted.table;
+                if (PivotChain.pivots(firstTableRef) && !floors.isEmpty()) {
+                    throw AggregationPolicyViolation.unsupported("PIVOT");
+                }
+                // The rows an UNPIVOT makes are the relation's no more, and its policy guards none of them.
+                floors = GroupFloors.NONE;
                 // Re-point column resolution at the pivot output; its alias (PIVOT(…) AS p) is the only name
                 // by which a qualified reference such as p.region can reach it.
                 aliasToTable.clear();
                 aliasToTable.put(pivotName, table);
                 allTables.clear();
                 allTables.add(table);
+                if (!isEarlierSetOperationArm(stmtCtx, ctx)) {
+                    orderByExecutor.validateOrderOrdinals(stmtCtx, table, aliasToTable);
+                }
                 if (whereExpr != null) {
                     plan.add(planWhere(table, whereExpr, lateralContext, aliasToTable, allTables, tableExpr, ctx,
                         whereAliasValues, true));
@@ -6872,11 +7823,20 @@ public class QueryExecutor implements ImportLocalizer {
             // Apply GROUP BY or handle implicit grouping for aggregates. Capture each output row's source
             // group so HAVING can evaluate aggregates that are not SELECT items over the original group.
             final boolean hasGroupBy = ctx.groupByClause() != null && !groupsByNoKey
-                && !redundantGroupings.contains(ctx);
+                && (!threadState().redundantGroupings.contains(ctx) || !floors.isEmpty());
             // An aggregation policy decides HERE whether the query may run at all: the shape is known
-            // (grouped / aggregated / DISTINCT) and the source table is in hand.
-            rejectAggregationPolicyViolation(ctx, table, hasGroupBy || hasAggregates
-                || ctx.DISTINCT() != null);
+            // (grouped / aggregated / DISTINCT) and every relation it reads is in hand.
+            final boolean aggregating = hasGroupBy || hasAggregates || ctx.DISTINCT() != null;
+            if (subqueryRefusal instanceof AggregationPolicyViolation) {
+                throw subqueryRefusal;
+            }
+            if (!floors.isEmpty()) {
+                new AggregationPolicyJudge(this, stmtCtx, ctx, table, allTables, aliasToTable)
+                    .judge(aggregating, hasGroupBy || hasAggregates);
+                if (hasGroupBy && lateralContext != null && !readsNoLateralName(stmtCtx, lateralContext)) {
+                    floors = floors.matchedByKey();
+                }
+            }
             rejectJoinPolicyViolation(ctx, allTables);
             // Every aggregate item's DECLARED type, before any group is computed: the type can itself
             // be the refusal — MEDIAN over a NUMBER(38,37) is "Invalid intermediate datatype:
@@ -6906,12 +7866,13 @@ public class QueryExecutor implements ImportLocalizer {
             }
             if (hasGroupBy) {
                 plan.add(groupStage(groupByEvaluator.planGroupBy(table, ctx, aliasToTable, allTables, havingGroupRows,
-                    lateralContext, whereAliasValues), havingGroupRows, orderRowToGroup, havingScanPositions,
+                    lateralContext, whereAliasValues, floors), havingGroupRows, orderRowToGroup, havingScanPositions,
                     aheadOfNoRows(ctx, table, aliasToTable, allTables, lateralContext)));
             } else if (hasAggregates) {
                 // No GROUP BY but has aggregates - treat entire result as one group
                 plan.add(implicitGroupStage(groupByEvaluator.planImplicitGroupBy(table, ctx, aliasToTable, allTables,
-                    havingGroupRows, lateralContext), ctx, table, ctx.havingClause() == null && lateralContext == null,
+                    havingGroupRows, lateralContext, floors), ctx, table,
+                    ctx.havingClause() == null && lateralContext == null,
                     havingGroupRows, orderRowToGroup));
                 if (tableData.countedRows >= 0) {
                     plan.add(countedRowsStage(ctx, tableData.countedRows));
@@ -6986,12 +7947,17 @@ public class QueryExecutor implements ImportLocalizer {
                     && !(hasAggregates && !hasGroupBy)) {
                 final OrderKeyOutputNames outputNames =
                     orderByExecutor.outputNames(stmtCtx, table, aliasToTable, allTables);
+                // A key written over an item that draws anew each time reads it by its name, as the row shows it.
+                final Set<Integer> drawnItems = projectedAliasValues == null || hasGroupBy || hasAggregates
+                    ? Collections.<Integer>emptySet() : new SortItemValues(this, ctx, table, aliasToTable, allTables,
+                        projectedAliasValues).keptItems();
                 for (final FrostlakeParser.OrderItemContext oi : orderByExecutor.unmatchedOrderItems(stmtCtx)) {
                     final String txt = getOriginalText(KeyContexts.of(oi));
                     if (!windowOrderKeyIndex.containsKey(txt)) {
                         // A name the select list gives an output column is that column's expression, which the
                         // window stage computes like any other key — a window call's alias included.
-                        final String read = outputNames.expand(KeyContexts.of(oi));
+                        final String read = outputNames.expandKeeping(KeyContexts.of(oi), drawnItems,
+                            new HashSet<Integer>());
                         windowOrderKeyIndex.put(txt, windowOrderKeyExprs.size());
                         windowOrderKeyExprs.add(read);
                         windowOrderKeyTrees.add(read.equals(txt) ? KeyContexts.asExpression(KeyContexts.of(oi))
@@ -7135,12 +8101,19 @@ public class QueryExecutor implements ImportLocalizer {
             final boolean needsProjection = (!isSimpleStar(ctx) || ctx.connectByClause() != null
                     || hasHiddenStarColumns(table))
                 && !hasWindowFunctions && !hasGroupBy && !hasAggregates;
-            // An aggregation policy folds DISTINCT the way it folds GROUP BY, and its ENTITY KEY
-            // counts columns the projection may drop — so the rows going INTO the projection are kept,
-            // index-aligned with the rows coming out.
+            // An aggregation policy folds DISTINCT the way it folds GROUP BY, and it counts columns the projection
+            // may drop — so the rows going INTO the projection are kept, index-aligned with the rows coming out,
+            // and folded before a sort moves them. A grouping has folded its own.
             final List<List<Row>> preProjectionRows = new ArrayList<>();
-            if (ctx.DISTINCT() != null && minimumGroupSize(table) > 0) {
-                plan.add(snapshotStage(preProjectionRows));
+            final boolean foldsDistinct = ctx.DISTINCT() != null && !floors.isEmpty() && !hasGroupBy && !hasAggregates;
+            if (foldsDistinct && !needsProjection) {
+                plan.add(distinctFoldStage(preProjectionRows, hasWindowFunctions ? floors.reshaped() : floors));
+            }
+            // A policy goes on counting the guarded rows read here in what is handed out: a join repeats them, and a
+            // union sets rows of other arms beside them.
+            final GroupFloors handedFloors = !aggregating && floors.tracksRows() ? floors : null;
+            if (handedFloors != null && !needsProjection) {
+                plan.add(guardedRowsStage(preProjectionRows, handedFloors));
             }
             // TOP, LIMIT and FETCH count the rows DISTINCT keeps (live-verified): read where they stand, so a refused
             // clause keeps its place among the refusals, and run once DISTINCT has run.
@@ -7150,12 +8123,17 @@ public class QueryExecutor implements ImportLocalizer {
                     plan.add(projectionStage(planProjection(table, ctx, aliasToTable, allTables, lateralContext,
                         projectedAliasValues), preProjectionRows, aheadOfNoRows(ctx, table, aliasToTable, allTables,
                         lateralContext, !hasGroupBy && !hasAggregates)));
+                    if (foldsDistinct) {
+                        plan.add(distinctFoldStage(preProjectionRows, floors));
+                    } else if (handedFloors != null) {
+                        plan.add(guardedRowsStage(preProjectionRows, handedFloors));
+                    }
                 }
             } else {
                 boolean orderByApplied = false;
                 boolean sortProjectedOutput = false;
                 // A DISTINCT that compares the rows a sort has ordered reads them in their own order first.
-                final boolean comparesBeforeSort = ctx.DISTINCT() != null && !redundantDistincts.contains(ctx)
+                final boolean comparesBeforeSort = ctx.DISTINCT() != null && !threadState().redundantDistincts.contains(ctx)
                     && stmtCtx.orderByClause() != null;
 
                 // If we need projection and there's ORDER BY, apply ORDER BY first (before projection)
@@ -7173,7 +8151,7 @@ public class QueryExecutor implements ImportLocalizer {
                             plan.add(distinctReadStage());
                         }
                         plan.add(orderByExecutor.planOrderBy(table, stmtCtx, aliasToTable, allTables,
-                            projectedAliasValues, freshAliasValues));
+                            projectedAliasValues, freshAliasValues, lateralContext));
                         orderByApplied = true;
                     }
                 }
@@ -7183,6 +8161,11 @@ public class QueryExecutor implements ImportLocalizer {
                     plan.add(projectionStage(planProjection(table, ctx, aliasToTable, allTables, lateralContext,
                         projectedAliasValues), preProjectionRows, aheadOfNoRows(ctx, table, aliasToTable, allTables,
                         lateralContext, !hasGroupBy && !hasAggregates)));
+                    if (foldsDistinct) {
+                        plan.add(distinctFoldStage(preProjectionRows, floors));
+                    } else if (handedFloors != null) {
+                        plan.add(guardedRowsStage(preProjectionRows, handedFloors));
+                    }
                     if (tableData.orderedRows >= 0) {
                         plan.add(orderedSequenceStage(stmtCtx, ctx, tableData.orderedRows));
                     }
@@ -7190,7 +8173,7 @@ public class QueryExecutor implements ImportLocalizer {
                         if (comparesBeforeSort) {
                             plan.add(distinctReadStage());
                         }
-                        plan.add(outputOrderByStage(stmtCtx, table, aliasToTable));
+                        plan.add(outputOrderByStage(stmtCtx, table, aliasToTable, allTables));
                         orderByApplied = true;
                     }
                 }
@@ -7215,13 +8198,15 @@ public class QueryExecutor implements ImportLocalizer {
                             orderByApplied = true;
                         } else {
                             plan.add(groupedOrderByStage(stmtCtx, ctx, table, aliasToTable, allTables,
-                                hasWindowFunctions, windowOrderKeyValues, windowOrderKeyIndex, orderRowToGroup));
+                                hasWindowFunctions, windowOrderKeyValues, windowOrderKeyIndex, orderRowToGroup,
+                                lateralContext));
                         }
                     } else {
                         if (comparesBeforeSort) {
                             plan.add(distinctReadStage());
                         }
-                        plan.add(orderByExecutor.planOrderBy(table, stmtCtx, aliasToTable, allTables));
+                        plan.add(orderByExecutor.planOrderBy(table, stmtCtx, aliasToTable, allTables, null, false,
+                            lateralContext));
                     }
                 }
 
@@ -7363,17 +8348,17 @@ public class QueryExecutor implements ImportLocalizer {
                         final int positional = positionalOrdinalOf(baseColName);
                         if (table.hasColumn(baseColName)) {
                             final int colIndex = table.getColumnIndex(baseColName);
-                            colType = table.getColumns().get(colIndex).getDataType();
+                            colType = table.columnsView().get(colIndex).getDataType();
                             // A qualified name reads its own relation's column, which the same-named column of
                             // another relation of the join does not answer for.
                             final TableColumn own = qualifiedRelationColumn(columnExpr, table, aliasToTable);
-                            colNullable = (own != null ? own : table.getColumns().get(colIndex)).isNullable();
+                            colNullable = (own != null ? own : table.columnsView().get(colIndex)).isNullable();
                             colNullabilityKnown = true;
                             // An unaliased, unqualified simple column takes the table's properly-cased name.
                             final boolean unqualified = ((FrostlakeParser.QualifiedNameExprContext) columnExpr)
                                 .qualifiedName().namePart().isEmpty();
                             if (!hasAlias && unqualified) {
-                                colName = table.getColumns().get(colIndex).getName();
+                                colName = table.columnsView().get(colIndex).getName();
                             }
                         } else if (positional > 0 && (allTables == null || allTables.size() <= 1)
                                 && RelationSlot.at(table, positional) != null) {
@@ -7383,7 +8368,7 @@ public class QueryExecutor implements ImportLocalizer {
                             // fields it reads NULL, typed as the fields are.
                             final RelationSlot own = RelationSlot.at(table, positional);
                             colType = own.getDataType();
-                            colNullable = own.isPastFields() || table.getColumns().get(own.getColumn()).isNullable();
+                            colNullable = own.isPastFields() || table.columnsView().get(own.getColumn()).isNullable();
                             colNullabilityKnown = true;
                         } else if (positional > 0 && allTables != null && allTables.size() > 1) {
                             // Over several relations $N (or t.$N) is typed as the column it reads there.
@@ -7446,8 +8431,8 @@ public class QueryExecutor implements ImportLocalizer {
             if (hasWindowFunctions || hasGroupBy || hasAggregates) {
                 rejectRestrictedProjections(ctx, lineageSources, table, aliasToTable);
             }
-            if (ctx.DISTINCT() != null && !redundantDistincts.contains(ctx)) {
-                plan.add(distinctStage(table, projected, preProjectionRows));
+            if (ctx.DISTINCT() != null && !threadState().redundantDistincts.contains(ctx)) {
+                plan.add(distinctStage(projected));
             }
             for (final Operator rowLimit : rowLimits) {
                 plan.add(rowLimit);
@@ -7463,6 +8448,12 @@ public class QueryExecutor implements ImportLocalizer {
             // when the plan is asked for its rows.
             recordPlan(plan);
             final ResultSet shape = new ResultSet(columns, new ArrayList<Row>());
+            if (!floors.isEmpty()) {
+                if (!aggregating) {
+                    shape.setCarriedFloors(floors.handedOn(lineageSources, columns, allTables, aliasToTable));
+                }
+                shape.setPolicedTraits(policedTraits(stmtCtx, ctx, lateralContext, aggregating));
+            }
             if (tableData.countedRows >= 0 && !hasGroupBy && !hasAggregates) {
                 shape.markCountedRows(tableData.countedRows);
             }
@@ -7485,8 +8476,11 @@ public class QueryExecutor implements ImportLocalizer {
                     try {
                         final List<Row> rows = plan.execute();
                         logger.trace("Selected {} rows from table: {}", rows.size(), tableName);
-                        final ResultSet selected = new ResultSet(columns, rows);
+                        final ResultSet selected = rows instanceof RowsProjectedOnRead
+                            ? ResultSet.ofScan(columns, (RowsProjectedOnRead) rows) : new ResultSet(columns, rows);
                         selected.setRelationStatistics(shape.getRelationStatistics());
+                        selected.setCarriedFloors(shape.getCarriedFloors());
+                        selected.setPolicedTraits(shape.getPolicedTraits());
                         if (waitingRefusal != null) {
                             throw waitingRefusal;
                         }
@@ -7594,6 +8588,19 @@ public class QueryExecutor implements ImportLocalizer {
                 return applyRowAccessPolicy(input, table);
             }
         };
+    }
+
+    /** Every name a CONNECT BY query's START WITH and its step condition read must be one of its FROM clause's. */
+    private void rejectHierarchyNames(final FrostlakeParser.SelectClauseContext ctx, final Table table,
+                                      final Map<String, Table> aliasToTable, final List<Table> allTables) {
+        final FrostlakeParser.ConnectByClauseContext clause = ctx.connectByClause();
+        final Set<String> outputNames = selectItemAliasNames(ctx);
+        if (clause.startWithClause() != null) {
+            final ParserRuleContext seed = clause.startWithClause().booleanExpr();
+            validateClauseColumnScope(getOriginalText(seed), table, aliasToTable, allTables, outputNames, seed);
+        }
+        final ParserRuleContext step = clause.connectByPredicate().booleanExpr();
+        validateClauseColumnScope(getOriginalText(step), table, aliasToTable, allTables, outputNames, step);
     }
 
     /** The CONNECT BY stage: the relation expanded into its hierarchy, over the FROM shape in force before it. */
@@ -7878,7 +8885,7 @@ public class QueryExecutor implements ImportLocalizer {
                     aheadEval.setOuterLateralContext(lateralContext);
                 }
                 final List<Object> noValues = new ArrayList<>();
-                for (int i = 0; table != null && i < table.getColumns().size(); i++) {
+                for (int i = 0; table != null && i < table.columnCount(); i++) {
                     noValues.add(null);
                 }
                 SubqueryAhead.computeAhead(QueryExecutor.this, ctx.selectList(), aheadEval, new Row(noValues),
@@ -7887,13 +8894,29 @@ public class QueryExecutor implements ImportLocalizer {
         };
     }
 
-    /** A stage that keeps the rows reaching it for the DISTINCT fold and passes them on unchanged. */
-    private static Operator snapshotStage(final List<List<Row>> keptRows) {
-        return new StageOperator("SNAPSHOT") {
+    /**
+     * The stage in which an aggregation policy folds a DISTINCT's small groups.
+     *
+     * @param sourceRows holds the rows the projection read, index-aligned with the rows reaching the stage; empty
+     *                   where nothing projected them
+     * @param floors     the policies the select is under
+     */
+    private static Operator distinctFoldStage(final List<List<Row>> sourceRows, final GroupFloors floors) {
+        return new StageOperator("DISTINCT[fold]") {
             @Override
             protected List<Row> apply(final List<Row> input) {
-                keptRows.clear();
-                keptRows.add(input);
+                return foldDistinctForAggregationPolicy(input, sourceRows.isEmpty() ? input : sourceRows.get(0),
+                    floors);
+            }
+        };
+    }
+
+    /** Notes, behind the select list, which guarded row each of its rows stands for (see FloorCount). */
+    private static Operator guardedRowsStage(final List<List<Row>> sourceRows, final GroupFloors floors) {
+        return new StageOperator("GUARDED ROWS") {
+            @Override
+            protected List<Row> apply(final List<Row> input) {
+                floors.handOn(sourceRows.isEmpty() ? input : sourceRows.get(0), input);
                 return input;
             }
         };
@@ -7901,11 +8924,11 @@ public class QueryExecutor implements ImportLocalizer {
 
     /** The ORDER BY stage over the projected output, every key matching an output column. */
     private Operator outputOrderByStage(final FrostlakeParser.SelectStatementContext stmtCtx, final Table table,
-                                        final Map<String, Table> aliasToTable) {
+                                        final Map<String, Table> aliasToTable, final List<Table> allTables) {
         return new StageOperator("ORDER BY[output]") {
             @Override
             protected List<Row> apply(final List<Row> input) {
-                return orderByAfterGroupBy(input, stmtCtx, null, table, aliasToTable);
+                return orderByAfterGroupBy(input, stmtCtx, null, table, aliasToTable, allTables);
             }
         };
     }
@@ -7946,31 +8969,38 @@ public class QueryExecutor implements ImportLocalizer {
                                          final Map<String, Table> aliasToTable, final List<Table> allTables,
                                          final boolean windowed, final Map<Row, Object[]> windowKeyValues,
                                          final Map<String, Integer> windowKeyIndex,
-                                         final Map<Row, List<Row>> rowToGroup) {
+                                         final Map<Row, List<Row>> rowToGroup,
+                                         final Map<String, Object> lateralContext) {
         return new StageOperator("ORDER BY[" + (windowed ? "windowed" : "grouped") + "]") {
             @Override
             protected List<Row> apply(final List<Row> input) {
                 final GroupOrderKeyResolver resolver = windowed
                     ? newWindowOrderResolver(input, windowKeyValues, windowKeyIndex)
                     : newGroupOrderResolver(input, rowToGroup, table, aliasToTable, allTables, ctx);
-                return orderByAfterGroupBy(input, stmtCtx, resolver, table, aliasToTable);
+                // An aggregate an ordering key computes reads the row around this query in its argument, as one of
+                // the select list does (see AggregateOuterRow).
+                final Map<String, Object> displacedOuter =
+                    lateralContext == null ? null : AggregateOuterRow.begin(lateralContext);
+                try {
+                    return orderByAfterGroupBy(input, stmtCtx, resolver, table, aliasToTable, allTables);
+                } finally {
+                    if (lateralContext != null) {
+                        AggregateOuterRow.end(displacedOuter);
+                    }
+                }
             }
         };
     }
 
     /**
-     * The DISTINCT stage. An aggregation policy folds its small groups first; then a collated column
-     * de-duplicates under its collation, and the row that survives reports the smallest of the values that
-     * folded into it.
+     * The DISTINCT stage. A collated column de-duplicates under its collation, and the row that survives reports
+     * the smallest of the values that folded into it.
      */
-    private Operator distinctStage(final Table table, final CollationSpec[] projected,
-                                   final List<List<Row>> preProjectionRows) {
+    private static Operator distinctStage(final CollationSpec[] projected) {
         return new StageOperator("DISTINCT") {
             @Override
             protected List<Row> apply(final List<Row> input) {
-                final List<Row> folded = foldDistinctForAggregationPolicy(input,
-                    preProjectionRows.isEmpty() ? input : preProjectionRows.get(0), table);
-                final List<Row> distinct = SetOperations.applyDistinct(folded, projected);
+                final List<Row> distinct = SetOperations.applyDistinct(input, projected);
                 logger.trace("Applied DISTINCT, reduced to {} unique rows", distinct.size());
                 return distinct;
             }
@@ -7999,14 +9029,15 @@ public class QueryExecutor implements ImportLocalizer {
     /**
      * A FROM-less item's value while a relation is read for its shape only: computed when it can be,
      * NULL when the computation faults at value time — that fault belongs to whoever reads the view —
-     * while a refusal the compiler raises still propagates.
+     * while a refusal the compiler raises still propagates, and so does what ends the statement itself.
      */
     private static Object shapeOnlyValue(final ExpressionEvaluator evaluator, final String exprText,
                                          final Row row) {
         try {
             return evaluator.evaluate(exprText, row);
         } catch (final RuntimeException failed) {
-            if (SqlCompilationError.isCompilationError(failed.getMessage())) {
+            if (SqlCompilationError.isCompilationError(failed.getMessage())
+                    || StatementCanceledException.endsStatement(failed)) {
                 throw failed;
             }
             return null;
@@ -8257,7 +9288,13 @@ public class QueryExecutor implements ImportLocalizer {
                 plan.add(fromlessRowLimit(stmtCtx, window));
             }
             recordPlan(plan);
-            return new PlannedQuery(new ResultSet(columns, new ArrayList<Row>()), plan.describeStages()) {
+            // A select of its items and nothing else is merged into the query reading it, which then is told the items.
+            final List<String> mergedItems = ctx.DISTINCT() == null && ctx.topClause() == null && whereCtxNoFrom == null
+                && havingNoFrom == null && ctx.qualifyClause() == null && pagesItsRow && stmtCtx.limitClause() == null
+                && stmtCtx.fetchClause() == null && itemSources.size() == columns.size()
+                ? itemSources : Collections.<String>emptyList();
+            final ResultSet shape = new ResultSet(columns, new ArrayList<Row>()).markFromless(mergedItems);
+            return new PlannedQuery(shape, plan.describeStages()) {
                 @Override
                 ResultSet run() {
                     try {
@@ -8265,7 +9302,7 @@ public class QueryExecutor implements ImportLocalizer {
                         if (!inRelationBody) {
                             DeferredFault.requireNone(rows);
                         }
-                        return new ResultSet(columns, rows);
+                        return new ResultSet(columns, rows).markFromless(mergedItems);
                     } catch (final Exception e) {
                         throw StatementErrors.propagate(e);
                     }
@@ -8364,7 +9401,9 @@ public class QueryExecutor implements ImportLocalizer {
                     // judges a FROM query's items — the calls in the order written, each after the calls it
                     // holds: ABS(1, 2) + f(1) is refused for the ABS and f(ABS(1, 2)) too, and
                     // 'x' || ARRAY_CONSTRUCT(1) before anything is computed.
-                    evaluator.validateStrict(ExpressionEvaluator.parse(exprText));
+                    evaluator.validateStrictSelectItem(ExpressionEvaluator.parse(exprText),
+                        selectList.getParent() instanceof FrostlakeParser.SelectClauseContext
+                            ? (FrostlakeParser.SelectClauseContext) selectList.getParent() : null);
                     value = RelationShapeOnly.isActive()
                         ? shapeOnlyValue(evaluator, exprText, dummyRow)
                         : fromlessItemValue(evaluator, exprText, dummyRow);
@@ -8402,6 +9441,7 @@ public class QueryExecutor implements ImportLocalizer {
             columns.add(itemCollation == null ? projectedItem
                 : projectedItem.withCollation(itemCollation.getText(), itemHeld.getLevel() == CollationLevel.EXPLICIT));
             values.add(value);
+            QueryMemory.chargeValue(value, null);
             selectAliasValues.put(columnName.toUpperCase(Locale.ROOT), value);
             ownAliases.add(columnName.toUpperCase(Locale.ROOT));
             if (projectedItem.getStaticType() != null) {
@@ -8765,6 +9805,18 @@ public class QueryExecutor implements ImportLocalizer {
      * name bare, a generated SYS_CONSTRAINT_* in double quotes.
      */
     private void enforceCheckConstraints(final Table table, final Row row) {
+        enforceCheckConstraints(table, row, null);
+    }
+
+    /**
+     * The same for a row of a table no schema holds yet, the one a CREATE TABLE … AS SELECT fills before it takes
+     * its name: the table is named as the statement gives it.
+     *
+     * @param table    the table
+     * @param row      the row about to be written
+     * @param fullName the table's full name, or null where the catalog holds the table
+     */
+    public void enforceCheckConstraints(final Table table, final Row row, final String fullName) {
         final List<CheckConstraint> checks = table.getCheckConstraints();
         if (checks.isEmpty()) {
             return;
@@ -8775,7 +9827,7 @@ public class QueryExecutor implements ImportLocalizer {
             final Object verdict = evaluator.evaluate(check.getExpression(), row);
             if (verdict != null && !SqlTruth.isTrue(verdict)) {
                 throw new RuntimeException("Operation on table "
-                    + homeNameOf(table) + " failed because CHECK constraint "
+                    + (fullName != null ? fullName : homeNameOf(table)) + " failed because CHECK constraint "
                     + check.getReportedName() + ", which requires that " + check.getExpression()
                     + ", was violated");
             }
@@ -8894,6 +9946,12 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     private Object coerceWriteValue(final Object value, final DataType type) {
+        final Object written = coercedWriteValue(value, type);
+        // The rows of a load hold a few timestamps between them: an equal one kept a moment ago stands for this.
+        return written instanceof LocalDateTime ? RecentTimestamps.shared((LocalDateTime) written) : written;
+    }
+
+    private Object coercedWriteValue(final Object value, final DataType type) {
         if (value == null) {
             return null;
         }
@@ -9173,6 +10231,10 @@ public class QueryExecutor implements ImportLocalizer {
                 throw e;
             }
 
+            if (ifExists && isHidden("TABLE", QualifiedName.parse(tableName).parts())) {
+                logger.debug("Table does not exist (IF EXISTS): {}", tableName);
+                return;
+            }
             // A TRUNCATE asks TRUNCATE on the table (live-verified).
             requirePrivilege(Privilege.TRUNCATE, "TABLE", tableName);
 
@@ -9215,23 +10277,46 @@ public class QueryExecutor implements ImportLocalizer {
      */
     public void emptyTableContents(final String fullyQualifiedName) {
         // Truncation also discards the table's COPY load history: a re-COPY after TRUNCATE
-        // reloads the same files, while after DELETE it still skips them. Under deferred-apply the history goes
-        // with the rows: at once for the transaction itself, for everyone at its commit, and not at a ROLLBACK.
+        // reloads the same files, while after DELETE it still skips them. The history goes with the rows: at once
+        // for the transaction itself, for everyone at its commit, and not where the statement or the transaction
+        // is undone.
+        final Table emptied = stagedTable(fullyQualifiedName);
+        if (!transactionManager.hasActiveTransaction()) {
+            transactionManager.beginTransaction();
+        }
+        final Transaction own = transactionManager.getCurrentTransaction();
+        if (emptied != null) {
+            copyExecutor.forgetLoadsAtCommit(emptied, own);
+        }
         if (deferredApply) {
-            if (!transactionManager.hasActiveTransaction()) {
-                transactionManager.beginTransaction();
-            }
-            final Transaction own = transactionManager.getCurrentTransaction();
-            final Table visible = stagedTable(fullyQualifiedName);
-            copyExecutor.forgetLoadHistoryAtCommit(fullyQualifiedName, visible != null && visible.isTemporary(), own);
             own.getWriteSet()
                 .recordTruncate(fullyQualifiedName, storageEngine.getTableStorage(fullyQualifiedName).getRowIds());
         } else {
-            resetCopyLoadHistory(fullyQualifiedName);
+            // The streams' records are the transaction's, as the rows are: taken back with them.
             if (streamManager != null && storageEngine.hasTable(fullyQualifiedName)) {
                 streamManager.trackTruncate(fullyQualifiedName, storageEngine.getTableStorage(fullyQualifiedName));
             }
+            // Each row leaves as a logged delete, as a DELETE's does: the statement that empties the table and then
+            // fails, or the transaction that rolls back, stores the rows again.
+            final TableStorage held = storageEngine.getTableStorage(fullyQualifiedName);
+            for (int i = held.getRowCount() - 1; i >= 0; i--) {
+                own.logDelete(fullyQualifiedName, i, held.getRowId(i), held.getRow(i));
+            }
             storageEngine.truncateTable(fullyQualifiedName);
+        }
+    }
+
+    /**
+     * Takes the time-travel snapshot of the tables the statement wrote. Where DML applies at once and the statement
+     * runs in a transaction that outlives it, the rows it left are not committed: the snapshot waits for the
+     * transaction's end, so no point in time holds rows a ROLLBACK took back. A statement that failed settles what its
+     * undo left due the same way, so nothing waits on its thread for the statement the thread runs next.
+     */
+    public void snapshotWrittenTables() {
+        if (!deferredApply && transactionManager.isLastingTransaction()) {
+            transactionManager.getCurrentTransaction().holdSnapshots(storageEngine.takeDirtyTables());
+        } else {
+            storageEngine.snapshotDirtyTables();
         }
     }
 
@@ -9414,6 +10499,68 @@ public class QueryExecutor implements ImportLocalizer {
         final String prefix = putTarget.getPrefix().isEmpty() || putTarget.getPrefix().endsWith("/")
             ? putTarget.getPrefix() : putTarget.getPrefix() + "/";
         return StagePathSegments.fileToWrite(putTarget.getRoot(), prefix + name).getParent();
+    }
+
+    /**
+     * The local file a PUT's file of a name is kept at, the directories above it made where they are missing.
+     *
+     * @param ctx  the PUT
+     * @param name the name the file lands under
+     * @return the file
+     * @throws IOException where a directory cannot be made
+     */
+    public Path putFile(final FrostlakeParser.PutStatementContext ctx, final String name) throws IOException {
+        final StagePrefix target = resolveStagePrefix(stageLocationText(StageLocation.of(ctx.stageLocation())));
+        if (target == null || target.getRoot() == null) {
+            return putDirectory(ctx, name).resolve(StagePathSegments.safe(name));
+        }
+        final String prefix = target.getPrefix().isEmpty() || target.getPrefix().endsWith("/")
+            ? target.getPrefix() : target.getPrefix() + "/";
+        return StagePathSegments.fileToWrite(target.getRoot(), prefix + name);
+    }
+
+    /**
+     * The files a PUT's target path holds already: those whose names begin as given.
+     *
+     * @param ctx    the PUT
+     * @param prefix how the names begin
+     * @return the files' sizes by their names, in the order of the names
+     * @throws IOException where the directory cannot be read
+     */
+    public Map<String, Long> putTargetFiles(final FrostlakeParser.PutStatementContext ctx, final String prefix)
+            throws IOException {
+        final String location = stageLocationText(StageLocation.of(ctx.stageLocation()));
+        final StagePrefix target = resolveStagePrefix(location);
+        final Path directory = target == null || target.getRoot() == null ? resolveCopyBaseDir(location)
+            : StagePathSegments.resolve(target.getRoot(), target.getPrefix());
+        final Map<String, Long> files = new TreeMap<>();
+        if (directory == null || !Files.isDirectory(directory)) {
+            return files;
+        }
+        try (DirectoryStream<Path> entries = Files.newDirectoryStream(directory)) {
+            for (final Path entry : entries) {
+                final String onDisk = entry.getFileName().toString();
+                final String name = StagePathSegments.written(onDisk);
+                final Path file = StagePathSegments.ownFileOf(entry);
+                if (!StagePathSegments.OWN_FILE.equals(onDisk) && name.startsWith(prefix)
+                        && Files.isRegularFile(file)) {
+                    files.put(name, Long.valueOf(Files.size(file)));
+                }
+            }
+        }
+        return files;
+    }
+
+    /**
+     * Whether the stage a PUT or a GET names keeps its files as they are sent, the store encrypting them.
+     *
+     * @param location the statement's stage location
+     * @return true for a stage of {@code ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')}
+     */
+    public boolean keepsFilesAsSent(final FrostlakeParser.StageLocationContext location) {
+        final String text = stageLocationText(StageLocation.of(location)).substring(1);
+        final int slash = text.indexOf('/');
+        return serverSideEncryptedStage(slash < 0 ? text : text.substring(0, slash));
     }
 
     /**
@@ -10151,7 +11298,7 @@ public class QueryExecutor implements ImportLocalizer {
             stage != null ? stageOwner(objectName, stage)
                 : ofTable ? tableStageOwner(objectName) : getFullyQualifiedTableName(objectName), "");
         try {
-            deleteStageTree(dir);
+            StageTree.delete(dir);
         } catch (final IOException e) {
             logger.warn("Could not reset internal stage directory {}", dir, e);
         }
@@ -10161,24 +11308,6 @@ public class QueryExecutor implements ImportLocalizer {
             Files.createDirectories(dir);
         } catch (final IOException e) {
             logger.warn("Could not create internal stage directory {}", dir, e);
-        }
-    }
-
-    /** Deletes a stage directory with everything under it; a directory that is not there is left alone. */
-    private static void deleteStageTree(final Path dir) throws IOException {
-        if (!Files.isDirectory(dir)) {
-            return;
-        }
-        try (final java.util.stream.Stream<Path> walk = Files.walk(dir)) {
-            final List<Path> paths = new ArrayList<>();
-            final Iterator<Path> iterator = walk.iterator();
-            while (iterator.hasNext()) {
-                paths.add(iterator.next());
-            }
-            Collections.sort(paths, Collections.reverseOrder());
-            for (final Path path : paths) {
-                Files.deleteIfExists(path);
-            }
         }
     }
 
@@ -10197,15 +11326,27 @@ public class QueryExecutor implements ImportLocalizer {
      * @param kind     {@code tables} or {@code stages}
      * @param oldOwner the owner's full name before, under its stored names
      * @param newOwner the owner's full name after
+     * @param loaded   the tables a COPY has loaded files into ({@link #loadedTables})
      */
-    private void moveInternalStageDir(final String kind, final String oldOwner, final String newOwner) {
+    private void moveInternalStageDir(final String kind, final String oldOwner, final String newOwner,
+                                      final List<Table> loaded) {
         final Path from = internalStageDir(kind, oldOwner, "");
         final Path to = internalStageDir(kind, newOwner, "");
-        if (StatementClock.isReplay() || from.equals(to)) {
+        if (from.equals(to)) {
+            return;
+        }
+        // The files a table loaded from the stage stay loaded where they are now: a COPY skips them as before.
+        final String oldKeys = copyExecutor.loadKeyPrefix(from);
+        final String newKeys = copyExecutor.loadKeyPrefix(to);
+        for (final Table table : loaded) {
+            table.getLoads().stageMoved(oldKeys, newKeys);
+        }
+        copyExecutor.stageMoved(oldKeys, newKeys);
+        if (StatementClock.isReplay()) {
             return;
         }
         try {
-            deleteStageTree(to);
+            StageTree.delete(to);
             if (Files.isDirectory(from)) {
                 Files.createDirectories(to.getParent());
                 Files.move(from, to);
@@ -10213,6 +11354,23 @@ public class QueryExecutor implements ImportLocalizer {
         } catch (final IOException e) {
             logger.warn("Could not move internal stage directory {} to {}", from, to, e);
         }
+    }
+
+    /** The tables that hold a file as loaded, whose load keys follow a stage that moves. */
+    private List<Table> loadedTables() {
+        final List<Table> loaded = new ArrayList<>();
+        for (final Database database : catalog.getAllDatabases()) {
+            for (final Schema schema : database.getAllSchemas()) {
+                final List<Table> tables = new ArrayList<>(schema.getTables());
+                tables.addAll(schema.getShadowedTables());
+                for (final Table table : tables) {
+                    if (!table.getLoads().holdsNoFile()) {
+                        loaded.add(table);
+                    }
+                }
+            }
+        }
+        return loaded;
     }
 
     /**
@@ -10237,7 +11395,7 @@ public class QueryExecutor implements ImportLocalizer {
             }
             try {
                 if (!holdsFiles(live)) {
-                    deleteStageTree(live);
+                    StageTree.delete(live);
                     continue;
                 }
                 final Path parked = setAsideDir(setAsideRoot(true), stage[0], live, version.getStageToken());
@@ -10277,7 +11435,7 @@ public class QueryExecutor implements ImportLocalizer {
                     Files.createDirectories(live);
                     continue;
                 }
-                deleteStageTree(live);
+                StageTree.delete(live);
                 Files.move(parked, live);
             } catch (final IOException e) {
                 logger.warn("Could not restore the stage directory {} of an undropped object", live, e);
@@ -10301,7 +11459,7 @@ public class QueryExecutor implements ImportLocalizer {
             final Path parked = setAsideDir(root, stage[0], internalStageDir(stage[0], stage[1], ""),
                 version.getStageToken());
             try {
-                deleteStageTree(parked);
+                StageTree.delete(parked);
             } catch (final IOException e) {
                 logger.warn("Could not delete the set-aside stage directory {} of a purged version", parked, e);
             }
@@ -10520,7 +11678,7 @@ public class QueryExecutor implements ImportLocalizer {
 
     private static void deleteOwnStageRoot(final Path own) {
         try {
-            deleteStageTree(own);
+            StageTree.delete(own);
         } catch (final IOException e) {
             logger.warn("Could not delete the engine's own stages in {}", own, e);
         }
@@ -10606,17 +11764,15 @@ public class QueryExecutor implements ImportLocalizer {
     private void moveSchemaStageDirs(final Schema schema, final String oldDatabase, final String oldSchema) {
         final List<Table> tables = new ArrayList<>(schema.getTables());
         tables.addAll(schema.getShadowedTables());
+        final List<Table> loaded = loadedTables();
         for (final Table table : tables) {
             final String oldQualified = QualifiedName.key(oldDatabase, oldSchema, table.getName());
             final String newQualified = QualifiedName.key(schema.getDatabaseName(), schema.getName(), table.getName());
-            final Path from = internalStageDir(tableStageKind(table), oldQualified, "");
-            final Path to = internalStageDir(tableStageKind(table), newQualified, "");
-            moveInternalStageDir(tableStageKind(table), oldQualified, newQualified);
-            copyExecutor.followMovedTable(oldQualified, newQualified, from, to, table.isTemporary());
+            moveInternalStageDir(tableStageKind(table), oldQualified, newQualified, loaded);
         }
         for (final Stage stage : schema.getStages()) {
             moveInternalStageDir(namedStageKind(stage), QualifiedName.key(oldDatabase, oldSchema, stage.getName()),
-                QualifiedName.key(schema.getDatabaseName(), schema.getName(), stage.getName()));
+                QualifiedName.key(schema.getDatabaseName(), schema.getName(), stage.getName()), loaded);
         }
     }
 
@@ -10705,7 +11861,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @param newOwner its full name after
      */
     public void followRenamedStage(final Stage stage, final String oldOwner, final String newOwner) {
-        moveInternalStageDir(namedStageKind(stage), oldOwner, newOwner);
+        moveInternalStageDir(namedStageKind(stage), oldOwner, newOwner, loadedTables());
     }
 
     /**
@@ -10724,6 +11880,18 @@ public class QueryExecutor implements ImportLocalizer {
      *
      * @param session the number of the session that ended, or null for every session
      */
+    /**
+     * Whether a session's temporary stages, or its temporary tables' stages, have a directory of files left.
+     *
+     * @param session the session's number
+     * @return true where {@link #discardTemporaryStageFiles} would delete something for it
+     */
+    public boolean holdsTemporaryStageFiles(final long session) {
+        final String number = String.valueOf(session);
+        return Files.exists(internalStageRoot().resolve(TEMPORARY_STAGES).resolve(number))
+            || Files.exists(internalStageRoot().resolve(TEMPORARY_TABLE_STAGES).resolve(number));
+    }
+
     public void discardTemporaryStageFiles(final Long session) {
         if (StatementClock.isReplay()) {
             return;
@@ -10734,8 +11902,8 @@ public class QueryExecutor implements ImportLocalizer {
         final Path tables = session == null ? internalStageRoot().resolve(TEMPORARY_TABLE_STAGES)
             : internalStageRoot().resolve(TEMPORARY_TABLE_STAGES).resolve(String.valueOf(session));
         try {
-            deleteStageTree(dir);
-            deleteStageTree(tables);
+            StageTree.delete(dir);
+            StageTree.delete(tables);
         } catch (final IOException e) {
             logger.warn("Could not delete the temporary stage directory {}", dir, e);
         }
@@ -10872,21 +12040,14 @@ public class QueryExecutor implements ImportLocalizer {
         return "stages/" + folder + subPath + "/";
     }
 
-    /** Forget a table's COPY load history — TRUNCATE and CREATE OR REPLACE / DROP TABLE all do. */
-    public void resetCopyLoadHistory(final String fullyQualifiedTableName) {
-        final Table visible = stagedTable(fullyQualifiedTableName);
-        resetCopyLoadHistory(fullyQualifiedTableName, visible != null && visible.isTemporary());
-    }
-
     /**
-     * Forgets the files a table has loaded. A temporary table keeps a history of its own, apart from that of a
-     * permanent table of the same name.
+     * The directory of a table's own stage.
      *
-     * @param fullyQualifiedTableName the table's qualified name
-     * @param temporary               whether the table is the temporary one of that name
+     * @param tableName the table's name
+     * @return the directory, which may not exist
      */
-    public void resetCopyLoadHistory(final String fullyQualifiedTableName, final boolean temporary) {
-        copyExecutor.forgetLoadHistory(fullyQualifiedTableName, temporary);
+    public Path tableStageDir(final String tableName) {
+        return internalStageDir(tableStageKind(stagedTable(tableName)), tableStageOwner(tableName), "");
     }
 
     public Path resolveStagedFile(final Path baseDir, final String name) {
@@ -11311,21 +12472,14 @@ public class QueryExecutor implements ImportLocalizer {
         storageEngine.renameTable(oldQualified, QualifiedName.key(parts));
         // What an open transaction changed in it, it changed in the renamed table.
         transactionManager.tablesMoved(Collections.singletonMap(oldQualified, QualifiedName.key(parts)));
-        // Its stage goes with it, to the directory of its stored names, and so does what it loaded from there.
+        // Its stage goes with it, to the directory of its stored names.
         moveTableStage(oldQualified, QualifiedName.key(parts));
     }
 
-    /**
-     * A renamed or moved table's stage goes to the directory of its new name, and the table's COPY load history follows
-     * it (see CopyCommandExecutor#followMovedTable).
-     */
+    /** A renamed or moved table's stage goes to the directory of its new name. */
     private void moveTableStage(final String oldQualified, final String newQualified) {
-        final Table table = stagedTable(newQualified);
-        final String kind = tableStageKind(table);
-        final Path from = internalStageDir(kind, oldQualified, "");
-        final Path to = internalStageDir(kind, tableStageOwner(newQualified), "");
-        moveInternalStageDir(kind, oldQualified, tableStageOwner(newQualified));
-        copyExecutor.followMovedTable(oldQualified, newQualified, from, to, table != null && table.isTemporary());
+        moveInternalStageDir(tableStageKind(stagedTable(newQualified)), oldQualified, tableStageOwner(newQualified),
+            loadedTables());
     }
 
     /** Re-key a renamed database's row storage to its new name (ALTER DATABASE RENAME TO). */
@@ -11401,7 +12555,34 @@ public class QueryExecutor implements ImportLocalizer {
             streamManager.onColumnDropped(fullyQualifiedName, index);
         }
         for (final Transaction open : transactionManager.getActiveTransactions()) {
-            open.getWriteSet().dropColumnSlot(fullyQualifiedName, index);
+            if (open.concerns(fullyQualifiedName)) {
+                open.getWriteSet().dropColumnSlot(fullyQualifiedName, index);
+            }
+        }
+    }
+
+    /**
+     * Refuse a column to be added to a table that holds rows when the value each of them is given fails a check of
+     * the column's own definition (live-verified). The table is named bare and the constraint without quotes, where a
+     * row written later is refused by the table's full name.
+     *
+     * @param check              the check, which reads no column but the added one
+     * @param column             the column to be added
+     * @param fullyQualifiedName the table's storage name
+     * @param tableName          the table's own name
+     */
+    public void requireAddedColumnPasses(final CheckConstraint check, final TableColumn column,
+                                         final String fullyQualifiedName, final String tableName) {
+        final List<TableColumn> alone = new ArrayList<>();
+        alone.add(column);
+        final List<Object> values = new ArrayList<>();
+        values.add(column.isVirtual() ? null
+            : evaluateDefaultValue(column.getDefaultValue(), fullyQualifiedName, column.getName()));
+        final Object verdict = new ExpressionEvaluator(new Table(tableName, alone, false), getFunctionRegistry(), catalog,
+            this).evaluate(check.getExpression(), new Row(values));
+        if (verdict != null && !SqlTruth.isTrue(verdict)) {
+            throw new RuntimeException("Operation on table " + tableName + " failed because CHECK constraint "
+                + check.getName() + ", which requires that " + check.getExpression() + ", was violated");
         }
     }
 
@@ -11430,7 +12611,9 @@ public class QueryExecutor implements ImportLocalizer {
             streamManager.onColumnAdded(fullyQualifiedName, width, stored);
         }
         for (final Transaction open : transactionManager.getActiveTransactions()) {
-            open.getWriteSet().appendColumnSlot(fullyQualifiedName, width, stored);
+            if (open.concerns(fullyQualifiedName)) {
+                open.getWriteSet().appendColumnSlot(fullyQualifiedName, width, stored);
+            }
         }
     }
 
@@ -11491,7 +12674,7 @@ public class QueryExecutor implements ImportLocalizer {
                 return 0;
             }
         }
-        return Integer.parseInt(columnName.substring(1));
+        return SqlIdentifiers.positionOf(columnName);
     }
 
     /** The {@code $N} spelling of a qualified name's last part, or null when that part is a name. */
@@ -11798,7 +12981,8 @@ public class QueryExecutor implements ImportLocalizer {
      * Evaluate a column DEFAULT expression's text against an empty row (a default that reads no column), where
      * the TABLE lives: a name the expression leaves unqualified, a sequence's {@code seq.NEXTVAL} above all,
      * resolves in the table's database and schema, as a view's body does, whatever the writing session's context.
-     * The session's context is put back however the expression ends.
+     * It reads with the rights of the table's owner, so whoever may write the table draws its defaults. The session's
+     * context is put back however the expression ends.
      *
      * @param expressionText     the default as written
      * @param fullyQualifiedName the table's DB.SCHEMA.NAME, or null to evaluate in the session's context
@@ -11823,9 +13007,20 @@ public class QueryExecutor implements ImportLocalizer {
         final String savedDatabase = catalog.heldDatabaseName();
         final String savedSchema = catalog.heldSchemaName();
         catalog.restoreContext(home[0], home[1]);
+        final Schema schema = catalog.getDatabase(home[0]).getSchema(home[1]);
+        final String owner = securityManager != null && schema.hasTable(home[2]) ? schema.getTable(home[2]).getOwner()
+            : null;
+        final String rights = owner == null ? null : securityManager.enterPolicyOwnerRights(owner);
+        final Boolean filling = ColumnDefaultCalls.begin();
         try {
             return evaluator.evaluate(expressionText, row);
+        } catch (final UnexpandableDefaultCall replaced) {
+            throw DefaultExpressionCalls.refusalAsItReadsNow(this, expressionText, replaced);
         } finally {
+            ColumnDefaultCalls.end(filling);
+            if (owner != null) {
+                securityManager.leavePolicyOwnerRights(rights);
+            }
             catalog.restoreContext(savedDatabase, savedSchema);
         }
     }
@@ -11854,24 +13049,6 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * A view as a statement's source outside a FROM clause — a MERGE's USING: its body planned where the view
-     * lives, its rows produced when they are read. A view whose body no longer compiles is refused under its name.
-     *
-     * @param name  the view as named
-     * @param alias the alias written after the source, or null
-     * @return the source, or null when the name is not a view's
-     */
-    TableData resolveViewTableData(final String name, final String alias) {
-        final View view;
-        try {
-            view = resolveView(name);
-        } catch (final RuntimeException notAView) {
-            return null;
-        }
-        return view == null ? null : plannedView(view, name, view.getDefinition(), alias);
-    }
-
-    /**
      * Expands every view a parsed body names as a relation, reading nothing: one whose own body no longer compiles
      * is refused under its name.
      *
@@ -11897,7 +13074,7 @@ public class QueryExecutor implements ImportLocalizer {
     void expandTargetView(final String name) {
         final View view;
         try {
-            view = resolveView(name);
+            view = findView(name);
         } catch (final RuntimeException notAView) {
             return;
         }
@@ -11979,8 +13156,8 @@ public class QueryExecutor implements ImportLocalizer {
      * scope, its items waiting for the reading statement, which is in force again when the planned body runs.
      */
     private PlannedQuery planRelationBody(final String body) {
-        final boolean blind = duplicateBlindView;
-        duplicateBlindView = false;
+        final boolean blind = threadState().duplicateBlindView;
+        threadState().duplicateBlindView = false;
         final boolean outerBody = RelationBody.begin();
         try {
             return underRelationBody(planStatementText(body, blind), true);
@@ -12044,11 +13221,11 @@ public class QueryExecutor implements ImportLocalizer {
             final FrostlakeParser.SelectStatementContext statement = parseSelectStatementCached(sql);
             if (duplicateBlind && DuplicateBlindReading.hasTopCheck(statement)) {
                 blindBody = statement;
-                duplicateBlindBodies.add(statement);
+                threadState().duplicateBlindBodies.add(statement);
             } else if (duplicateBlind) {
                 redundant = DuplicateBlindReading.redundantDistinct(statement);
                 if (redundant != null) {
-                    redundantDistincts.add(redundant);
+                    threadState().redundantDistincts.add(redundant);
                 }
                 grouped = DuplicateBlindReading.redundantGrouping(statement);
                 passing = DuplicateBlindReading.passingBlock(statement, functionRegistry);
@@ -12068,10 +13245,10 @@ public class QueryExecutor implements ImportLocalizer {
             };
         } finally {
             if (blindBody != null) {
-                duplicateBlindBodies.remove(blindBody);
+                threadState().duplicateBlindBodies.remove(blindBody);
             }
             if (redundant != null) {
-                redundantDistincts.remove(redundant);
+                threadState().redundantDistincts.remove(redundant);
             }
             markBlindReading(grouped, passing, false);
             LeadingCommentOffset.end(displacedComment);
@@ -12087,7 +13264,7 @@ public class QueryExecutor implements ImportLocalizer {
             return true;
         }
         final FrostlakeParser.SelectClauseContext block = DuplicateBlindReading.readingBlock(reference);
-        return block != null && blindReaders.contains(block);
+        return block != null && threadState().blindReaders.contains(block);
     }
 
     /** Marks, or unmarks, a body's grouping dropped and its block a reader blind to duplicates. */
@@ -12095,18 +13272,18 @@ public class QueryExecutor implements ImportLocalizer {
                                   final FrostlakeParser.SelectClauseContext passing, final boolean marked) {
         if (grouped != null) {
             if (marked) {
-                redundantGroupings.add(grouped);
-                blindReaders.add(grouped);
+                threadState().redundantGroupings.add(grouped);
+                threadState().blindReaders.add(grouped);
             } else {
-                redundantGroupings.remove(grouped);
-                blindReaders.remove(grouped);
+                threadState().redundantGroupings.remove(grouped);
+                threadState().blindReaders.remove(grouped);
             }
         }
         if (passing != null) {
             if (marked) {
-                blindReaders.add(passing);
+                threadState().blindReaders.add(passing);
             } else {
-                blindReaders.remove(passing);
+                threadState().blindReaders.remove(passing);
             }
         }
     }
@@ -12174,9 +13351,9 @@ public class QueryExecutor implements ImportLocalizer {
                                                      final List<String> columnNames, final String recursiveViewName) {
         final String savedDatabase = catalog.heldDatabaseName();
         final String savedSchema = catalog.heldSchemaName();
-        final boolean savedCompiling = compilingViewBody;
+        final boolean savedCompiling = threadState().compilingViewBody;
         catalog.restoreContext(database, schema);
-        compilingViewBody = true;
+        threadState().compilingViewBody = true;
         final boolean definition = DefinitionCompile.begin();
         final String outerRecursive = RecursiveViewBody.begin(recursiveViewName);
         try {
@@ -12184,7 +13361,7 @@ public class QueryExecutor implements ImportLocalizer {
         } finally {
             RecursiveViewBody.end(outerRecursive);
             DefinitionCompile.end(definition);
-            compilingViewBody = savedCompiling;
+            threadState().compilingViewBody = savedCompiling;
             catalog.restoreContext(savedDatabase, savedSchema);
         }
     }
@@ -12202,9 +13379,9 @@ public class QueryExecutor implements ImportLocalizer {
                                                               final String body) {
         final String savedDatabase = catalog.heldDatabaseName();
         final String savedSchema = catalog.heldSchemaName();
-        final boolean savedCompiling = compilingViewBody;
+        final boolean savedCompiling = threadState().compilingViewBody;
         catalog.restoreContext(database, schema);
-        compilingViewBody = true;
+        threadState().compilingViewBody = true;
         final boolean previous = RelationShapeOnly.begin();
         try {
             // Compiling the routine's body is the CREATE's own work: it takes no query ID and no history row.
@@ -12215,7 +13392,7 @@ public class QueryExecutor implements ImportLocalizer {
             return resultSetToTable(results.get(0), RESOLVED_SHAPE_NAME).getColumns();
         } finally {
             RelationShapeOnly.end(previous);
-            compilingViewBody = savedCompiling;
+            threadState().compilingViewBody = savedCompiling;
             catalog.restoreContext(savedDatabase, savedSchema);
         }
     }
@@ -12266,15 +13443,15 @@ public class QueryExecutor implements ImportLocalizer {
         final String callerDatabase = catalog.heldDatabaseName();
         final String callerSchema = catalog.heldSchemaName();
         final boolean elsewhere = !home.getDatabaseName().equals(callerDatabase) || !home.getName().equals(callerSchema);
-        final boolean savedCompiling = compilingViewBody;
+        final boolean savedCompiling = threadState().compilingViewBody;
         if (elsewhere) {
             catalog.restoreContext(home.getDatabaseName(), home.getName());
         }
-        compilingViewBody = true;
+        threadState().compilingViewBody = true;
         try {
             return body.run();
         } finally {
-            compilingViewBody = savedCompiling;
+            threadState().compilingViewBody = savedCompiling;
             if (elsewhere) {
                 catalog.restoreContext(callerDatabase, callerSchema);
             }
@@ -12311,7 +13488,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the name to resolve
      */
     public String searchPathQualified(final String written) {
-        if (compilingViewBody || written == null || catalog.getCurrentDatabase() == null
+        if (threadState().compilingViewBody || written == null || catalog.getCurrentDatabase() == null
                 || catalog.getCurrentSchema() == null) {
             return written;
         }
@@ -12365,21 +13542,21 @@ public class QueryExecutor implements ImportLocalizer {
      */
     public String storedRelationKind(final String name) {
         try {
-            if (resolveView(name) != null) {
+            if (findView(name) != null) {
                 return "VIEW";
             }
         } catch (final RuntimeException notAView) {
             // not a view
         }
         try {
-            if (resolveMaterializedView(name) != null) {
+            if (findMaterializedView(name) != null) {
                 return "MATERIALIZED_VIEW";
             }
         } catch (final RuntimeException notAMaterializedView) {
             // not a materialized view
         }
         try {
-            if (resolveDynamicTable(name) != null) {
+            if (findDynamicTable(name) != null) {
                 return "DYNAMIC_TABLE";
             }
         } catch (final RuntimeException notADynamicTable) {
@@ -12415,7 +13592,7 @@ public class QueryExecutor implements ImportLocalizer {
      * completed to its full path in the view's schema, so that a miss names what live names.
      */
     private String viewScopeQualified(final String tableName) {
-        if (!compilingViewBody) {
+        if (!threadState().compilingViewBody) {
             return tableName;
         }
         return scopeQualified(tableName);
@@ -12454,6 +13631,40 @@ public class QueryExecutor implements ImportLocalizer {
         // A TEMPORARY table of the name shadows the view for the session that made it, so the read
         // reaches the table - and uncovers the view again when the table is dropped (live-verified).
         return schema.hasTemporaryTable(actualViewName) ? null : schema.getViewExact(actualViewName);
+    }
+
+    /**
+     * {@link #resolveView} for a name that may be no view: null when its schema holds no view of the name, where
+     * resolveView refuses it. A schema that is not there is refused all the same.
+     */
+    private View findView(final String viewName) {
+        final String[] parts = catalog.withoutAccount(QualifiedName.parse(viewName).parts(), 3);
+        final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final String actualViewName = parts[parts.length - 1];
+        return schema.hasTemporaryTable(actualViewName) || !schema.hasViewExact(actualViewName)
+            ? null : schema.getViewExact(actualViewName);
+    }
+
+    /**
+     * {@link #resolveMaterializedView} for a name that may be no materialized view: null when its schema holds none
+     * of the name, where resolveMaterializedView refuses it. A schema that is not there is refused all the same.
+     */
+    private MaterializedView findMaterializedView(final String name) {
+        final String[] parts = QualifiedName.parse(name).parts();
+        final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final String own = parts[parts.length - 1];
+        return schema.hasTemporaryTable(own) || !schema.hasMaterializedView(own) ? null : schema.getMaterializedView(own);
+    }
+
+    /**
+     * {@link #resolveDynamicTable} for a name that may be no dynamic table: null when its schema holds none of the
+     * name, where resolveDynamicTable refuses it. A schema that is not there is refused all the same.
+     */
+    private DynamicTable findDynamicTable(final String name) {
+        final String[] parts = QualifiedName.parse(name).parts();
+        final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final String own = parts[parts.length - 1];
+        return schema.hasTemporaryTable(own) || !schema.hasDynamicTable(own) ? null : schema.getDynamicTable(own);
     }
 
     /** Resolve a MATERIALIZED VIEW by (optionally qualified) name, its schema as every object's is resolved. */
@@ -12662,6 +13873,14 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 return;
             }
+            case "SEMANTIC_VIEW": {
+                final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+                if (!schema.holdsRelation(name, RelationKind.SEMANTIC_VIEW)) {
+                    throw new RuntimeException(SqlCompilationError.doesNotExist("Semantic View",
+                        schema.qualifiedName(name)));
+                }
+                return;
+            }
             case "CORTEX_SEARCH_SERVICE": {
                 final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
                 if (!schema.hasCortexSearchServiceExact(name)) {
@@ -12674,6 +13893,11 @@ public class QueryExecutor implements ImportLocalizer {
                 // An account object, named without a database or schema.
                 if (catalog.getExternalVolumes().find(name) == null) {
                     throw new RuntimeException(SqlCompilationError.doesNotExist("External volume", name));
+                }
+                return;
+            case "COMPUTE_POOL":
+                if (!catalog.hasComputePoolExact(name)) {
+                    throw new RuntimeException(SqlCompilationError.doesNotExist("Compute pool", name));
                 }
                 return;
             case "NETWORK_POLICY":
@@ -12734,14 +13958,14 @@ public class QueryExecutor implements ImportLocalizer {
         final String written = QualifiedName.join(parts);
         MaterializedView materialized = null;
         try {
-            materialized = resolveMaterializedView(written);
+            materialized = findMaterializedView(written);
         } catch (final RuntimeException notAMaterializedView) {
             // Looked for as a dynamic table next.
         }
         DynamicTable dynamic = null;
         if (materialized == null) {
             try {
-                dynamic = resolveDynamicTable(written);
+                dynamic = findDynamicTable(written);
             } catch (final RuntimeException notADynamicTable) {
                 return null;
             }
@@ -12850,7 +14074,7 @@ public class QueryExecutor implements ImportLocalizer {
             case "VIEW": {
                 final String written = QualifiedName.join(parts);
                 try {
-                    if (resolveMaterializedView(written) != null) {
+                    if (findMaterializedView(written) != null) {
                         return null;
                     }
                 } catch (final RuntimeException notAMaterializedView) {
@@ -12859,7 +14083,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
                 View view = null;
                 try {
-                    view = resolveView(written);
+                    view = findView(written);
                 } catch (final RuntimeException notAView) {
                     // not a view
                 }
@@ -12881,6 +14105,12 @@ public class QueryExecutor implements ImportLocalizer {
             }
             case "EVENT_TABLE":
                 return grantedObject("TABLE", parts, arity, writtenTypes);
+            case "SEMANTIC_VIEW": {
+                final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+                final SemanticView view = schema.getSemanticViewExact(parts[parts.length - 1]);
+                return new GrantedObject("SEMANTIC_VIEW", schema.qualifiedName(view.getName()), view.getOwner(),
+                    view.getCreatedTime(), memberSpellings(schema, view.getName()));
+            }
             case "SCHEMA": {
                 final Schema schema = catalog.resolveSchema(QualifiedName.of(parts));
                 final String full = QualifiedName.join(schema.getDatabaseName(), schema.getName());
@@ -13034,6 +14264,14 @@ public class QueryExecutor implements ImportLocalizer {
                 return volume == null ? null : new GrantedObject("EXTERNAL_VOLUME", volume.getName(),
                     volume.getOwner(), volume.getCreatedTime(), spellings(volume.getName()));
             }
+            case "COMPUTE_POOL": {
+                if (!catalog.hasComputePoolExact(parts[parts.length - 1])) {
+                    return null;
+                }
+                final ComputePool pool = catalog.getComputePoolExact(parts[parts.length - 1]);
+                return new GrantedObject("COMPUTE_POOL", pool.getName(), pool.getOwner(), pool.getCreatedTime(),
+                    spellings(pool.getName()));
+            }
             case "INTEGRATION": {
                 final Integration integration = catalog.getIntegrations().find(parts[parts.length - 1]);
                 return integration == null ? null : new GrantedObject("INTEGRATION", integration.getName(),
@@ -13072,7 +14310,7 @@ public class QueryExecutor implements ImportLocalizer {
             case "VIEW": {
                 final String written = QualifiedName.join(parts);
                 try {
-                    if (resolveMaterializedView(written) != null) {
+                    if (findMaterializedView(written) != null) {
                         return false;
                     }
                 } catch (final RuntimeException notAMaterializedView) {
@@ -13080,7 +14318,7 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 View view = null;
                 try {
-                    view = resolveView(written);
+                    view = findView(written);
                 } catch (final RuntimeException notAView) {
                     // not a view
                 }
@@ -13180,11 +14418,18 @@ public class QueryExecutor implements ImportLocalizer {
                 catalog.requireOwningSchema(QualifiedName.of(parts))
                     .getCortexSearchServiceExact(parts[parts.length - 1]).setOwner(owner);
                 return true;
+            case "SEMANTIC_VIEW":
+                catalog.requireOwningSchema(QualifiedName.of(parts))
+                    .getSemanticViewExact(parts[parts.length - 1]).setOwner(owner);
+                return true;
             case "NETWORK_POLICY":
                 catalog.getSecurityObjects().get(SecurityObjectKind.NETWORK_POLICY, parts[parts.length - 1]).setOwner(owner);
                 return true;
             case "EXTERNAL_VOLUME":
                 catalog.getExternalVolumes().find(parts[parts.length - 1]).setOwner(owner);
+                return true;
+            case "COMPUTE_POOL":
+                catalog.getComputePoolExact(parts[parts.length - 1]).setOwner(owner);
                 return true;
             case "INTEGRATION":
                 catalog.getIntegrations().find(parts[parts.length - 1]).setOwner(owner);
@@ -13214,38 +14459,225 @@ public class QueryExecutor implements ImportLocalizer {
      * @param arity      the number of argument types written after a routine's name, or null for none
      */
     public void requireOwnership(final String objectType, final String[] parts, final Integer arity) {
+        requireOwnership(objectType, parts, arity, true);
+    }
+
+    /**
+     * As {@link #requireOwnership(String, String[], Integer)}, for the object a CREATE OR REPLACE or a CREATE OR ALTER
+     * finds under its name: the name is taken whether or not the session holds a privilege on what holds it, so the
+     * refusal names the ownership the session lacks.
+     *
+     * @param objectType the object's kind, upper-case, as GRANT OWNERSHIP names it
+     * @param parts      the object's name, part by part
+     */
+    public void requireOwnershipToReplace(final String objectType, final String[] parts) {
+        requireOwnership(objectType, parts, null, false);
+    }
+
+    /**
+     * Refuse a CREATE, or a rename, that takes the name of an object the session does not know to be there, whatever
+     * the statement says of an object it finds, OR REPLACE or IF NOT EXISTS: {@code Table 'T' already exists, but
+     * current role has no privileges on it. …}, the kind being the one created, whichever kind of the same namespace
+     * holds the name (live-verified). A temporary object is refused in a sentence of its own.
+     *
+     * @param kind      the kind created, its words joined by underscores
+     * @param written   the new name's canonical parts as written
+     * @param temporary whether the object created is temporary
+     * @param asked     the CREATE privilege the statement asks before it looks at the name, or null when the name
+     *                  comes first
+     */
+    public void refuseHiddenName(final String kind, final String[] written, final boolean temporary,
+                                 final Privilege asked) {
+        if (securityManager == null || written == null) {
+            return;
+        }
+        final Schema schema;
+        try {
+            schema = catalog.requireOwningSchema(QualifiedName.of(catalog.withoutAccount(written, 3)));
+        } catch (final RuntimeException absent) {
+            return;
+        }
+        refuseHiddenName(kind, schema, written, temporary, asked);
+    }
+
+    /**
+     * {@link #refuseHiddenName(String, String[], boolean, Privilege)} for a name whose schema the statement has
+     * resolved.
+     *
+     * @param kind      the kind created, its words joined by underscores
+     * @param schema    the schema the name is taken in
+     * @param written   the new name's canonical parts as written
+     * @param temporary whether the object created is temporary
+     * @param asked     the CREATE privilege the statement asks before it looks at the name, or null for none
+     */
+    public void refuseHiddenName(final String kind, final Schema schema, final String[] written,
+                                 final boolean temporary, final Privilege asked) {
+        if (securityManager == null) {
+            return;
+        }
+        final GrantedObject holder;
+        try {
+            holder = holderOfName(kind, schema, written[written.length - 1], temporary);
+        } catch (final RuntimeException absent) {
+            return;
+        }
+        if (!isHidden(holder)) {
+            return;
+        }
+        refuseUnseenContainerOf(holder.getName(), holder.getOwner());
+        if (asked != null) {
+            requireCreatePrivilege(asked, schema);
+        }
+        final String[] parts = catalog.withoutAccount(written, 3);
+        throw new PrivilegeRefusal(temporary
+            ? SqlCompilationError.temporaryOverHiddenName(QualifiedName.join(parts))
+            : SqlCompilationError.hiddenNameTaken(kind, SqlIdentifiers.spellAlreadyCanonicalPath(
+                QualifiedName.join(parts))));
+    }
+
+    /** What holds a name in the namespace a kind's names share, as its grants name it; null when nothing does. */
+    private GrantedObject holderOfName(final String kind, final Schema schema, final String name,
+                                       final boolean temporary) {
+        String holderKind = kind;
+        if (RELATION_NAMESPACE.contains(kind)) {
+            if (temporary && schema.hasTemporaryTable(name)) {
+                return null;
+            }
+            final RelationKind relation = schema.relationKindOf(name);
+            holderKind = relation == null ? null : relation.name();
+        } else if (kind.endsWith("_POLICY")) {
+            final String policy = schema.policyKindHolding(name);
+            holderKind = policy == null ? kind : policy;
+        }
+        if ("SEMANTIC_VIEW".equals(holderKind)) {
+            final SemanticView view = schema.getSemanticViewExact(name);
+            return new GrantedObject("SEMANTIC_VIEW", schema.qualifiedName(view.getName()), view.getOwner(),
+                view.getCreatedTime(), memberSpellings(schema, view.getName()));
+        }
+        return holderKind == null ? null
+            : grantedObject(holderKind, new String[] {schema.getDatabaseName(), schema.getName(), name}, null);
+    }
+
+    /**
+     * As {@link #refuseHiddenName}, for the function a CREATE's signature names, the routine that is there spelled with
+     * its parameters and what it returns: {@code Function 'F():NUMBER(38,0)' already exists, but …} (live-verified).
+     *
+     * @param schema     the function's schema
+     * @param name       the function's name
+     * @param parameters its parameters
+     */
+    public void refuseHiddenFunction(final Schema schema, final String name, final List<Parameter> parameters) {
+        final Function overload;
+        try {
+            overload = schema.getFunctionBySignature(name, typesOf(parameters));
+        } catch (final RuntimeException absent) {
+            return;
+        }
+        if (overload != null) {
+            refuseHiddenRoutine(functionGrant(schema, overload), RoutineSignatures.spelled(overload));
+        }
+    }
+
+    /** As {@link #refuseHiddenFunction}, for the procedure a CREATE's signature names. */
+    public void refuseHiddenProcedure(final Schema schema, final String name, final List<Parameter> parameters) {
+        final Procedure overload;
+        try {
+            overload = schema.getProcedureBySignature(name, typesOf(parameters));
+        } catch (final RuntimeException absent) {
+            return;
+        }
+        if (overload != null) {
+            refuseHiddenRoutine(procedureGrant(schema, overload), RoutineSignatures.spelled(overload));
+        }
+    }
+
+    private static List<DataType> typesOf(final List<Parameter> parameters) {
+        final List<DataType> types = new ArrayList<>();
+        for (final Parameter parameter : parameters) {
+            types.add(parameter.getDataType());
+        }
+        return types;
+    }
+
+    private void refuseHiddenRoutine(final GrantedObject routine, final String spelled) {
+        if (securityManager != null && isHidden(routine)) {
+            throw new PrivilegeRefusal(SqlCompilationError.hiddenNameTaken(routine.getKind(), spelled));
+        }
+    }
+
+    /**
+     * Refuse a GRANT or a REVOKE on an object the session does not know to be there as one on an object that is not,
+     * named as {@link #requireSecurable} names a missing one of its kind (live-verified). A role that decides the
+     * object's grants whoever owns it grants on it all the same.
+     *
+     * @param writtenType  the kind the statement names, upper-case
+     * @param objectType   the kind the object's privileges are recorded under
+     * @param parts        the object's name, part by part
+     * @param arity        the number of argument types written after a routine's name, or null for none
+     * @param writtenTypes the argument types written after a routine's name, or null when it writes none
+     */
+    public void refuseHiddenSecurable(final String writtenType, final String objectType, final String[] parts,
+                                      final Integer arity, final List<String> writtenTypes) {
+        if (securityManager == null) {
+            return;
+        }
+        final GrantedObject granted;
+        try {
+            granted = grantedObject(objectType, parts, arity, writtenTypes);
+        } catch (final RuntimeException absent) {
+            return;
+        }
+        if (!isHidden(granted) || securityManager.decidesGrantsOn(granted.getKind(), granted.getRecordedName())) {
+            return;
+        }
+        refuseUnseenContainerOf(granted.getName(), granted.getOwner());
+        if (NAMED_AS_WRITTEN.contains(writtenType)) {
+            throw HiddenObject.refusal(writtenType, QualifiedName.join(parts));
+        }
+        throw HiddenObject.refusal(granted);
+    }
+
+    private void requireOwnership(final String objectType, final String[] parts, final Integer arity,
+                                  final boolean hides) {
         final GrantedObject granted;
         try {
             granted = grantedObject(objectType, parts, arity);
         } catch (final RuntimeException absent) {
             return;
         }
-        requireOwnership(granted);
+        requireOwnership(granted, hides);
     }
 
     /**
      * As {@link #requireOwnership(String, String[], Integer)}, for the function overload a signature names:
      * the one a CREATE OR REPLACE FUNCTION or a DROP FUNCTION replaces or drops.
+     *
+     * @param schema        the function's schema
+     * @param name          the function's name
+     * @param argumentTypes its argument types
+     * @param replacing     whether the statement replaces the overload (see {@link #requireOwnershipToReplace})
      */
-    public void requireFunctionOwnership(final Schema schema, final String name, final List<DataType> argumentTypes) {
+    public void requireFunctionOwnership(final Schema schema, final String name, final List<DataType> argumentTypes,
+                                         final boolean replacing) {
         final Function overload;
         try {
             overload = schema.getFunctionBySignature(name, argumentTypes);
         } catch (final RuntimeException absent) {
             return;
         }
-        requireOwnership(functionGrant(schema, overload));
+        requireOwnership(functionGrant(schema, overload), !replacing);
     }
 
     /** As {@link #requireFunctionOwnership}, for the procedure overload a signature names. */
-    public void requireProcedureOwnership(final Schema schema, final String name, final List<DataType> argumentTypes) {
+    public void requireProcedureOwnership(final Schema schema, final String name, final List<DataType> argumentTypes,
+                                         final boolean replacing) {
         final Procedure overload;
         try {
             overload = schema.getProcedureBySignature(name, argumentTypes);
         } catch (final RuntimeException absent) {
             return;
         }
-        requireOwnership(procedureGrant(schema, overload));
+        requireOwnership(procedureGrant(schema, overload), !replacing);
     }
 
     /**
@@ -13275,6 +14707,85 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * {@link #requirePrivilege(Privilege, String, String)} for a table a statement names as a query names its
+     * relations: one the session holds no privilege on is refused as missing under {@code missingKind}, a bare name
+     * as it is written and a qualified one in full.
+     *
+     * @param privilege   the privilege the statement needs, or null when any privilege at all will do
+     * @param objectType  the object's kind, upper-case, as a GRANT names it
+     * @param name        the object's name as the statement resolves it
+     * @param missingKind the noun the statement gives a missing one
+     */
+    public void requirePrivilege(final Privilege privilege, final String objectType, final String name,
+                                 final String missingKind) {
+        if (securityManager == null) {
+            return;
+        }
+        final String[] parts = QualifiedName.parse(name).parts();
+        final GrantedObject granted;
+        try {
+            granted = grantedObject(objectType, parts, null);
+        } catch (final RuntimeException absent) {
+            return;
+        }
+        requirePrivilege(privilege, granted, true, missingKind, parts);
+    }
+
+    /**
+     * Whether the session holds no privilege at all on an object of a schema, which it then does not know to be there
+     * (see {@link HiddenObject}). A name that finds no object is not hidden: its own lookup answers for it.
+     *
+     * @param objectType the object's kind, upper-case, as a GRANT names it
+     * @param parts      the object's name, part by part
+     * @return whether the object is there and hidden
+     */
+    public boolean isHidden(final String objectType, final String[] parts) {
+        if (securityManager == null) {
+            return false;
+        }
+        try {
+            return isHidden(grantedObject(objectType, parts, null));
+        } catch (final RuntimeException absent) {
+            return false;
+        }
+    }
+
+    private boolean isHidden(final GrantedObject granted) {
+        return granted != null && !ownedByActingRole(granted)
+            && HiddenObject.hides(securityManager, granted.getKind(), granted.getRecordedName(), granted.getOwner());
+    }
+
+    /**
+     * Whether the session does not know a sequence to be there, as {@link #isHidden(String, String[])} tells it of any
+     * object.
+     *
+     * @param home     the sequence's schema
+     * @param sequence the sequence
+     * @return whether it is hidden
+     */
+    public boolean hidesSequence(final Schema home, final Sequence sequence) {
+        final String owner = sequence.getOwner();
+        return securityManager != null && owner != null
+            && !owner.equalsIgnoreCase(securityManager.getSessionContext().getCreatingRole())
+            && HiddenObject.hides(securityManager, "SEQUENCE", home.qualifiedName(sequence.getName()), owner);
+    }
+
+    /** Whether the role acting owns an object: the session's primary role, or a running procedure's owner. */
+    private boolean ownedByActingRole(final GrantedObject granted) {
+        return ownedByActingRole(granted.getOwner());
+    }
+
+    private boolean ownedByActingRole(final String owner) {
+        return owner == null || owner.equalsIgnoreCase(securityManager.getSessionContext().getCreatingRole());
+    }
+
+    /** Whether the session holds a privilege on a warehouse, as its owner does. */
+    public boolean holdsOnWarehouse(final Privilege privilege, final Warehouse warehouse) {
+        return securityManager == null || securityManager.holdsPrivilege(privilege, "WAREHOUSE", warehouse.getName(),
+            warehouse.getOwner());
+    }
+
+    /**
      * Refuse an ALTER WAREHOUSE the session may not make, as an object of a schema is refused: the privilege the
      * change needs, which the warehouse's owner holds, or for a rename OWNERSHIP.
      *
@@ -13284,7 +14795,7 @@ public class QueryExecutor implements ImportLocalizer {
     public void requireWarehousePrivilege(final Privilege privilege, final Warehouse warehouse) {
         final GrantedObject granted = grantedObject("WAREHOUSE", new String[] {warehouse.getName()}, null);
         if (privilege == null) {
-            requireOwnership(granted);
+            requireOwnership(granted, true);
         } else {
             requirePrivilege(privilege, granted);
         }
@@ -13303,47 +14814,120 @@ public class QueryExecutor implements ImportLocalizer {
 
     /**
      * Refuse a statement that reads a relation the session holds no SELECT on: a table, a view, a materialized
-     * view or a stream another role owns. A name that is no stored relation — a common table expression, a
+     * view, a dynamic table or a stream another role owns. A name that is no stored relation — a common table expression, a
      * system view — asks nothing.
      *
      * @param name the relation as the statement resolves it
      */
     public void requireSelect(final String name) {
-        requireOnRelation(Privilege.SELECT, name);
+        requireOnRelation(Privilege.SELECT, name, "Object");
     }
 
     /**
-     * Refuse a statement that needs a privilege on a relation — a table, a view, a materialized view or a
-     * stream — the session does not hold it on. A name that is no stored relation asks nothing.
+     * Refuse a query over a view the session does not know to be there, ahead of the view's body: only a view the
+     * session knows is expanded before SELECT on it is asked.
+     *
+     * @param name the view as the statement resolves it
+     */
+    private void refuseHiddenView(final String name) {
+        final String[] parts = QualifiedName.parse(name).parts();
+        if (isHidden("VIEW", parts)) {
+            requireSelect(name);
+        }
+    }
+
+    /**
+     * A stream is read with SELECT on it, asked as its relation is planned, and on the table or view it tracks. A view
+     * of INFORMATION_SCHEMA and a common table expression track nothing.
+     *
+     * @param ref        the FROM item, or null where the query has none
+     * @param cteResults the CTEs in scope, or null
+     * @param joined     whether the query reads other relations beside it
+     */
+    private void requireSelectOnStreamSource(final FrostlakeParser.TableReferenceContext ref,
+                                             final Map<String, ResultSet> cteResults, final boolean joined) {
+        if (securityManager == null || ref == null || ref.tableSource() == null
+                || ref.tableSource().tableQualifiedName() == null) {
+            return;
+        }
+        final FrostlakeParser.TableQualifiedNameContext written = ref.tableSource().tableQualifiedName();
+        final String[] parts = ParseTreeText.qualifiedNameParts(written);
+        if (namesInformationSchemaView(parts)
+                || parts.length == 1 && cteResults != null && cteResults.containsKey(parts[0])) {
+            return;
+        }
+        final Stream stream = streamNamed(ParseTreeText.getQualifiedName(written));
+        if (stream != null && tracksRelation(stream)) {
+            requireSelectOnStreamSource(stream, joined ? written.getStart() : null);
+        }
+    }
+
+    /** Whether a stream tracks a table or a view, which its reader has to be able to read too. */
+    private static boolean tracksRelation(final Stream stream) {
+        return stream.getSourceTableName() != null && (stream.getSourceType() == StreamSourceType.TABLE
+            || stream.getSourceType() == StreamSourceType.VIEW);
+    }
+
+    /**
+     * Refuse a read of a stream whose table the session may not read, the table named as the stream's source; beside
+     * other relations the table is refused as one the stream has lost (live-verified, both).
+     *
+     * @param stream the stream
+     * @param joined where the statement names the stream, or null for a stream read alone
+     */
+    private void requireSelectOnStreamSource(final Stream stream, final Token joined) {
+        final String name = stream.getSourceTableName();
+        final GrantedObject source;
+        try {
+            source = grantedObject("TABLE", QualifiedName.parse(name).parts(), null);
+        } catch (final RuntimeException absent) {
+            return;
+        }
+        if (source == null || !"TABLE".equals(source.getKind())) {
+            requireSelect(name);
+            return;
+        }
+        if (securityManager.holdsPrivilege(Privilege.SELECT, "TABLE", source.getName(), source.getOwner())) {
+            requireUsedContainers(source);
+            return;
+        }
+        refuseUnseenContainerOf(source.getName(), source.getOwner());
+        if (joined != null) {
+            final SourcePosition at = ExpressionSource.place(joined.getLine(), joined.getCharPositionInLine());
+            throw new PrivilegeRefusal(SqlAccessControlError.joinedStreamSourceUnread(source.getName(),
+                SqlIdentifiers.spellCanonical(stream.getName()), at.getLine(), at.getCharPositionInLine()));
+        }
+        final SessionContext session = securityManager.getSessionContext();
+        throw new PrivilegeRefusal(SqlAccessControlError.streamSourceSelectRequired(source.getBareName(),
+            session.getCurrentRole(), session.isSecondaryRolesInUse(), source.getName()));
+    }
+
+    /**
+     * Refuse a statement that needs a privilege on a relation — a table, a view, a materialized view, a dynamic
+     * table or a stream — the session does not hold it on. A name that is no stored relation asks nothing.
      *
      * @param privilege the privilege the statement needs
      * @param name      the relation as the statement resolves it
      */
     public void requireOnRelation(final Privilege privilege, final String name) {
+        requireOnRelation(privilege, name, null);
+    }
+
+    private void requireOnRelation(final Privilege privilege, final String name, final String missingKind) {
         if (securityManager == null) {
             return;
         }
         final String[] parts = QualifiedName.parse(name).parts();
-        GrantedObject granted = null;
+        GrantedObject granted;
         try {
-            final MaterializedView materialized = resolveMaterializedView(name);
-            if (materialized != null) {
-                final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
-                granted = new GrantedObject("MATERIALIZED_VIEW", schema.qualifiedName(materialized.getName()),
-                    materialized.getOwner(), materialized.getCreatedTime(),
-                    memberSpellings(schema, materialized.getName()));
-            }
-        } catch (final RuntimeException notAMaterializedView) {
-            // not a materialized view
-        }
-        try {
+            granted = materializedOrDynamic(parts);
             if (granted == null) {
                 granted = grantedObject(findStream(name) != null ? "STREAM" : "TABLE", parts, null);
             }
         } catch (final RuntimeException absent) {
             return;
         }
-        requirePrivilege(privilege, granted);
+        requirePrivilege(privilege, granted, true, missingKind, parts);
     }
 
     /**
@@ -13369,6 +14953,17 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * As {@link #requireStagePrivilege(Privilege, FrostlakeParser.StageRefContext)}, for a named stage by its
+     * canonical name parts.
+     *
+     * @param privilege the privilege the statement needs on an internal stage; an external one asks USAGE for any
+     * @param parts     the stage's canonical name parts
+     */
+    public void requireNamedStagePrivilege(final Privilege privilege, final String[] parts) {
+        requirePrivilege(isExternalStage(parts) ? Privilege.USAGE : privilege, "STAGE", parts, null);
+    }
+
+    /**
      * Refuse a named stage reference that names no stage exactly, as LIST names one: {@code @LX_ST} reaches no stage
      * {@code "lx_st"}. A user or a table stage, and a name of too many or of empty parts, is left to the statement's
      * own refusal.
@@ -13382,6 +14977,25 @@ public class QueryExecutor implements ImportLocalizer {
         final List<String> parts = StageReferenceShape.nameParts(stage);
         if (parts.size() <= 3 && !parts.contains("")) {
             StageReferenceShape.namedStage(stage, catalog);
+        }
+    }
+
+    /**
+     * Refuse a reference to a named or a table stage that names no stage exactly, the missing database, schema or
+     * stage named: a table stage's {@code @%t} is read as a stage named {@code "%T"} in the schema its name resolves
+     * in (live-verified, for the directory an application is upgraded from). A user stage is left to the caller.
+     *
+     * @param stage the reference
+     */
+    public void requireStageByName(final FrostlakeParser.StageRefContext stage) {
+        final List<String> parts = new ArrayList<>(StageReferenceShape.nameParts(stage));
+        final int last = parts.size() - 1;
+        if (stage.PERCENT() != null) {
+            parts.set(last, "%" + parts.get(last));
+        }
+        final Schema owner = catalog.requireOwningSchema(QualifiedName.of(parts.toArray(new String[0])));
+        if (!owner.hasStageExact(parts.get(last))) {
+            throw new RuntimeException(SqlCompilationError.doesNotExist("Stage", owner.qualifiedName(parts.get(last))));
         }
     }
 
@@ -13463,6 +15077,10 @@ public class QueryExecutor implements ImportLocalizer {
      * @param routine   the function or procedure overload
      */
     public void requireRoutinePrivilege(final Privilege privilege, final Schema schema, final SqlObject routine) {
+        if (securityManager == null || ownedByActingRole(routine.getOwner())) {
+            // Asked once a row of every call: the acting role's own routine is told before its grants are named.
+            return;
+        }
         if (routine instanceof Function) {
             requirePrivilege(privilege, functionGrant(schema, (Function) routine));
         } else if (routine instanceof Procedure) {
@@ -13470,8 +15088,29 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
+    /**
+     * Whether the session may call a routine, which asks USAGE on it. A routine the session does not know to be there
+     * is no routine to it, and the call is refused as an unknown function's; one it knows but may not use is refused
+     * here.
+     *
+     * @param schema  the routine's schema
+     * @param routine the function or procedure overload
+     * @return whether the call may go on; false for a routine that is hidden
+     */
+    public boolean usesRoutine(final Schema schema, final SqlObject routine) {
+        try {
+            requireRoutinePrivilege(Privilege.USAGE, schema, routine);
+            return true;
+        } catch (final PrivilegeRefusal refused) {
+            if (refused.isHidden()) {
+                return false;
+            }
+            throw refused;
+        }
+    }
+
     private void requirePrivilege(final Privilege privilege, final GrantedObject granted) {
-        requirePrivilege(privilege, granted, true);
+        requirePrivilege(privilege, granted, true, null, null);
     }
 
     /**
@@ -13490,17 +15129,65 @@ public class QueryExecutor implements ImportLocalizer {
         } catch (final RuntimeException absent) {
             return;
         }
-        requirePrivilege(Privilege.MODIFY, granted, false);
+        requirePrivilege(Privilege.MODIFY, granted, false, null, null);
     }
 
-    private void requirePrivilege(final Privilege privilege, final GrantedObject granted, final boolean hinted) {
+    /**
+     * Refuse an ALTER of a sequence, a stage or a file format the session may not change, in the refusal's first
+     * sentence alone; ACCOUNTADMIN's names MODIFY (live-verified).
+     *
+     * @param objectType the object's kind, upper-case, as a GRANT names it
+     * @param parts      the object's name parts
+     */
+    public void requireToAlter(final String objectType, final String[] parts) {
+        if (securityManager != null) {
+            requirePrivilege(Privilege.MODIFY, grantedObject(objectType, parts, null),
+                securityManager.asksAsAccountAdmin(), null, null);
+        }
+    }
+
+    /**
+     * Refuse a dynamic table's refresh the session may not ask for, in the refusal's first sentence alone
+     * (live-verified).
+     *
+     * @param parts the dynamic table's name parts
+     */
+    public void requireRefresh(final String[] parts) {
+        if (securityManager != null) {
+            requirePrivilege(Privilege.OPERATE, grantedObject("DYNAMIC_TABLE", parts, null), false, null, null);
+        }
+    }
+
+    /**
+     * Refuse the change of an object's comment by an ALTER to a session that does not own it: the refusal names
+     * OWNERSHIP, whatever else the role holds on the object (live-verified).
+     *
+     * @param objectType the object's kind, upper-case, as a GRANT names it
+     * @param parts      the object's name, part by part
+     * @return false for ACCOUNTADMIN, which is asked MODIFY as for any other change (live-verified)
+     */
+    public boolean requireOwnershipToComment(final String objectType, final String[] parts) {
+        if (securityManager == null || securityManager.asksAsAccountAdmin()) {
+            return false;
+        }
+        requireOwnership(objectType, parts, null);
+        return true;
+    }
+
+    /**
+     * @param missingKind the noun a hidden object is refused under where the statement names it as a query does (see
+     *                    {@link #requirePrivilege(Privilege, String, String, String)}), or null for its own kind and
+     *                    its name in full
+     * @param written     the name's parts as the statement resolves them, read with {@code missingKind}
+     */
+    private void requirePrivilege(final Privilege privilege, final GrantedObject granted, final boolean hinted,
+                                  final String missingKind, final String[] written) {
         if (securityManager == null || granted == null) {
             return;
         }
         // The common case first, since a routine's call asks this once a row: the role acting owns it - the
         // session's primary role, or inside a stored procedure that runs with owner's rights that owner.
-        final String actingRole = securityManager.getSessionContext().getCreatingRole();
-        if (granted.getOwner() == null || granted.getOwner().equalsIgnoreCase(actingRole)) {
+        if (ownedByActingRole(granted)) {
             return;
         }
         // An object of a schema or a database the role neither uses nor sees is refused as the container that is not
@@ -13519,9 +15206,17 @@ public class QueryExecutor implements ImportLocalizer {
             requireUsedContainers(granted);
             return;
         }
+        if (isHidden(granted)) {
+            if (missingKind == null) {
+                throw HiddenObject.refusal(granted);
+            }
+            final boolean bare = written.length == 1 && !threadState().compilingViewBody && !ViewExpansion.inForce();
+            throw PrivilegeRefusal.hidden(SqlCompilationError.doesNotExist(missingKind,
+                bare ? QualifiedName.join(written) : granted.getName()));
+        }
         if (!hinted) {
             throw new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges(
-                granted.getKind().toLowerCase(Locale.ROOT).replace(' ', '_'), granted.getBareName()));
+                SqlAccessControlError.operatedKind(granted.getKind()), granted.getBareName()));
         }
         throw new PrivilegeRefusal(SqlAccessControlError.privilegeRequired(granted.getKind(), granted.getBareName(),
             securityManager.getSessionContext().getCurrentRole(),
@@ -13554,6 +15249,25 @@ public class QueryExecutor implements ImportLocalizer {
         if ("SCHEMA".equals(missed)) {
             throw new PrivilegeRefusal(SqlCompilationError.doesNotExist("Schema", QualifiedName.join(parts[0], parts[1])));
         }
+    }
+
+    /**
+     * Refuses a statement on an object of a schema, or a database, the session neither uses nor sees, as one that is
+     * not there, whether the object is there or not: only a role that owns the object reaches it.
+     *
+     * @param objectType the object's kind, as privileges record it
+     * @param schema     the schema the name places the object in
+     * @param name       the object's own name
+     */
+    public void refuseUnseenContainers(final String objectType, final Schema schema, final String name) {
+        final String[] parts = {schema.getDatabaseName(), schema.getName(), name};
+        GrantedObject granted;
+        try {
+            granted = grantedObject(objectType, parts, null);
+        } catch (final RuntimeException absent) {
+            granted = null;
+        }
+        refuseUnseenContainerOf(QualifiedName.join(parts), granted == null ? null : granted.getOwner());
     }
 
     private void requireUsedContainers(final GrantedObject granted) {
@@ -13613,9 +15327,13 @@ public class QueryExecutor implements ImportLocalizer {
         requireCreatePrivilege(createPrivilege, "SCHEMA", new String[] {schema.getDatabaseName(), schema.getName()});
     }
 
-    private void requireOwnership(final GrantedObject granted) {
+    private void requireOwnership(final GrantedObject granted, final boolean hides) {
         if (securityManager == null || granted == null || securityManager.actsAsOwner(granted.getOwner())) {
             return;
+        }
+        if (hides && isHidden(granted)) {
+            refuseUnseenContainerOf(granted.getName(), granted.getOwner());
+            throw HiddenObject.refusal(granted);
         }
         throw new RuntimeException(SqlAccessControlError.ownershipRequired(granted.getKind(), granted.getBareName(),
             securityManager.getSessionContext().getCurrentRole(), granted.getName()));
@@ -13774,21 +15492,21 @@ public class QueryExecutor implements ImportLocalizer {
     /** A table, view or materialized view by that name, or the named kind's refusal. */
     private void requireNamedRelation(final String name, final String kind) {
         try {
-            if (resolveView(name) != null) {
+            if (findView(name) != null) {
                 return;
             }
         } catch (final RuntimeException notAView) {
             // not a view
         }
         try {
-            if (resolveMaterializedView(name) != null) {
+            if (findMaterializedView(name) != null) {
                 return;
             }
         } catch (final RuntimeException notAMaterializedView) {
             // not a materialized view
         }
         try {
-            if (resolveDynamicTable(name) != null) {
+            if (findDynamicTable(name) != null) {
                 return;
             }
         } catch (final RuntimeException notADynamicTable) {
@@ -13894,7 +15612,8 @@ public class QueryExecutor implements ImportLocalizer {
                 }
             }
         } else if (!whereWindows.isEmpty()) {
-            throw new RuntimeException(SqlCompilationError.of("Window function [" + echo.printWindowCall(whereWindows.get(0))
+            throw new RuntimeException(SqlCompilationError.of("Window function ["
+                + echo.printPlannedWindowCall(whereWindows.get(0))
                 + "] appears outside of SELECT, QUALIFY, and ORDER BY clauses."));
         }
         if (where != null) {
@@ -14027,21 +15746,21 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final String tableName = searchPathQualified(writtenName);
         try {
-            if (resolveView(tableName) != null) {
+            if (findView(tableName) != null) {
                 return;
             }
         } catch (final RuntimeException notAView) {
             // not a view
         }
         try {
-            if (resolveMaterializedView(tableName) != null) {
+            if (findMaterializedView(tableName) != null) {
                 return;
             }
         } catch (final RuntimeException notAMaterializedView) {
             // not a materialized view
         }
         try {
-            if (resolveDynamicTable(tableName) != null) {
+            if (findDynamicTable(tableName) != null) {
                 return;
             }
         } catch (final RuntimeException notADynamicTable) {
@@ -14051,7 +15770,7 @@ public class QueryExecutor implements ImportLocalizer {
             if (!ViewExpansion.inForce()) {
                 final String qualified = viewScopeQualified(tableName);
                 try {
-                    catalog.resolveTableAsWritten(qualified, "Object");
+                    tableAsWritten(qualified);
                 } catch (final RuntimeException missing) {
                     // A relation missing from a container the role neither uses nor sees is refused as the
                     // container: what the role cannot see, it cannot tell the contents of (documented).
@@ -14112,7 +15831,23 @@ public class QueryExecutor implements ImportLocalizer {
             throw NoCurrentDatabaseRefusal.naming("SELECT");
         }
 
-        // Route to appropriate system view method
+        // The rights that decide which objects a view lists are the same for every row it lists: they are worked out
+        // once for the view (see SecurityManager#beginListing).
+        final ListingRights outer = securityManager == null ? null : securityManager.beginListing();
+        try {
+            return systemViewRows(viewName, database);
+        } finally {
+            if (securityManager != null) {
+                securityManager.endListing(outer);
+            }
+        }
+    }
+
+    /**
+     * The rows of the INFORMATION_SCHEMA view {@code viewName} of {@code database}, or null when the name is no view
+     * there.
+     */
+    private ResultSet systemViewRows(final String viewName, final String database) {
         switch (viewName) {
             case "DATABASES":
                 return systemViews.queryDatabases();
@@ -14161,6 +15896,15 @@ public class QueryExecutor implements ImportLocalizer {
                 return systemViews.queryUsagePrivileges(new PrivilegeViews(this).usagePrivileges(database));
             case "LOAD_HISTORY":
                 return loadHistoryView(database);
+            case "SEMANTIC_VIEWS":
+            case "SEMANTIC_TABLES":
+            case "SEMANTIC_DIMENSIONS":
+            case "SEMANTIC_FACTS":
+            case "SEMANTIC_METRICS":
+            case "SEMANTIC_RELATIONSHIPS":
+                return systemViews.querySemanticViews(viewName, database, unmodeledSystemViews.query(viewName));
+            case "SHARES":
+                return ShareRows.view(this, unmodeledSystemViews.query(viewName));
             default:
                 // Every other INFORMATION_SCHEMA view a real account exposes: present with its live
                 // column shape and no rows, because this engine does not model those objects. A
@@ -14180,14 +15924,12 @@ public class QueryExecutor implements ImportLocalizer {
     private ResultSet loadHistoryView(final String database) {
         final ResultSet view = unmodeledSystemViews.query("LOAD_HISTORY");
         int listed = 0;
-        for (final LoadRecord load : catalog.getLoadHistory().records()) {
+        for (final ListedLoad listedLoad : catalog.loadsOf(database)) {
             if (listed == LOAD_HISTORY_VIEW_LIMIT) {
                 break;
             }
-            if (database != null && !database.equals(load.getDatabase())) {
-                continue;
-            }
-            view.addRow(new Row(load.getSchema(), load.getFileName(), load.getTable(),
+            final LoadRecord load = listedLoad.getLoad();
+            view.addRow(new Row(listedLoad.getSchema().getName(), load.getFileName(), listedLoad.getTable().getName(),
                 ShowResultHelpers.createdOn(load.getLoadTime()), loadHistoryStatus(load.getStatus()),
                 load.getRowsLoaded(), load.getRowsParsed(), load.getFirstErrorMessage(),
                 load.getFirstErrorLine() == null ? null : Long.valueOf(load.getFirstErrorLine().longValue()),
@@ -14227,14 +15969,7 @@ public class QueryExecutor implements ImportLocalizer {
         // the shared parse-cache monitor for every row.
         final Expression parsedWhere = evaluator.withNarrowingCastEqualitiesAnswered(ExpressionEvaluator.parse(whereExpr));
         evaluator.markPredicate(parsedWhere);
-        final List<Row> filtered = new ArrayList<>();
-        for (final Row row : rows) {
-            final Object result = evaluator.evaluate(parsedWhere, row);
-            if (SqlTruth.isTrue(result)) {
-                filtered.add(row);
-            }
-        }
-        return filtered;
+        return new TargetRowFilter(evaluator, parsedWhere).keptOf(rows);
     }
 
     /**
@@ -14323,7 +16058,7 @@ public class QueryExecutor implements ImportLocalizer {
     private void rejectRestrictedProjections(final FrostlakeParser.SelectClauseContext ctx,
                                              final List<String> checked, final List<String> shown,
                                              final Table table, final Map<String, Table> aliasToTable) {
-        if (outermostSelect == null || !isOutermostSelectClause(ctx) || ShapeReadPolicies.describing()) {
+        if (threadState().outermostSelect == null || !isOutermostSelectClause(ctx) || ShapeReadPolicies.describing()) {
             return;
         }
         final StringBuilder restricted = new StringBuilder();
@@ -14368,7 +16103,13 @@ public class QueryExecutor implements ImportLocalizer {
         }
         try {
             // A value's subqueries compile first, so each is judged by the shape it compiles to.
-            compileSubqueriesIn(values, scope != null ? scope : FromlessDual.unread(), aliasToTable, allTables, null);
+            final RuntimeException refused = compileSubqueriesIn(values, scope != null ? scope : FromlessDual.unread(),
+                aliasToTable, allTables, null);
+            if (refused instanceof AggregationPolicyViolation) {
+                throw refused;
+            }
+        } catch (final AggregationPolicyViolation refused) {
+            throw refused;
         } catch (final RuntimeException uncompilable) {
             // A subquery this scope cannot compile is refused, if at all, where it runs.
         }
@@ -14425,36 +16166,84 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * An AGGREGATION POLICY forbids reading rows one at a time: the statement's own select must
-     * aggregate, and may not use an aggregate that would hand back a single row's value. Both
-     * refusals are live's, and a policy answering NO_AGGREGATION_CONSTRAINT() imposes neither.
+     * How a select reads the relations under aggregation policies, which a query holding it as a subquery is judged by.
      *
-     * @param aggregating whether the select groups, aggregates or is DISTINCT
+     * @param lateralContext the names of the row around the select, or null
+     * @param aggregating    whether the select groups, aggregates or is DISTINCT
      */
-    private void rejectAggregationPolicyViolation(final FrostlakeParser.SelectClauseContext ctx,
-                                                  final Table table, final boolean aggregating) {
-        if (table == null || !table.hasAggregationPolicy() || !isOutermostSelectClause(ctx)
-                || minimumGroupSize(table) <= 0) {
-            return;
+    private Set<PolicedTrait> policedTraits(final FrostlakeParser.SelectStatementContext stmtCtx,
+                                            final FrostlakeParser.SelectClauseContext ctx,
+                                            final Map<String, Object> lateralContext, final boolean aggregating) {
+        final Set<PolicedTrait> traits = EnumSet.noneOf(PolicedTrait.class);
+        if (ctx.DISTINCT() != null && ctx.groupByClause() == null) {
+            traits.add(PolicedTrait.DISTINCT);
         }
-        final String leaking = AggregationPolicyRules.leakingAggregate(ctx);
-        if (leaking != null) {
-            throw new RuntimeException(SqlCompilationError.PREFIX + " "
-                + leaking.toUpperCase(Locale.ROOT) + " violated Aggregation Policy.");
+        if (lateralContext != null && !readsNoLateralName(stmtCtx, lateralContext)) {
+            traits.add(!aggregating ? PolicedTrait.CORRELATED_ROWS : ctx.groupByClause() == null
+                && ctx.DISTINCT() == null ? PolicedTrait.CORRELATED_AGGREGATE : PolicedTrait.CORRELATED_GROUPING);
         }
-        if (!aggregating) {
-            throw new RuntimeException(SqlCompilationError.PREFIX
-                + " Aggregation policy violation: aggregation required.");
+        return traits;
+    }
+
+    /** The window calls a clause writes, those of a query nested in it left out; none for a clause not written. */
+    void windowCallsOf(final ParseTree clause, final List<FrostlakeParser.FunctionCallExprContext> into) {
+        if (clause != null) {
+            windowEvaluator.collectWindowFunctionCalls(clause, into);
         }
     }
 
+    /** Whether the table is under an aggregation policy of its own that constrains the session. */
+    public boolean constrainsAggregation(final Table table) {
+        return minimumGroupSize(table) >= 0;
+    }
+
     /**
-     * The minimum group size the table's aggregation policy imposes, or 0 when it imposes none. The
+     * The aggregation policies a query reading {@code table} is under: the one attached to it and those its rows
+     * carry from the relations they were read from. A policy that constrains nothing is none, and a body compiled as
+     * its definition is created is judged where it is read.
+     */
+    List<AggregationFloor> aggregationFloors(final Table table) {
+        if (threadState().compilingViewBody) {
+            return Collections.emptyList();
+        }
+        final int own = minimumGroupSize(table);
+        if (own < 0) {
+            return table.getCarriedFloors();
+        }
+        final List<AggregationFloor> floors = new ArrayList<>(table.getCarriedFloors());
+        floors.add(new AggregationFloor(own, table.getAggregationEntityKey()));
+        return floors;
+    }
+
+    /** The floors of a relation whose columns take other names. */
+    private static List<AggregationFloor> renamedFloors(final List<AggregationFloor> floors, final List<String> from,
+                                                        final List<String> to) {
+        if (floors.isEmpty()) {
+            return floors;
+        }
+        final List<AggregationFloor> renamed = new ArrayList<>();
+        for (final AggregationFloor floor : floors) {
+            renamed.add(floor.renamed(from, to));
+        }
+        return renamed;
+    }
+
+    /** The floors of a relation computed from another's rows, which count rows from there on. */
+    private static List<AggregationFloor> rowFloors(final List<AggregationFloor> floors) {
+        final List<AggregationFloor> counting = new ArrayList<>();
+        for (final AggregationFloor floor : floors) {
+            counting.add(floor.withoutEntityKey().counting(null));
+        }
+        return counting;
+    }
+
+    /**
+     * The minimum group size the table's aggregation policy imposes, or -1 when it imposes none. The
      * body is evaluated inside the policy-body scope, which is where AGGREGATION_CONSTRAINT lives.
      */
     int minimumGroupSize(final Table table) {
         if (table == null || !table.hasAggregationPolicy()) {
-            return 0;
+            return -1;
         }
         // An aggregation policy that is gone refuses the query rather than lifting the minimum.
         final AggregationPolicy policy = PolicyReferences.aggregationPolicy(catalog,
@@ -14480,35 +16269,40 @@ public class QueryExecutor implements ImportLocalizer {
      * @param projected         the rows as the select list produced them
      * @param preProjectionRows the rows that produced them, index-aligned — the ENTITY KEY columns
      *                          live here, not in the projection
+     * @param floors            the policies the select is under
      */
-    private List<Row> foldDistinctForAggregationPolicy(final List<Row> projected,
-                                                       final List<Row> preProjectionRows,
-                                                       final Table table) {
-        final int minGroupSize = minimumGroupSize(table);
-        if (minGroupSize <= 0 || projected.isEmpty()) {
+    private static List<Row> foldDistinctForAggregationPolicy(final List<Row> projected,
+                                                              final List<Row> preProjectionRows,
+                                                              final GroupFloors floors) {
+        if (projected.isEmpty()) {
             return projected;
         }
-        final Map<List<Object>, List<Integer>> byValue = new LinkedHashMap<>();
+        final Map<List<Object>, List<Row>> byValue = new LinkedHashMap<>();
+        final Map<List<Object>, Row> firstOf = new HashMap<>();
         for (int i = 0; i < projected.size(); i++) {
             final List<Object> key = new ArrayList<>(projected.get(i).getValues());
-            List<Integer> bucket = byValue.get(key);
+            List<Row> bucket = byValue.get(key);
             if (bucket == null) {
                 bucket = new ArrayList<>();
                 byValue.put(key, bucket);
+                firstOf.put(key, projected.get(i));
             }
-            bucket.add(i);
+            bucket.add(preProjectionRows.get(i));
         }
-        final List<String> entityKey = table.getAggregationEntityKey();
         final List<Row> kept = new ArrayList<>();
         boolean folded = false;
-        for (final Map.Entry<List<Object>, List<Integer>> entry : byValue.entrySet()) {
-            if (groupReachesFloor(entry.getValue(), preProjectionRows, entityKey, minGroupSize, table)) {
-                kept.add(projected.get(entry.getValue().get(0)));
-            } else {
+        boolean nullsShown = false;
+        for (final Map.Entry<List<Object>, List<Row>> entry : byValue.entrySet()) {
+            if (!floors.reachedBy(entry.getValue())) {
                 folded = true;
+            } else if (holdsOnlyNulls(entry.getKey())) {
+                nullsShown = true;
+            } else {
+                kept.add(firstOf.get(entry.getKey()));
             }
         }
-        if (folded) {
+        if (folded || nullsShown) {
+            // A value that is NULL throughout is the folded ones' row.
             final List<Object> nulls = new ArrayList<>();
             for (int i = 0; i < projected.get(0).getValues().size(); i++) {
                 nulls.add(null);
@@ -14518,35 +16312,13 @@ public class QueryExecutor implements ImportLocalizer {
         return kept;
     }
 
-    /** Whether a distinct value's rows reach the floor — counted as entities when a key names them. */
-    private boolean groupReachesFloor(final List<Integer> rowIndexes, final List<Row> sourceRows,
-                                      final List<String> entityKey, final int minGroupSize,
-                                      final Table table) {
-        if (entityKey.isEmpty() || sourceRows.size() != rowIndexesUpperBound(rowIndexes, sourceRows)) {
-            return rowIndexes.size() >= minGroupSize;
-        }
-        final Set<List<Object>> entities = new LinkedHashSet<>();
-        for (final Integer index : rowIndexes) {
-            final Row source = sourceRows.get(index);
-            final List<Object> entity = new ArrayList<>();
-            for (final String column : entityKey) {
-                final int columnIndex = table.getColumnIndex(column);
-                entity.add(columnIndex >= 0 && columnIndex < source.getValues().size()
-                    ? source.getValue(columnIndex) : null);
-            }
-            entities.add(entity);
-        }
-        return entities.size() >= minGroupSize;
-    }
-
-    /** Guard: the alignment only holds when every index addresses a source row. */
-    private int rowIndexesUpperBound(final List<Integer> rowIndexes, final List<Row> sourceRows) {
-        for (final Integer index : rowIndexes) {
-            if (index >= sourceRows.size()) {
-                return -1;
+    private static boolean holdsOnlyNulls(final List<Object> values) {
+        for (final Object value : values) {
+            if (value != null) {
+                return false;
             }
         }
-        return sourceRows.size();
+        return true;
     }
 
     /** The bare-star flavour of {@link #rejectRestrictedProjections}: every column is projected. */
@@ -14569,11 +16341,11 @@ public class QueryExecutor implements ImportLocalizer {
     /** Whether this select clause belongs to the statement the user submitted. */
     private boolean isOutermostSelectClause(final FrostlakeParser.SelectClauseContext ctx) {
         for (ParseTree node = ctx; node != null; node = node.getParent()) {
-            if (node == outermostSelect) {
+            if (node == threadState().outermostSelect) {
                 return true;
             }
             if (node instanceof FrostlakeParser.SelectStatementContext) {
-                return node == outermostSelect;
+                return node == threadState().outermostSelect;
             }
         }
         return false;
@@ -14608,6 +16380,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final Table copy = new Table(relation.getName(), columns, relation.isTemporary());
         copy.setRelationStatistics(relation.getRelationStatistics());
+        copy.setCarriedFloors(relation.getCarriedFloors());
+        copy.setAggregationPolicyName(relation.getAggregationPolicyName());
+        copy.setAggregationEntityKey(relation.getAggregationEntityKey());
         return copy;
     }
 
@@ -14661,7 +16436,8 @@ public class QueryExecutor implements ImportLocalizer {
      */
     private static List<String> subqueryTexts(final String expression) {
         final List<String> texts = new ArrayList<>();
-        if (expression == null || !ProjectionLineage.hasRecordedSubqueries()
+        if (expression == null
+                || !ProjectionLineage.hasRecordedSubqueries()
                 || !expression.toUpperCase(Locale.ROOT).contains("SELECT")) {
             return texts;
         }
@@ -14789,8 +16565,29 @@ public class QueryExecutor implements ImportLocalizer {
      *
      * @return whether a column of the view is masked
      */
-    private static boolean stampViewColumnPolicies(final View view, final Table virtualTable) {
-        return view.hasResolvedColumns() && stampColumnPolicies(view.getResolvedColumns(), virtualTable);
+    private boolean stampViewColumnPolicies(final View view, final String name, final Table virtualTable) {
+        return stampPolicies(view, view.getName(), name, view.hasResolvedColumns() ? view.getResolvedColumns() : null,
+            virtualTable);
+    }
+
+    /**
+     * Gives a relation the policies the columns of the view, the materialized view or the dynamic table it reads carry
+     * themselves, and the masking policies the tags reaching them give the others (see
+     * {@link MaskingPolicyApplier#stampTagPolicies}).
+     *
+     * @param holder   the object read
+     * @param own      its own name
+     * @param written  its name as the reference reaches it, which places it
+     * @param resolved its columns, or null where it keeps none
+     * @param relation the relation
+     * @return whether a column is masked
+     */
+    private boolean stampPolicies(final Taggable holder, final String own, final String written,
+                                  final List<TableColumn> resolved, final Table relation) {
+        final String[] home = viewScope(written);
+        final boolean attached = resolved != null && stampColumnPolicies(resolved, relation,
+            SqlIdentifiers.spellAlreadyCanonicalPath(QualifiedName.join(home[0], home[1], own)));
+        return maskingApplier.stampTagPolicies(holder, home, own, resolved, relation) || attached;
     }
 
     /**
@@ -14798,7 +16595,8 @@ public class QueryExecutor implements ImportLocalizer {
      *
      * @return whether a column is masked
      */
-    private static boolean stampColumnPolicies(final List<TableColumn> resolved, final Table virtualTable) {
+    private static boolean stampColumnPolicies(final List<TableColumn> resolved, final Table virtualTable,
+                                               final String object) {
         boolean masked = false;
         for (final TableColumn declared : resolved) {
             if (!declared.hasMaskingPolicy() && !declared.hasProjectionPolicy()) {
@@ -14812,6 +16610,7 @@ public class QueryExecutor implements ImportLocalizer {
             if (declared.hasMaskingPolicy()) {
                 read.setMaskingPolicyName(declared.getMaskingPolicyName());
                 read.setMaskingPolicyArguments(declared.getMaskingPolicyArguments());
+                read.setMaskedOn(object);
                 masked = true;
             }
             if (declared.hasProjectionPolicy()) {
@@ -14867,7 +16666,7 @@ public class QueryExecutor implements ImportLocalizer {
      * resolve a one-part name against. One per thread: the sessions of an engine share this executor, and read-only
      * statements of different sessions run at once.
      */
-    private final ThreadLocal<Map<String, ResultSet>> cteScope = new ThreadLocal<>();
+    private final ThreadLocal<Map<String, ResultSet>> cteScope = new EngineThreadLocal<>();
 
     /** Live read of the per-query CTE context (WITH-clause results visible to SET/WHERE subqueries); used by write-path collaborators to preserve the save/set/restore idiom exactly. */
     Map<String, ResultSet> getCurrentCteContext() {
@@ -14911,52 +16710,6 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * Filter rows with support for table aliases in WHERE clause
-     */
-    /**
-     * Filter rows with LATERAL context support - allows WHERE clause to reference outer query columns
-     */
-    private List<Row> filterRowsWithLateralContext(final List<Row> rows, final Table table, final String whereExpr,
-                                                    final Map<String, Object> lateralContext,
-                                                    final Map<String, Table> aliasToTable, final List<Table> allTables) {
-        final ExpressionEvaluator ev = new ExpressionEvaluator(table, functionRegistry, catalog, this);
-        ev.setOuterLateralContext(lateralContext);
-        ev.setMultiTableContext(aliasToTable, allTables);
-        final Expression parsed = ExpressionEvaluator.parse(whereExpr);
-        final List<Row> filtered = new ArrayList<>();
-        for (final Row row : rows) {
-            try {
-                final Object result = ev.evaluate(parsed, row);
-                if (SqlTruth.isTrue(result)) {
-                    filtered.add(row);
-                }
-            } catch (final Exception e) {
-                logger.warn("Failed to evaluate WHERE clause with lateral context: {}", e.getMessage());
-            }
-        }
-        return filtered;
-    }
-
-    private List<Row> filterRowsWithAliases(final List<Row> rows, final Table combinedTable, final String whereExpr,
-                                            final Map<String, Table> aliasToTable, final List<Table> allTables) {
-        final ExpressionEvaluator ev = new ExpressionEvaluator(combinedTable, functionRegistry, catalog, this);
-        ev.setMultiTableContext(aliasToTable, allTables);
-        final Expression parsed = ExpressionEvaluator.parse(whereExpr);
-        final List<Row> filtered = new ArrayList<>();
-        for (final Row row : rows) {
-            try {
-                final Object result = ev.evaluate(parsed, row);
-                if (SqlTruth.isTrue(result)) {
-                    filtered.add(row);
-                }
-            } catch (final Exception e) {
-                logger.error("WHERE clause evaluation failed: {}", e.getMessage());
-            }
-        }
-        return filtered;
-    }
-
-    /**
      * Apply WHERE clause using operator pipeline architecture.
      * This method determines the appropriate evaluation mode and delegates to the WhereOperator.
      */
@@ -14992,14 +16745,17 @@ public class QueryExecutor implements ImportLocalizer {
      * predicate is evaluated only until LIMIT is satisfied ({@link LimitRowStream} stops pulling its
      * source), and the full filtered set is never built. The stage answers at most {@code limit} rows
      * (after {@code offset}); the clause is read here, while planning, so its refusals come before any row.
-     * The predicate mirrors {@code WhereOperator}'s SIMPLE mode exactly (same evaluator, same parse). A GENERATOR
-     * holding none of its rows streams them into the stage, as many as it stands for.
+     * The predicate reads a row as {@code WhereOperator} does: the relation by its alias too, which a subquery of
+     * the predicate names the outer row by. A GENERATOR holding none of its rows streams them into the stage, as many
+     * as it stands for.
      *
      * @param streamedRows the rows a GENERATOR streams in place of the stage's input, or -1 to read the input
      */
     private Operator planStreamFilterLimit(final Table table, final String whereExpr,
                                            final FrostlakeParser.LimitClauseContext limitClause,
-                                           final long streamedRows) {
+                                           final long streamedRows, final Map<String, Table> aliasToTable,
+                                           final List<Table> allTables,
+                                           final FrostlakeParser.SelectClauseContext selectCtx) {
         // The one reading of the clause (limitWindow): a literal, with a fraction or without, NULL, the empty
         // string, and a block's bind.
         final int[] window = limitWindow(limitClause);
@@ -15009,23 +16765,39 @@ public class QueryExecutor implements ImportLocalizer {
         final long streamOffset = offset;
         final boolean filtered = whereExpr != null && !whereExpr.trim().isEmpty();
         final ExpressionEvaluator evaluator = filtered ? new ExpressionEvaluator(table, functionRegistry, catalog, this) : null;
-        final Expression predicate = filtered ? ExpressionEvaluator.parse(whereExpr) : null;
+        if (filtered && aliasToTable != null && !aliasToTable.isEmpty()) {
+            evaluator.setMultiTableContext(aliasToTable, allTables);
+        }
+        final Expression predicate = filtered
+            ? evaluator.withNarrowingCastEqualitiesAnswered(ExpressionEvaluator.parse(whereExpr)) : null;
+        final SourcePosition whereOrigin = filtered ? whereOrigin(selectCtx, whereExpr) : null;
         return new StageOperator("STREAM[" + (filtered ? "WHERE " + whereExpr + ", " : "") + "LIMIT " + streamLimit
                 + (streamOffset > 0 ? " OFFSET " + streamOffset : "") + "]") {
             @Override
             protected List<Row> apply(final List<Row> input) {
                 RowStream stream = streamedRows >= 0 ? new GeneratedRowStream(streamedRows) : new ListRowStream(input);
                 if (filtered) {
+                    evaluator.validatePredicate(predicate);
                     stream = new FilterRowStream(stream, new RowPredicate() {
+                        private long read;
+
                         @Override
                         public boolean test(final Row row) {
-                            final Object result = evaluator.evaluate(predicate, row);
-                            return SqlTruth.isTrue(result);
+                            // Number the rows the filter reads, so a SEQ1/2/4/8 in the predicate counts them.
+                            final Long displacedOrdinal = RowOrdinal.begin(read++);
+                            try {
+                                return SqlTruth.isTrue(evaluator.evaluate(predicate, row));
+                            } finally {
+                                RowOrdinal.end(displacedOrdinal);
+                            }
                         }
                     });
                 }
                 stream = new LimitRowStream(stream, streamLimit, streamOffset);
                 final List<Row> result = new ArrayList<>();
+                final Expression displacedFilter = filtered ? OuterFilters.begin(predicate) : null;
+                final SourcePosition displacedWhere = whereOrigin == null ? null
+                    : ExpressionSource.beginNested(whereOrigin);
                 try {
                     Row row = stream.next();
                     while (row != null) {
@@ -15033,11 +16805,25 @@ public class QueryExecutor implements ImportLocalizer {
                         row = stream.next();
                     }
                 } finally {
+                    if (whereOrigin != null) {
+                        ExpressionSource.end(displacedWhere);
+                    }
+                    if (filtered) {
+                        OuterFilters.end(displacedFilter);
+                    }
                     stream.close();
                 }
                 return result;
             }
         };
+    }
+
+    /** Where a WHERE read as written begins, or null where the text read is not the one written. */
+    private SourcePosition whereOrigin(final FrostlakeParser.SelectClauseContext select, final String read) {
+        final FrostlakeParser.BooleanExprContext written = select == null || select.whereClause() == null
+            ? null : select.whereClause().booleanExpr();
+        return written == null || !read.equals(getOriginalText(written)) ? null
+            : new SourcePosition(written.getStart().getLine(), written.getStart().getCharPositionInLine());
     }
 
     /**
@@ -15065,6 +16851,9 @@ public class QueryExecutor implements ImportLocalizer {
             contextBuilder.lateralContext(lateralContext);
         }
 
+        // The conditions a table function of the FROM clause tested before its rows (see LeftSettledConjuncts).
+        final LeftSettledConjuncts leftSettled = LeftSettledConjuncts.of(this, aliasToTable, allTables, selectCtx,
+            whereExpr);
         // Determine evaluation mode
         WhereEvaluationMode mode;
         if (lateralContext != null && !lateralContext.isEmpty()) {
@@ -15091,7 +16880,7 @@ public class QueryExecutor implements ImportLocalizer {
             contextBuilder.expressionEvaluator(new RowExpressionEvaluator() {
                 @Override
                 public Object evaluate(final Expression expr, final Row row) {
-                    return joinEval.evaluate(expr, row);
+                    return joinEval.evaluate(leftSettled == null ? expr : leftSettled.of(expr), row);
                 }
             });
         } else {
@@ -15213,15 +17002,21 @@ public class QueryExecutor implements ImportLocalizer {
         // The WHERE operator, run by the pipeline. A refusal raised while the rows are filtered — a correlated
         // subquery live cannot evaluate — is positioned in the WHERE, as the plan-time walk's refusals are.
         final WhereOperator whereOperator = new WhereOperator(whereExpr, mode);
-        final FrostlakeParser.BooleanExprContext written = selectCtx == null || selectCtx.whereClause() == null
-            ? null : selectCtx.whereClause().booleanExpr();
-        final SourcePosition whereOrigin = written == null || !whereExpr.equals(getOriginalText(written))
-            ? null : new SourcePosition(written.getStart().getLine(), written.getStart().getCharPositionInLine());
+        // A filter over one relation's rows as its scan hands them over, judged by the predicate alone, may leave
+        // unread the chunks whose statistics of the clustering key prove it FALSE (see ChunkSkipping).
+        if ((lateralContext == null || lateralContext.isEmpty()) && allTables.size() == 1 && whereAliases.isEmpty()
+                && tableExpr != null && tableExpr.joinClause().isEmpty() && tableExpr.tableReference().size() == 1) {
+            whereOperator.skippingChunks();
+        }
+        final SourcePosition whereOrigin = whereOrigin(selectCtx, whereExpr);
         return new StageOperator(whereOperator.getDescription()) {
             @Override
             protected List<Row> apply(final List<Row> input) {
                 if (carry != null && firstFilter) {
                     carry.clear();
+                }
+                if (leftSettled != null) {
+                    leftSettled.begin();
                 }
                 if (aheadEval != null && !input.isEmpty()) {
                     for (final String item : aheadItems) {
@@ -15336,6 +17131,70 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * Logs a query that failed. One run only to read its shape - a type or an interval the engine infers by planning
+     * a subquery, a SQL function's body among them, with the outer names it reads not bound - fails as a matter of
+     * course, the caller reading the shape some other way, so it is logged at DEBUG; any other at ERROR, on one line
+     * that shows the beginning of a long text, the whole text following at DEBUG (see {@link LoggedStatementText}).
+     */
+    private static void logFailure(final String sql, final Exception failure) {
+        if (RelationShapeOnly.isActive()) {
+            logger.debug("Shape probe failed: {}", SecretLiteralMask.of(sql), failure);
+        } else {
+            logger.error("Error executing SQL: {}", LoggedStatementText.brief(sql), failure);
+            LoggedStatementText.wholeAtDebug(logger, sql);
+        }
+    }
+
+    /**
+     * Whether a statement's ORDER BY sorts by a key it computes: anything but a relation's column and a select alias
+     * its WHERE reads, by name or by position. Then the account computes the select items again for the projection
+     * after the sort, so the values a WHERE kept are not the values shown (live-verified: over {@code WHERE r = 1},
+     * {@code ORDER BY i} and {@code ORDER BY r} show the r tested, {@code ORDER BY i + 1}, {@code ORDER BY
+     * RANDOM()} and {@code ORDER BY z}, the alias of another item, a fresh one).
+     */
+    private boolean sortsByComputedKey(final FrostlakeParser.SelectStatementContext statement,
+                                       final FrostlakeParser.SelectClauseContext ctx, final Table table,
+                                       final String whereExpr) {
+        if (statement == null || statement.orderByClause() == null || whereExpr == null || ctx.selectList() == null) {
+            return false;
+        }
+        final Map<String, String> aliases = selectAliasExpressions(ctx, table);
+        final Set<String> read = aliasesRead(aliases, whereExpr).keySet();
+        final List<FrostlakeParser.SelectItemContext> items = ctx.selectList().selectItem();
+        for (final FrostlakeParser.OrderItemContext item : statement.orderByClause().orderItem()) {
+            final Expression key;
+            try {
+                key = ExpressionEvaluator.parse(getOriginalText(item.booleanExpr()));
+            } catch (final RuntimeException unparsed) {
+                return true;
+            }
+            if (key instanceof ColumnReferenceExpression) {
+                final ColumnReferenceExpression name = (ColumnReferenceExpression) key;
+                final String upper = name.getColumnName().toUpperCase(Locale.ROOT);
+                if (name.getTableName() != null || !aliases.containsKey(upper) || read.contains(upper)) {
+                    continue;
+                }
+                return true;
+            }
+            if (key instanceof LiteralExpression && ((LiteralExpression) key).getValue() instanceof Number) {
+                final int place = ((Number) ((LiteralExpression) key).getValue()).intValue() - 1;
+                if (place >= 0 && place < items.size() && SelectItemAccessors.isExprItem(items.get(place))) {
+                    final String alias = SelectItemAccessors.getItemAlias(items.get(place));
+                    final Expression shown = ExpressionEvaluator.parse(
+                        getOriginalText(SelectItemAccessors.getItemExpression(items.get(place))));
+                    if (shown instanceof ColumnReferenceExpression
+                            || alias != null && read.contains(alias.toUpperCase(Locale.ROOT))) {
+                        continue;
+                    }
+                }
+                return true;
+            }
+            return true;
+        }
+        return false;
+    }
+
+    /**
      * Whether a select list holds an item drawn anew each time it is computed: one calling RANDOM or reading a
      * sequence's NEXTVAL (see VolatileCalls).
      */
@@ -15375,132 +17234,14 @@ public class QueryExecutor implements ImportLocalizer {
     private PipelineStage planUsingJoin(final Table leftTable,
                                        final RowsProvider rightSide, final Table rightTable,
                                        final JoinType joinType, final List<String> joinColumns) {
-        // Each join column's per-side index is a per-JOIN fact — resolve once here, not per
-        // candidate pair inside matches().
-        final int[] leftIdx = new int[joinColumns.size()];
-        final int[] rightIdx = new int[joinColumns.size()];
-        // A side that is itself a USING join of a key reads the key's merged value (see mergedKeySlots).
-        final int[][] leftMerged = new int[joinColumns.size()][];
-        final int[][] rightMerged = new int[joinColumns.size()][];
-        // Each key compares under the collation its two columns settle on, as the ON form's = does.
-        final CollationSpec[] collations = new CollationSpec[joinColumns.size()];
-        boolean hashable = joinColumns.size() > 0;
-        for (int i = 0; i < joinColumns.size(); i++) {
-            leftIdx[i] = leftTable.getColumnIndex(joinColumns.get(i));
-            rightIdx[i] = rightTable.getColumnIndex(joinColumns.get(i));
-            leftMerged[i] = mergedKeySlots(leftTable, joinColumns.get(i));
-            rightMerged[i] = mergedKeySlots(rightTable, joinColumns.get(i));
-            if (leftIdx[i] < 0 || rightIdx[i] < 0) {
-                hashable = false;
-                continue;
-            }
-            final TableColumn leftColumn = leftTable.getColumns().get(leftIdx[i]);
-            final TableColumn rightColumn = rightTable.getColumns().get(rightIdx[i]);
-            collations[i] = ExpressionCollation.combine(keyCollation(rightColumn), keyCollation(leftColumn))
-                .toRules();
-            // Keys hash alike only where equality is the values' own: no collation, and one family of types.
-            hashable = hashable && leftMerged[i] == null && rightMerged[i] == null && collations[i] == null
-                && sameKeyFamily(leftColumn.getDataType(), rightColumn.getDataType());
-        }
-        final JoinConditionEvaluator usingEval = new JoinConditionEvaluator() {
-            @Override
-            public boolean matches(final Row leftRow, final Row rightRow) {
-                for (int i = 0; i < leftIdx.length; i++) {
-                    if (leftIdx[i] < 0 || rightIdx[i] < 0) {
-                        return false;
-                    }
-                    final Object lv = usingKeyValue(leftRow, leftIdx[i], leftMerged[i]);
-                    final Object rv = usingKeyValue(rightRow, rightIdx[i], rightMerged[i]);
-                    // A key is matched by equality, which a NULL never satisfies: two NULL keys do not join
-                    // (live-verified).
-                    if (lv == null || rv == null) {
-                        return false;
-                    }
-                    // The keys compare as the ON form's = compares them: 1 joins 1.00, a text key against a number
-                    // is read as a number (and refused where it reads as none), and a collation decides two texts
-                    // (live-verified).
-                    final boolean equal = collations[i] != null && lv instanceof String && rv instanceof String
-                        ? CollationMatching.equalUnder(collations[i], lv, rv) : ExpressionArithmetic.equals(lv, rv);
-                    if (!equal) {
-                        return false;
-                    }
-                }
-                return true;
-            }
-        };
+        final UsingJoinKeys keys = new UsingJoinKeys(leftTable, rightTable, joinColumns);
         final OperatorContext context = OperatorContext.builder()
             .table(leftTable).functionRegistry(functionRegistry).queryExecutor(this).build();
-        final JoinOperator joinOp = new JoinOperator(leftTable, rightTable, rightSide, joinType, null, usingEval);
+        final JoinOperator joinOp = new JoinOperator(leftTable, rightTable, rightSide, joinType, null, keys);
         // USING/NATURAL is the purest equi-join: let the hash path pre-filter candidate pairs where keys that
         // are equal hash alike; every candidate is still re-confirmed by the evaluator above.
-        if (hashable) {
-            joinOp.withEquiKeys(leftIdx, rightIdx);
-        }
+        keys.applyTo(joinOp);
         return new PipelineStage(joinOp, context);
-    }
-
-    /**
-     * Where a USING key's merged value is read on a side that is itself a USING or NATURAL join of the key: every
-     * column of the side spelled as the key, the visible one and the copies hidden from the star, whose first value
-     * that is not NULL is the key's value there - the value the side prints for it, which a LEFT, a RIGHT and a FULL
-     * join each settle on. Null for a side that holds the key once.
-     *
-     * @param side the side's relation
-     * @param key  the key's name
-     * @return the slots, in column order, or null
-     */
-    private static int[] mergedKeySlots(final Table side, final String key) {
-        if (side.getJoinKeyNames() == null || !side.getJoinKeyNames().contains(key)) {
-            return null;
-        }
-        final List<Integer> slots = new ArrayList<>();
-        final List<TableColumn> columns = side.getColumns();
-        for (int i = 0; i < columns.size(); i++) {
-            if (columns.get(i).getName().equals(key)) {
-                slots.add(i);
-            }
-        }
-        if (slots.size() < 2) {
-            return null;
-        }
-        final int[] merged = new int[slots.size()];
-        for (int i = 0; i < merged.length; i++) {
-            merged[i] = slots.get(i);
-        }
-        return merged;
-    }
-
-    /** A USING key's value on one side of a row: its one slot's, or the first that is not NULL of its merged ones. */
-    private static Object usingKeyValue(final Row row, final int slot, final int[] merged) {
-        if (merged == null) {
-            return DeferredFault.read(row.getValue(slot));
-        }
-        for (final int at : merged) {
-            if (at < row.getValues().size()) {
-                final Object value = DeferredFault.read(row.getValue(at));
-                if (value != null) {
-                    return value;
-                }
-            }
-        }
-        return null;
-    }
-
-    /** The collation a join key's column carries, as a comparison with it reads it. */
-    private static ExpressionCollation keyCollation(final TableColumn column) {
-        if (column.getCollation() == null) {
-            return ExpressionCollation.NONE;
-        }
-        return column.isCollationExplicit() ? ExpressionCollation.explicit(column.getCollation())
-            : ExpressionCollation.column(column.getCollation());
-    }
-
-    /** Whether two key types are of one family whose equal values hash alike: two numbers, or two of one type. */
-    private static boolean sameKeyFamily(final DataType left, final DataType right) {
-        if (left == null || right == null) {
-            return false;
-        }
-        return left instanceof NumericType && right instanceof NumericType || left.getClass() == right.getClass();
     }
 
     /** Whether a table has a column by exactly this canonical name. */
@@ -15606,29 +17347,13 @@ public class QueryExecutor implements ImportLocalizer {
 
         // Expand USING (col1, col2, ...) into an equi-join on those columns.
         if (joinCtx.USING() != null) {
-            final List<String> usingCols = new ArrayList<>();
-            // A USING column may arrive qualified (USING (t2.c)); only the column part joins. One that either
-            // side lacks by its exact name is refused in USING's own words, unquoted: "Invalid identifier N",
-            // and USING (s) over a quoted "s" is "Invalid identifier S" (live-verified).
-            for (final FrostlakeParser.QualifiedNameContext qn : joinCtx.usingColumnList().qualifiedName()) {
-                final String[] parts = ParseTreeText.qualifiedNameParts(qn);
-                final String column = parts[parts.length - 1];
-                if (!hasColumnNamedExactly(leftTable, column) || !hasColumnNamedExactly(rightTable, column)) {
-                    throw new RuntimeException(SqlCompilationError.of("Invalid identifier " + column));
-                }
-                // A column two relations to the left both show is no key: f JOIN g USING (id) JOIN h USING (b) over
-                // relations of columns ID and B is "ambiguous column name 'B'", as with g joined ON (live-verified).
-                if (visibleColumnsNamed(leftTable, column) > 1) {
-                    throw new RuntimeException(SqlCompilationError.of("ambiguous column name '"
-                        + SqlIdentifiers.spellCanonical(column) + "'"));
-                }
-                usingCols.add(column);
-            }
-            return planUsingJoin(leftTable, rightSide, rightTable, joinType, usingCols);
+            return planUsingJoin(leftTable, rightSide, rightTable, joinType,
+                usingColumnNames(joinCtx, leftTable, rightTable));
         }
 
         // A condition that does not compile judges no pair: its refusal waits for its rank in the statement.
-        if (onCompile != null && !onCompile.compiles(joinCtx.booleanExpr(), leftTable, aliasToTable, allTables)) {
+        final Table names = namesOfJoin(leftTable, rightTable);
+        if (onCompile != null && !onCompile.compiles(joinCtx.booleanExpr(), names, aliasToTable, allTables)) {
             return new PipelineStage(emptyRelation("join condition refused"), null);
         }
 
@@ -15639,7 +17364,7 @@ public class QueryExecutor implements ImportLocalizer {
         // for every candidate row-pair below. The old path re-extracted the text, re-parsed it, and
         // allocated a fresh evaluator on every pair — quadratic for non-equi (nested-loop) joins.
         final ExpressionEvaluator joinConditionEval =
-            new ExpressionEvaluator(leftTable, functionRegistry, catalog, this);
+            new ExpressionEvaluator(names, functionRegistry, catalog, this);
         joinConditionEval.setMultiTableContext(aliasToTable, allTables);
         // Inside a correlated subquery the ON reads the outer row too: ON h.k = g.id AND h.w > fz.id
         // (live-verified). The tables of the join are consulted first, so an inner column still wins.
@@ -15702,6 +17427,7 @@ public class QueryExecutor implements ImportLocalizer {
                         aliasValues.putAll(lateralContext);
                     }
                     final Map<String, Expression> pending = new LinkedHashMap<>(onAliasAsts);
+                    final Map<String, RuntimeException> faults = new HashMap<>();
                     boolean progressed = true;
                     while (progressed && !pending.isEmpty()) {
                         progressed = false;
@@ -15716,7 +17442,14 @@ public class QueryExecutor implements ImportLocalizer {
                                 progressed = true;
                             } catch (final RuntimeException notComputableYet) {
                                 // retry next pass once more aliases are bound
+                                faults.put(aliasAst.getKey(), notComputableYet);
                             }
+                        }
+                    }
+                    for (final String faulted : pending.keySet()) {
+                        // An item this pair cannot compute holds its fault, raised if the condition reads the name.
+                        if (faults.get(faulted) != null && DeferredFault.deferrable(faults.get(faulted))) {
+                            aliasValues.put(faulted, new DeferredFault(faults.get(faulted)));
                         }
                     }
                     joinConditionEval.setOuterLateralContext(aliasValues);
@@ -15740,13 +17473,15 @@ public class QueryExecutor implements ImportLocalizer {
 
         // Hash-join candidate filter for equi-join conditions (nested-loop fallback otherwise).
         final EquiJoinKeys equiKeys = extractEquiJoinKeys(joinConditionAst,
-            leftTable, rightTable, aliasToTable, allTables);
+            leftTable, rightTable, aliasToTable, allTables, true);
 
         // Create and execute JOIN operator
         final JoinOperator joinOp = new JoinOperator(leftTable, rightTable, rightSide,
             joinType, joinCondition, conditionEvaluator);
         if (equiKeys != null) {
             equiKeys.applyTo(joinOp);
+        } else if (onAliasAsts.isEmpty() && !refusedByClauseRule) {
+            joinOp.withMemberKey(arrayMemberKey(joinConditionAst, leftTable, rightTable, aliasToTable, allTables));
         }
         // A refusal raised while the pairs are matched is positioned in the ON condition, as a WHERE's is.
         final SourcePosition onOrigin = new SourcePosition(
@@ -15767,6 +17502,37 @@ public class QueryExecutor implements ImportLocalizer {
     /** A stage answering no row at all, whatever reaches it. */
     private static Operator emptyRelation(final String why) {
         return new SourceOperator(new ArrayList<Row>(), "EMPTY[" + why + "]");
+    }
+
+    /**
+     * The columns a USING clause joins on.
+     *
+     * @param joinCtx    the join
+     * @param leftTable  the relation joined so far
+     * @param rightTable the joined relation
+     * @return their names, in the order written
+     */
+    private static List<String> usingColumnNames(final FrostlakeParser.JoinClauseContext joinCtx,
+                                                 final Table leftTable, final Table rightTable) {
+        final List<String> usingCols = new ArrayList<>();
+        // A USING column may arrive qualified (USING (t2.c)); only the column part joins. One that either
+        // side lacks by its exact name is refused in USING's own words, unquoted: "Invalid identifier N",
+        // and USING (s) over a quoted "s" is "Invalid identifier S" (live-verified).
+        for (final FrostlakeParser.QualifiedNameContext qn : joinCtx.usingColumnList().qualifiedName()) {
+            final String[] parts = ParseTreeText.qualifiedNameParts(qn);
+            final String column = parts[parts.length - 1];
+            if (!hasColumnNamedExactly(leftTable, column) || !hasColumnNamedExactly(rightTable, column)) {
+                throw new RuntimeException(SqlCompilationError.of("Invalid identifier " + column));
+            }
+            // A column two relations to the left both show is no key: f JOIN g USING (id) JOIN h USING (b) over
+            // relations of columns ID and B is "ambiguous column name 'B'", as with g joined ON (live-verified).
+            if (visibleColumnsNamed(leftTable, column) > 1) {
+                throw new RuntimeException(SqlCompilationError.of("ambiguous column name '"
+                    + SqlIdentifiers.spellCanonical(column) + "'"));
+            }
+            usingCols.add(column);
+        }
+        return usingCols;
     }
 
     /**
@@ -15798,8 +17564,14 @@ public class QueryExecutor implements ImportLocalizer {
             ExpressionEvaluator.parse(getOriginalText(joinCtx.asofMatchCondition().booleanExpr()));
         // Snowflake pins each operand to its own side of the join (live-verified: `MATCH_CONDITION
         // (r.t <= q.t)` is rejected even though it means the same thing), and allows only the four comparisons.
-        final RuntimeException shape = AsofJoinCompilation.shapeRefusal(this, condition, leftTable, leftAliases,
-            leftTables, rightAlias, rightTable);
+        RuntimeException shape = joinCtx.ON() == null || joinCtx.booleanExpr() == null ? null
+            : AsofJoinCompilation.onShapeRefusal(this,
+                ExpressionEvaluator.parse(getOriginalText(joinCtx.booleanExpr())), leftTable, leftAliases,
+                leftTables, rightAlias, rightTable);
+        if (shape == null) {
+            shape = AsofJoinCompilation.shapeRefusal(this, condition, leftTable, leftAliases, leftTables,
+                rightAlias, rightTable);
+        }
         if (shape != null) {
             if (onCompile == null) {
                 throw shape;
@@ -15830,9 +17602,24 @@ public class QueryExecutor implements ImportLocalizer {
             }
         };
 
+        // A USING key is read by its place on each side, whatever name the side answers to.
+        final UsingJoinKeys usingKeys = joinCtx.USING() == null ? null
+            : new UsingJoinKeys(leftTable, rightTable, usingColumnNames(joinCtx, leftTable, rightTable));
+        final String partitionText = joinCtx.ON() == null ? null : getOriginalText(joinCtx.booleanExpr());
         final AsofJoinOperator asofOp = new AsofJoinOperator(leftTable, rightTable, rightRows, op,
-            comparison.getLeft(), leftMatch, comparison.getRight(), rightMatch,
-            asofPartitionEvaluator(joinCtx, leftTable, rightTable, aliasToTable, allTables));
+            comparison.getLeft(), leftMatch, comparison.getRight(), rightMatch, usingKeys != null ? usingKeys
+            : asofPartitionEvaluator(partitionText, leftTable, aliasToTable, allTables));
+        final EquiJoinKeys keys = partitionText == null ? null : extractEquiJoinKeys(
+            ExpressionEvaluator.parse(partitionText), leftTable, rightTable, aliasToTable, allTables, false);
+        if (keys != null) {
+            final JoinOperator buckets = new JoinOperator(leftTable, rightTable, rightRows, JoinType.LEFT, null, null);
+            keys.applyTo(buckets);
+            asofOp.bucketedBy(buckets);
+        } else if (usingKeys != null && usingKeys.isHashable()) {
+            final JoinOperator buckets = new JoinOperator(leftTable, rightTable, rightRows, JoinType.LEFT, null, null);
+            usingKeys.applyTo(buckets);
+            asofOp.bucketedBy(buckets);
+        }
         final OperatorContext context = OperatorContext.builder()
             .table(leftTable).functionRegistry(functionRegistry).queryExecutor(this)
             .aliasToTable(aliasToTable).allTables(allTables).build();
@@ -15840,31 +17627,15 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * The ON / USING part of an ASOF JOIN as a pair test, or null when the join has neither. Snowflake
+     * The ON part of an ASOF JOIN as a pair test, or null when the join has none. Snowflake
      * restricts it to a conjunction of equalities (live-verified: {@code ON q.k > r.k} and a non-join
      * predicate are both rejected), and it merely narrows the candidate set — the closest-match choice
      * happens inside the operator.
      */
-    private JoinConditionEvaluator asofPartitionEvaluator(final FrostlakeParser.JoinClauseContext joinCtx,
-                                                          final Table leftTable, final Table rightTable,
+    private JoinConditionEvaluator asofPartitionEvaluator(final String conditionText, final Table leftTable,
                                                           final Map<String, Table> aliasToTable,
                                                           final List<Table> allTables) {
-        final String conditionText;
-        if (joinCtx.USING() != null) {
-            final StringBuilder equalities = new StringBuilder();
-            for (final FrostlakeParser.QualifiedNameContext qn : joinCtx.usingColumnList().qualifiedName()) {
-                final String[] parts = ParseTreeText.qualifiedNameParts(qn);
-                final String column = parts[parts.length - 1];
-                if (equalities.length() > 0) {
-                    equalities.append(" AND ");
-                }
-                equalities.append(leftTable.getName()).append('.').append(column)
-                    .append(" = ").append(rightTable.getName()).append('.').append(column);
-            }
-            conditionText = equalities.toString();
-        } else if (joinCtx.ON() != null) {
-            conditionText = getOriginalText(joinCtx.booleanExpr());
-        } else {
+        if (conditionText == null) {
             return null;
         }
         final Expression conditionAst = ExpressionEvaluator.parse(conditionText);
@@ -15904,7 +17675,8 @@ public class QueryExecutor implements ImportLocalizer {
         final OperatorContext context = OperatorContext.builder()
             .table(leftTable).functionRegistry(functionRegistry).queryExecutor(this)
             .aliasToTable(aliasToTable).allTables(allTables).build();
-        final EquiJoinKeys equiKeys = extractEquiJoinKeys(onAst, leftTable, rightTable, aliasToTable, allTables);
+        final EquiJoinKeys equiKeys = extractEquiJoinKeys(onAst, leftTable, rightTable, aliasToTable, allTables,
+            true);
         final JoinOperator joinOp = new JoinOperator(leftTable, rightTable, rightRows, joinType, onText, conditionEvaluator);
         if (equiKeys != null) {
             equiKeys.applyTo(joinOp);
@@ -16079,6 +17851,7 @@ public class QueryExecutor implements ImportLocalizer {
             }
         }
         final boolean enclosingRanking = SubqueryTypeRanking.begin(true);
+        final Boolean enclosingSpared = QualifiedQuantifiedSubqueries.beginCompiling(this, where);
         try {
             RuntimeException waiting = compileSubqueriesIn(clauses, table, aliasToTable, allTables, lateralContext);
             if (where != null) {
@@ -16098,6 +17871,7 @@ public class QueryExecutor implements ImportLocalizer {
             return firstRefusal(waiting,
                 compileSubqueriesIn(orderKeys, table, aliasToTable, allTables, lateralContext));
         } finally {
+            QualifiedQuantifiedSubqueries.endCompiling(enclosingSpared);
             SubqueryTypeRanking.end(enclosingRanking);
         }
     }
@@ -16278,7 +18052,7 @@ public class QueryExecutor implements ImportLocalizer {
         if (!settledFalse(select, scope)) {
             final RuntimeException unsupported = UnsupportedLateralSubquery.refusal(query, joinCtx,
                 aliasToTable == null ? null : aliasToTable.keySet(), table,
-                table == null ? -1 : storedRowCount(table.getQualifiedName()),
+                table == null ? -1 : storedRowCount(table),
                 UnsupportedLateralSubquery.readsOutside(select, source, joinCtx), new BoundColumnPins(this, aliasToTable),
                 functionRegistry);
             if (unsupported != null) {
@@ -16289,10 +18063,18 @@ public class QueryExecutor implements ImportLocalizer {
                     .refusesLateralWindow(query, UnsupportedLateralSubquery.namesReadOutside(select, source))) {
                 return new RuntimeException(SqlCompilationError.of("Unsupported subquery type cannot be evaluated"));
             }
+            if (aliasToTable != null && allTables != null && restrictsCorrelatedSubqueries()) {
+                final RuntimeException nested = LateralBodySubqueries.refusal(this, query,
+                    LateralInputFilter.offeredNames(aliasToTable, allTables));
+                if (nested != null) {
+                    return nested;
+                }
+            }
         }
         final SubqueryExpression subquery = new SubqueryExpression(getOriginalText(query));
         subquery.setQueryPosition(new SourcePosition(query.getStart().getLine(), query.getStart().getCharPositionInLine()));
         subquery.setLateral(true);
+        subquery.setNullExtended(joinCtx != null && joinCtx.joinType() != null && joinCtx.joinType().LEFT() != null);
         return scope.compileSubquery(subquery, lateralContext);
     }
 
@@ -16622,7 +18404,7 @@ public class QueryExecutor implements ImportLocalizer {
                         + "] is not a valid group by expression"));
                 }
                 throw new RuntimeException(SqlCompilationError.of("Window function ["
-                    + echo.printWindowCall(windows.get(0))
+                    + echo.printPlannedWindowCall(windows.get(0))
                     + "] appears outside of SELECT, QUALIFY, and ORDER BY clauses."));
             }
             final String name = aliasNames.get(index) != null
@@ -16791,7 +18573,8 @@ public class QueryExecutor implements ImportLocalizer {
             // An ORDER BY expression is re-printed as it resolves in the OUTPUT scope — see
             // PlanEcho.printInOutputScope — so the echo needs the names that scope carries.
             echo.printInOutputScope(selectOutputColumnNames(ctx, table, aliasToTable));
-            throw new RuntimeException(SqlCompilationError.of("[" + echo.printWindowCall(found.get(0))
+            echo.typeAliases(groupedAliasTypes(ctx, table, aliasToTable, null));
+            throw new RuntimeException(SqlCompilationError.of("[" + echo.printPlannedWindowCall(found.get(0))
                 + "] is not a valid order by expression"));
         }
     }
@@ -17467,12 +19250,18 @@ public class QueryExecutor implements ImportLocalizer {
                                          final Table table,
                                          final Map<String, Table> aliasToTable,
                                          final List<Table> allTables) {
+        SequenceReferenceException withoutNextval = null;
         final Set<String> earlierNames = new HashSet<>();
         for (final FrostlakeParser.SelectItemContext item : ctx.selectList().selectItem()) {
             final ParserRuleContext expression = SelectItemAccessors.getItemExpression(item);
             if (expression != null) {
-                validateClauseColumnScope(getOriginalText(expression), table, aliasToTable, allTables,
-                    earlierNames, expression);
+                try {
+                    validateClauseColumnScope(getOriginalText(expression), table, aliasToTable, allTables,
+                        earlierNames, expression);
+                } catch (final SequenceReferenceException sequence) {
+                    // Looked at once every other name of the list is resolved: SELECT s, zz is 'ZZ' (live-verified).
+                    withoutNextval = withoutNextval == null ? sequence : withoutNextval;
+                }
             }
             for (final ParserRuleContext replaced : SelectItemAccessors.getStarReplaceExpressions(item)) {
                 validateClauseColumnScope(getOriginalText(replaced), table, aliasToTable, allTables,
@@ -17485,6 +19274,9 @@ public class QueryExecutor implements ImportLocalizer {
             // A star's RENAME names an output column just as an alias does, and the items AFTER it may
             // read that name — a forward reference to it stays an invalid identifier, as for an alias.
             addStarRenameNames(item, earlierNames);
+        }
+        if (withoutNextval != null) {
+            throw withoutNextval;
         }
     }
 
@@ -17639,7 +19431,7 @@ public class QueryExecutor implements ImportLocalizer {
             final List<FrostlakeParser.FunctionCallExprContext> windows = new ArrayList<>();
             collectWindowCallsOutsideNestedQueries(itemExpr, windows);
             if (!windows.isEmpty()) {
-                windowAliases.put(alias, "Window function [" + echo.printWindowCall(windows.get(0))
+                windowAliases.put(alias, "Window function [" + echo.printPlannedWindowCall(windows.get(0))
                     + "] appears outside of SELECT, QUALIFY, and ORDER BY clauses.");
                 readable.remove(alias);
             }
@@ -17727,11 +19519,27 @@ public class QueryExecutor implements ImportLocalizer {
                 if (parsed instanceof FunctionCallExpression && !scan.resolvesToAFunctionName(parsed)) {
                     unresolvable.add((FunctionCallExpression) parsed);
                 }
+                if (parsed instanceof FunctionCallExpression) {
+                    requireQualifierDatabase((FunctionCallExpression) parsed);
+                }
+            } catch (final MissingQualifierDatabase missing) {
+                throw missing;
             } catch (final RuntimeException notACallOnItsOwn) {
                 // A windowed or otherwise non-standalone form: left to the paths that already judge it.
             }
         }
         return unresolvable;
+    }
+
+    /**
+     * Refuses a call named under the INFORMATION_SCHEMA of a database that is not there, as the statement compiles:
+     * {@code SELECT NOSUCH.INFORMATION_SCHEMA.UPPER('a') FROM t WHERE FALSE} is refused (live-verified).
+     */
+    private void requireQualifierDatabase(final FunctionCallExpression call) {
+        final String database = call.getQualifierDatabase();
+        if (database != null && !catalog.hasDatabaseExact(database)) {
+            throw new MissingQualifierDatabase(database);
+        }
     }
 
     /**
@@ -17966,7 +19774,8 @@ public class QueryExecutor implements ImportLocalizer {
                                                            final List<ParserRuleContext> out) {
         if (node instanceof FrostlakeParser.SelectClauseContext
                 || node instanceof FrostlakeParser.SelectStatementContext
-                || node instanceof FrostlakeParser.MatchRecognizeClauseContext) {
+                || node instanceof FrostlakeParser.MatchRecognizeClauseContext
+                || node instanceof FrostlakeParser.SemanticViewQueryContext) {
             return;
         }
         if (node instanceof FrostlakeParser.FunctionCallStarExprContext) {
@@ -18003,7 +19812,8 @@ public class QueryExecutor implements ImportLocalizer {
         if (found.isEmpty()) {
             return;
         }
-        final String call = echo.printWindowCall(found.get(0));
+        final String call = groupedWording ? echo.printWindowCall(found.get(0))
+            : echo.printPlannedWindowCall(found.get(0));
         throw new RuntimeException(SqlCompilationError.of(groupedWording
             ? "[" + call + "] is not a valid group by expression"
             : "Window function [" + call
@@ -18179,6 +19989,7 @@ public class QueryExecutor implements ImportLocalizer {
                         allTables, outputNames, KeyContexts.of(item));
                 }
             }
+            windowEvaluator.rejectRunningCollectionKeys(call);
             windowEvaluator.rejectRangeFrameKeys(over, table, aliasToTable, allTables);
         }
     }
@@ -18317,7 +20128,7 @@ public class QueryExecutor implements ImportLocalizer {
             final SourcePosition displaced = ExpressionSource.beginNested(new SourcePosition(
                 itemExpr.getStart().getLine(), itemExpr.getStart().getCharPositionInLine()));
             try {
-                strictEval.validateStrict(ExpressionEvaluator.parse(getOriginalText(itemExpr)));
+                strictEval.validateStrictSelectItem(ExpressionEvaluator.parse(getOriginalText(itemExpr)), ctx);
             } finally {
                 ExpressionSource.end(displaced);
             }
@@ -18564,7 +20375,7 @@ public class QueryExecutor implements ImportLocalizer {
             final SourcePosition displacedOrigin = ExpressionSource.beginNested(projectionOrigins.get(i));
             try {
                 if (!starProjected.contains(i)) {
-                    strictEval.validateStrict(ExpressionEvaluator.parse(projectionExpressions.get(i)));
+                    strictEval.validateStrictSelectItem(ExpressionEvaluator.parse(projectionExpressions.get(i)), ctx);
                 }
             } finally {
                 ExpressionSource.end(displacedOrigin);
@@ -18613,6 +20424,7 @@ public class QueryExecutor implements ImportLocalizer {
         projectOp.setSourceSlots(projectionSlots);
         projectOp.carryWhereAliasValues(whereAliasValues);
         projectOp.setSelectItems(projectionItems);
+        projectOp.setFaultOrder(ProjectionOrder.of(ctx, projectionExpressions, columnAliases));
         if (ctx.whereClause() == null) {
             projectOp.setQueryFilter(null);
         } else {
@@ -18717,7 +20529,9 @@ public class QueryExecutor implements ImportLocalizer {
 
     private List<Integer> bareStarSlots(final Table table, final List<TableColumn> starColumns,
                                         final List<StarColumn> kept) {
-        int leadingKeys = 0;
+        // The keys known by their place come first, then those a name reads (see starOrderedColumns).
+        final int placedKeys = table.getMergedKeyPlaces().size();
+        int leadingKeys = placedKeys;
         if (table.getJoinKeyNames() != null) {
             for (final String keyName : table.getJoinKeyNames()) {
                 if (leadingKeys < starColumns.size() && starColumns.get(leadingKeys).getName().equals(keyName)) {
@@ -18734,9 +20548,11 @@ public class QueryExecutor implements ImportLocalizer {
                 continue;   // a column the star's EXCLUDE or ILIKE left out
             }
             int slot = -1;
-            if (i >= leadingKeys && !projected.isReplaced() && countNamed(starColumns, column.getName()) > 1) {
-                for (int at = 0; at < table.getColumns().size(); at++) {
-                    if (table.getColumns().get(at) == column) {
+            if (i < placedKeys && !projected.isReplaced()) {
+                slot = MergedKeyPlaces.slotOf(i);
+            } else if (i >= leadingKeys && !projected.isReplaced() && countNamed(starColumns, column.getName()) > 1) {
+                for (int at = 0; at < table.columnCount(); at++) {
+                    if (table.columnsView().get(at) == column) {
                         slot = at;
                         break;
                     }
@@ -18776,9 +20592,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
         int width = 0;
         for (final Table each : allTables) {
-            width += each.getColumns().size();
+            width += each.columnCount();
         }
-        if (table != null && width != table.getColumns().size()) {
+        if (table != null && width != table.columnCount()) {
             return -1;
         }
         int at = 0;
@@ -18786,7 +20602,7 @@ public class QueryExecutor implements ImportLocalizer {
             if (each == relation) {
                 return at;
             }
-            at += each.getColumns().size();
+            at += each.columnCount();
         }
         return -1;
     }
@@ -18805,12 +20621,23 @@ public class QueryExecutor implements ImportLocalizer {
      * join. An ordinary table comes back unchanged.
      */
     private List<TableColumn> starOrderedColumns(final Table table) {
-        final List<String> keyNames = table.getJoinKeyNames();
-        if (keyNames == null || keyNames.isEmpty()) {
+        final List<String> keyNames = table.getJoinKeyNames() == null ? Collections.<String>emptyList()
+            : table.getJoinKeyNames();
+        if (keyNames.isEmpty() && table.getMergedKeyPlaces().isEmpty()) {
             return table.getColumns();
         }
         final List<TableColumn> rest = new ArrayList<>(table.getColumns());
         final List<TableColumn> ordered = new ArrayList<>();
+        for (final MergedKeyPlaces key : table.getMergedKeyPlaces()) {
+            final TableColumn shown = table.columnsView().get(key.getShown());
+            ordered.add(shown);
+            for (int i = 0; i < rest.size(); i++) {
+                if (rest.get(i) == shown) {
+                    rest.remove(i);
+                    break;
+                }
+            }
+        }
         for (final String keyName : keyNames) {
             final Iterator<TableColumn> remaining = rest.iterator();
             while (remaining.hasNext()) {
@@ -18861,6 +20688,7 @@ public class QueryExecutor implements ImportLocalizer {
         for (int i = 0; i < kept.size(); i++) {
             final int slot = slots.get(i);
             values.add(slot >= 0 && slot < row.getValues().size() ? row.getValue(slot)
+                : MergedKeyPlaces.isKeySlot(slot) ? table.getMergedKeyPlaces().get(MergedKeyPlaces.keyOf(slot)).read(row)
                 : evaluateExpression(kept.get(i).getExpression(), row, table));
         }
         return values;
@@ -18899,7 +20727,7 @@ public class QueryExecutor implements ImportLocalizer {
                             offset = at;
                             break;
                         }
-                        at += relation.getColumns().size();
+                        at += relation.columnCount();
                     }
                     break;
                 }
@@ -18976,12 +20804,33 @@ public class QueryExecutor implements ImportLocalizer {
         return expandStarColumns(item, target.getColumns(), qualifier + ".");
     }
 
+    /** What each column name is written as where a star stands for it (see {@link #columnReferenceText}). */
+    private static final Map<String, String> REFERENCE_TEXTS = new ConcurrentHashMap<String, String>();
+
+    /** How many names are kept before they are read anew. */
+    private static final int REFERENCE_TEXTS_KEPT = 100000;
+
     /**
      * A column's name as select-item text that reads back as a reference to that column: bare where it
      * does, double-quoted otherwise. A column named DEFAULT, TRUE or CURRENT_DATE would read as the
      * keyword, a literal or a call, and one named {@code a b} or in lower case as no such column.
      */
     private static String columnReferenceText(final String name) {
+        // What a name reads as is the name's alone, and a name that reads as no expression is refused by the
+        // grammar at full cost each time it is asked: each name is read once.
+        final String known = REFERENCE_TEXTS.get(name);
+        if (known != null) {
+            return known;
+        }
+        final String text = readColumnReferenceText(name);
+        if (REFERENCE_TEXTS.size() >= REFERENCE_TEXTS_KEPT) {
+            REFERENCE_TEXTS.clear();
+        }
+        REFERENCE_TEXTS.put(name, text);
+        return text;
+    }
+
+    private static String readColumnReferenceText(final String name) {
         try {
             final Expression parsed = ExpressionEvaluator.parse(name);
             if (parsed instanceof ColumnReferenceExpression) {
@@ -19158,7 +21007,7 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 itemEval.setOuterLateralContext(lateralContext);
                 final List<Object> noValues = new ArrayList<>();
-                for (int i = 0; table != null && i < table.getColumns().size(); i++) {
+                for (int i = 0; table != null && i < table.columnCount(); i++) {
                     noValues.add(null);
                 }
                 SubqueryAhead.computeAhead(QueryExecutor.this, ctx.selectList(), itemEval,
@@ -19361,6 +21210,10 @@ public class QueryExecutor implements ImportLocalizer {
         if (aliasToTable != null && allTables != null && !allTables.isEmpty()) {
             keyEval.setMultiTableContext(aliasToTable, allTables);
         }
+        if (lateralContext != null) {
+            // A grouping key of a subquery may read the row the subquery runs for.
+            keyEval.setOuterLateralContext(lateralContext);
+        }
         // The HAVING tree's aggregate calls and their canonical keys are per-STATEMENT facts —
         // collected once here, evaluated per group inside the filter below.
         final List<FrostlakeParser.ExpressionContext> allHavingAggCalls =
@@ -19498,9 +21351,16 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 final SourcePosition displaced = ExpressionSource.beginNested(havingOrigin);
                 final Map<Row, Long> displacedScan = scanPositions == null ? null : RowOrdinal.beginScan(scanPositions);
+                // An aggregate the HAVING computes reads the row around this query in its argument, as one of the
+                // select list does (see AggregateOuterRow).
+                final Map<String, Object> displacedOuter =
+                    lateralContext == null ? null : AggregateOuterRow.begin(lateralContext);
                 try {
                     return havingOp.execute(input, context);
                 } finally {
+                    if (lateralContext != null) {
+                        AggregateOuterRow.end(displacedOuter);
+                    }
                     if (scanPositions != null) {
                         RowOrdinal.endScan(displacedScan);
                     }
@@ -19556,9 +21416,10 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * The select aliases whose values a QUALIFY hands the projection as it read them: a volatile item — a sequence's
-     * NEXTVAL, RANDOM(), UUID_STRING() — that the predicate names, computed once for its row (live-verified). Any
-     * other item the projection computes as before; a SEQ reads the row's place where the projection computes it.
+     * The select aliases whose values a QUALIFY hands the projection as it read them: an item that draws anew each
+     * time it is computed — a sequence's NEXTVAL, RANDOM(), UUID_STRING(), and a SEQ, which reads the row's place among
+     * the rows at hand — that the predicate names, itself or through an item it names, computed once for its row
+     * (live-verified). Any other item the projection computes as before.
      *
      * @param qualifyExpr the predicate's text
      * @param aliases     the non-window select aliases the predicate may read, by upper-cased alias
@@ -19571,29 +21432,30 @@ public class QueryExecutor implements ImportLocalizer {
         if (carry == null || aliases.isEmpty()) {
             return carried;
         }
-        final Set<String> read = new HashSet<>();
-        final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
-        try {
-            ExpressionEvaluator.parse(qualifyExpr).accept(names);
-        } catch (final RuntimeException unparsed) {
-            return carried;
-        }
-        for (final ColumnReferenceExpression reference : names.references()) {
-            if (!reference.isQualified()) {
-                read.add(reference.getColumnName().toUpperCase(Locale.ROOT));
-            }
-        }
-        for (final Map.Entry<String, String> alias : aliases.entrySet()) {
-            if (!read.contains(alias.getKey())) {
-                continue;
-            }
+        final Set<String> seen = new HashSet<>();
+        final Deque<String> texts = new ArrayDeque<>();
+        texts.push(qualifyExpr);
+        while (!texts.isEmpty()) {
+            final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
             try {
-                final Expression item = ExpressionEvaluator.parse(alias.getValue());
-                if (VolatileCalls.writes(item) && !VolatileCalls.readsRowPlace(item)) {
-                    carried.add(alias.getKey());
-                }
+                ExpressionEvaluator.parse(texts.pop()).accept(names);
             } catch (final RuntimeException unparsed) {
                 // Left to the projection.
+                continue;
+            }
+            for (final ColumnReferenceExpression reference : names.references()) {
+                final String name = reference.isQualified() ? null : reference.getColumnName().toUpperCase(Locale.ROOT);
+                if (name == null || !aliases.containsKey(name) || !seen.add(name)) {
+                    continue;
+                }
+                texts.push(aliases.get(name));
+                try {
+                    if (VolatileCalls.writes(ExpressionEvaluator.parse(aliases.get(name)))) {
+                        carried.add(name);
+                    }
+                } catch (final RuntimeException unparsed) {
+                    // Left to the projection.
+                }
             }
         }
         return carried;
@@ -19630,6 +21492,7 @@ public class QueryExecutor implements ImportLocalizer {
         // expression on the row. A name the relation carries reads its column instead: SELECT id * -1 AS id …
         // QUALIFY id > 5 filters by the column (live-verified).
         final Map<String, String> nonWindowAliasExprs = new LinkedHashMap<>();
+        final Map<String, ParserRuleContext> nonWindowAliasItems = new LinkedHashMap<>();
         if (rowsAreBaseShape) {
             for (final FrostlakeParser.SelectItemContext item : ctx.selectList().selectItem()) {
                 if (!SelectItemAccessors.isExprItem(item) || SelectItemAccessors.getItemAlias(item) == null
@@ -19641,8 +21504,12 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 nonWindowAliasExprs.put((SelectItemAccessors.getItemAlias(item)).toUpperCase(Locale.ROOT),
                     getOriginalText(SelectItemAccessors.getItemExpression(item)));
+                nonWindowAliasItems.put((SelectItemAccessors.getItemAlias(item)).toUpperCase(Locale.ROOT),
+                    SelectItemAccessors.getItemExpression(item));
             }
         }
+        // An item the predicate cannot read is left to the projection, which computes it for the rows kept alone.
+        final Set<String> unreadAliases = QualifyAliasReads.unread(qualifyBool, nonWindowAliasItems, functionRegistry);
 
         // Window functions written INLINE in QUALIFY (e.g. QUALIFY ROW_NUMBER() OVER (...) = 1), rather
         // than referenced through a SELECT alias, are absent from windowFunctionResults. Precompute each
@@ -19670,15 +21537,30 @@ public class QueryExecutor implements ImportLocalizer {
             // A select alias an inline window reads over the FROM rows is computed once a row and kept for the
             // projection to show, as a select-list window keeps it (live-verified).
             final WhereAliasValues savedAliasValues = windowEvaluator.beginAliasValues(rowsAreBaseShape ? carry : null);
+            Map<Row, Long> displacedNumbers = null;
+            boolean numbered = false;
             try {
                 for (final FrostlakeParser.FunctionCallExprContext wfn : inlineWindowFns) {
-                    final List<Object> perRowValues = new ArrayList<>(rows.size());
-                    for (int r = 0; r < rows.size(); r++) {
-                        perRowValues.add(evaluateWindowFunction(wfn, rows, r, ctx, table, overCache));
+                    List<Object> perRowValues = windowEvaluator.rowNumbersOverColumns(wfn, rows, table);
+                    if (perRowValues == null) {
+                        if (!numbered && rowsAreBaseShape) {
+                            // A SEQ call a key or an argument reads is the row's place among the rows read here, and
+                            // the select items the windows read are computed in the order the rows came.
+                            numbered = true;
+                            displacedNumbers = windowEvaluator.beginRowNumbers(rows);
+                            windowEvaluator.keepAliasesRead(rows, ctx, table, inlineWindowFns);
+                        }
+                        perRowValues = new ArrayList<>(rows.size());
+                        for (int r = 0; r < rows.size(); r++) {
+                            perRowValues.add(evaluateWindowFunction(wfn, rows, r, ctx, table, overCache));
+                        }
                     }
                     inlineWindowValues.put(getOriginalText(wfn), perRowValues);
                 }
             } finally {
+                if (numbered) {
+                    windowEvaluator.endRowNumbers(displacedNumbers);
+                }
                 windowEvaluator.endAliasValues(savedAliasValues);
                 windowEvaluator.endWindowAliasScope(savedAliases);
             }
@@ -19701,6 +21583,16 @@ public class QueryExecutor implements ImportLocalizer {
         final QualifyEvaluator qualifyEvaluator = new QualifyEvaluator() {
             @Override
             public boolean evaluate(final Expression condition, final Row row, final int rowIndex) {
+                // A SEQ call of the predicate, or of an item it reads, is the row's place among the rows it filters.
+                final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
+                try {
+                    return keeps(condition, row, rowIndex);
+                } finally {
+                    RowOrdinal.end(displacedOrdinal);
+                }
+            }
+
+            private boolean keeps(final Expression condition, final Row row, final int rowIndex) {
                 final Map<Integer, Object> rowWindowResults = windowFunctionResults.get(rowIndex);
                 final Map<String, Object> rc = new HashMap<>();
                 windowEvaluator.putGroupAggregateValues(groupAggregates, row, rc);
@@ -19720,19 +21612,30 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 final Map<String, Object> computed = new HashMap<>();
                 for (final Map.Entry<String, String> alias : nonWindowAliasExprs.entrySet()) {
+                    if (unreadAliases.contains(alias.getKey())) {
+                        continue;
+                    }
                     if (!rc.containsKey(alias.getKey()) && carry != null && carry.holds(row, alias.getKey())) {
                         // A stage before computed the item for this row: the predicate reads that value.
                         rc.put(alias.getKey(), carry.valueOf(row, alias.getKey()));
                     } else if (!rc.containsKey(alias.getKey())) {
                         try {
-                            final Object value = evaluateExpression(alias.getValue(), row, table);
+                            // An item may be written over the aliases before it, and over the row of the query around.
+                            final Map<String, Object> aliases = lateralContext == null ? new HashMap<String, Object>()
+                                : new HashMap<String, Object>(lateralContext);
+                            aliases.putAll(rc);
+                            final Object value = evaluateExpression(alias.getValue(), row, table, aliases);
                             rc.put(alias.getKey(), value);
                             if (carried.contains(alias.getKey())) {
                                 computed.put(alias.getKey(), value);
                             }
-                        } catch (final RuntimeException unavailableHere) {
-                            // The alias's defining expression cannot evaluate on this row — leave it
-                            // unresolved so a real column of the same name still resolves normally.
+                        } catch (final RuntimeException faulted) {
+                            // The item's fault waits until the predicate reads the alias, which raises it, as a WHERE
+                            // that reads the alias does; what a subquery raises ahead of the rows does not wait.
+                            if (SubqueryAhead.isAhead(faulted)) {
+                                throw faulted;
+                            }
+                            rc.put(alias.getKey(), new DeferredFault(faulted));
                         }
                     }
                 }
@@ -19742,15 +21645,19 @@ public class QueryExecutor implements ImportLocalizer {
                 final GroupingKeys outerGrouping = groupingKeys == null ? null : GroupingSetScope.enter(groupingKeys);
                 final boolean kept;
                 try {
-                    kept = SqlTruth.isTrue(qEv.evaluate(condition, row));
+                    kept = SqlTruth.isTrue(qualifyVerdict(qEv, condition, qualifyExpr, row, rc, table,
+                        rowsAreBaseShape ? null : baseTable));
                 } finally {
                     if (groupingKeys != null) {
                         GroupingSetScope.leave(outerGrouping);
                     }
                 }
-                if (kept && carry != null && !computed.isEmpty()) {
-                    // The projection shows the values the predicate read (see WhereAliasValues).
-                    carry.keep(row, computed);
+                if (kept && carry != null) {
+                    // The projection shows the values the predicate read, beside those a window read before it (see
+                    // WhereAliasValues).
+                    for (final Map.Entry<String, Object> value : computed.entrySet()) {
+                        carry.remember(row, value.getKey(), value.getValue());
+                    }
                 }
                 return kept;
             }
@@ -19765,6 +21672,45 @@ public class QueryExecutor implements ImportLocalizer {
         // Create and execute QUALIFY operator
         final QualifyOperator qualifyOp = new QualifyOperator(qualifyExpr, qualifyEvaluator);
         return qualifyOp.execute(rows, context);
+    }
+
+    /**
+     * What a QUALIFY predicate answers for one row. Over grouped rows a name the select list does not project is a
+     * key of the grouping, read where the row's group holds it; the items the select list did compute are read from
+     * the row by their names.
+     *
+     * @param evaluator   the evaluator over the rows' own shape
+     * @param condition   the predicate
+     * @param text        the predicate as written
+     * @param row         the row
+     * @param known       the window, aggregate and alias values already computed for the row
+     * @param shape       the rows' shape
+     * @param groupedOver the relation the groups were formed over, or null for rows that are not grouped
+     * @return the predicate's value
+     */
+    private Object qualifyVerdict(final ExpressionEvaluator evaluator, final Expression condition, final String text,
+                                  final Row row, final Map<String, Object> known, final Table shape,
+                                  final Table groupedOver) {
+        try {
+            return evaluator.evaluate(condition, row);
+        } catch (final RuntimeException unresolved) {
+            if (groupedOver == null || !SqlCompilationError.isCompilationError(unresolved.getMessage())) {
+                throw unresolved;
+            }
+            final Map<String, Object> projected = new HashMap<>(known);
+            final List<TableColumn> columns = shape.columnsView();
+            for (int i = 0; i < columns.size() && i < row.getValues().size(); i++) {
+                final String name = columns.get(i).getName();
+                if (!projected.containsKey(name) && !groupedOver.hasColumn(name)) {
+                    projected.put(name, row.getValue(i));
+                }
+            }
+            final Object overKeys = windowEvaluator.valueOverGroupKeys(text, row, projected);
+            if (overKeys == GroupedExpressionValues.UNRESOLVED) {
+                throw unresolved;
+            }
+            return overKeys;
+        }
     }
 
     /**
@@ -19918,45 +21864,61 @@ public class QueryExecutor implements ImportLocalizer {
         return !overloads.isEmpty();
     }
 
-    /** The user table function a call names: in its own schema when qualified, else the current one. */
+    /**
+     * The user table function a call names: in its own schema when qualified, else the current one. One the session
+     * does not know to be there is none (live-verified); one it knows without USAGE on it is refused.
+     */
     List<Function> udtfOverloads(final FrostlakeParser.FunctionNameContext nameCtx) {
+        final Schema home = functionHome(nameCtx);
         final List<Function> tabular = new ArrayList<>();
         for (final Function overload : functionOverloads(nameCtx)) {
-            if (overload.isTableFunction()) {
+            if (overload.isTableFunction() && (securityManager == null || usesRoutine(home, overload))) {
                 tabular.add(overload);
             }
         }
         return tabular;
     }
 
-    /** Every user-defined function a call's name reaches, scalar and tabular, as {@link #udtfOverloads} finds them. */
+    /** Every user-defined function a call's name reaches, scalar and tabular, whether or not the session sees it. */
     List<Function> functionOverloads(final FrostlakeParser.FunctionNameContext nameCtx) {
+        final Schema home = functionHome(nameCtx);
+        if (home == null) {
+            return new ArrayList<>();
+        }
+        final String[] parts = ParseTreeText.functionNameParts(nameCtx);
+        return home.getFunctionOverloads(parts[parts.length - 1]);
+    }
+
+    /** The schema whose functions a call's name reaches, or null when it reaches none. */
+    private Schema functionHome(final FrostlakeParser.FunctionNameContext nameCtx) {
         final String[] parts = ParseTreeText.functionNameParts(nameCtx);
         if (parts == null || parts.length > 3) {
-            return new ArrayList<>();
+            return null;
         }
         try {
             final String db = parts.length == 3 ? parts[0] : catalog.getCurrentDatabase();
             final String sc = parts.length >= 2 ? parts[parts.length - 2] : catalog.getCurrentSchema();
             if (db == null || sc == null) {
-                return new ArrayList<>();
+                return null;
             }
             // By the exact canonical name: TABLE(tabcase()) does not reach "tabCase", and a schema or a database
             // the name writes is matched exactly too (live-verified). A bare name is looked for along the
             // session's SEARCH_PATH.
             final Database database = parts.length == 3 ? catalog.databaseExact(db) : catalog.getDatabase(db);
             final Schema home = parts.length >= 2 ? database.schemaExact(sc) : database.getSchema(sc);
-            List<Function> overloads = home.getFunctionOverloads(parts[parts.length - 1]);
-            if (overloads.isEmpty() && parts.length == 1) {
+            if (!home.getFunctionOverloads(parts[parts.length - 1]).isEmpty()) {
+                return home;
+            }
+            if (parts.length == 1) {
                 for (final Schema onPath : searchPathSchemas()) {
-                    if (overloads.isEmpty()) {
-                        overloads = onPath.getFunctionOverloads(parts[0]);
+                    if (!onPath.getFunctionOverloads(parts[0]).isEmpty()) {
+                        return onPath;
                     }
                 }
             }
-            return overloads;
+            return null;
         } catch (final Exception e) {
-            return new ArrayList<>();
+            return null;
         }
     }
 
@@ -20515,8 +22477,8 @@ public class QueryExecutor implements ImportLocalizer {
 
     private List<Row> orderByAfterGroupBy(final List<Row> rows, final FrostlakeParser.SelectStatementContext ctx,
                                           final GroupOrderKeyResolver resolver, final Table table,
-                                          final Map<String, Table> aliasToTable) {
-        return orderByExecutor.orderByAfterGroupBy(rows, ctx, resolver, table, aliasToTable);
+                                          final Map<String, Table> aliasToTable, final List<Table> allTables) {
+        return orderByExecutor.orderByAfterGroupBy(rows, ctx, resolver, table, aliasToTable, allTables);
     }
 
     /**
@@ -20555,6 +22517,17 @@ public class QueryExecutor implements ImportLocalizer {
             @Override
             public GroupingKeys groupingKeysOf(final Row projectedRow) {
                 return SuperGroupRows.keysOf(rowToGroup.get(projectedRow));
+            }
+
+            @Override
+            public Map<String, Object> rolledUpOf(final Row projectedRow) {
+                return SuperGroupRows.rolledUpOf(rowToGroup.get(projectedRow));
+            }
+
+            @Override
+            public Row sourceRowOf(final Row projectedRow) {
+                final List<Row> group = rowToGroup.get(projectedRow);
+                return group == null || group.isEmpty() ? null : group.get(0);
             }
 
             @Override
@@ -20737,8 +22710,14 @@ public class QueryExecutor implements ImportLocalizer {
      */
     Object evaluateExpression(final String expr, final Row row, final Table table,
                              final Map<String, Object> lateralAliases) {
-        final ExpressionEvaluator evaluator = new ExpressionEvaluator(table, functionRegistry, catalog, this);
+        final ExpressionEvaluator evaluator = rowEvaluator(table);
         evaluator.setOuterLateralContext(lateralAliases);
+        return evaluator.evaluate(expr, row);
+    }
+
+    /** An evaluator over a relation's rows, as {@link #evaluateExpression(String, Row, Table)} reads them. */
+    ExpressionEvaluator rowEvaluator(final Table table) {
+        final ExpressionEvaluator evaluator = new ExpressionEvaluator(table, functionRegistry, catalog, this);
         // When a window function / QUALIFY is computing over the rows of a JOIN, resolve alias-qualified
         // columns (e.g. o.region) with that join's alias context — otherwise they resolve to NULL
         // against the single merged table and every row collapses into one partition.
@@ -20752,7 +22731,7 @@ public class QueryExecutor implements ImportLocalizer {
             // live's "Failed to cast variant value 1 to DATE" — rather than the write's.
             evaluator.setDeclaredTypeBase(table, null, null);
         }
-        return evaluator.evaluate(expr, row);
+        return evaluator;
     }
 
     /**
@@ -20849,6 +22828,19 @@ public class QueryExecutor implements ImportLocalizer {
         return visitor.executeScriptingFunctionBody(function, args);
     }
 
+    /**
+     * Whether a correlated subquery is refused for its shape and a lateral subquery joined LEFT or FULL without ON
+     * drops the rows it answers none for: the engine's {@code query.correlatedSubqueries}. A statement the write-ahead
+     * log replays is judged as it was when it first ran, whatever the engine is set to since.
+     *
+     * @return true where only the shapes an account answers are answered
+     */
+    public boolean restrictsCorrelatedSubqueries() {
+        final boolean restricted = engineConfig == null || engineConfig.isCorrelatedSubqueriesRestricted();
+        return !"any".equals(StatementAnswers.answered(EngineConfig.PROP_QUERY_CORRELATED_SUBQUERIES,
+            restricted ? "restricted" : "any"));
+    }
+
     public EngineConfig getEngineConfig() {
         return engineConfig;
     }
@@ -20918,24 +22910,6 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * The PIVOT stage of {@code FROM t PIVOT (…) [AS p (c1, c2)]} and the relation it answers, named after
-     * the alias when one is written; an IN (ANY) list reads its values off {@code rowsForAny}.
-     */
-    private PlannedRelation planPivot(final Table table, final FrostlakeParser.PivotClauseContext pivotCtx,
-                                      final FrostlakeParser.PivotAliasContext aliasCtx, final String relationName,
-                                      final List<Row> rowsForAny) {
-        return pivotExecutor.planPivot(table, pivotCtx, rowsForAny,
-            aliasCtx == null ? null : columnAliasList(aliasCtx.identifierList()), relationName);
-    }
-
-    /** The UNPIVOT stage of {@code FROM t UNPIVOT (…) [AS u (c1, c2)]} and the relation it answers. */
-    private PlannedRelation planUnpivot(final Table table, final FrostlakeParser.UnpivotClauseContext unpivotCtx,
-                                        final FrostlakeParser.PivotAliasContext aliasCtx, final String relationName) {
-        return pivotExecutor.planUnpivot(table, unpivotCtx,
-            aliasCtx == null ? null : columnAliasList(aliasCtx.identifierList()), relationName);
-    }
-
-    /**
      * Apply aggregate function to a list of values
      */
     private Object applyAggregateFunction(final String funcName, final List<Object> values) {
@@ -20959,46 +22933,110 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * A parenthesized join group — {@code ( a JOIN b ON ... )} — planned as a pipeline of its own, whose rows the
-     * join it is the right side of reads when it runs. The inner chain's tables and aliases are registered into
-     * the CALLER's scope (so an outer ON condition can reference them); the group's combined shape is the inner
-     * tables in join order, matching the per-table offsets the qualified-column resolver derives from
-     * {@code allTables}.
+     * The joins written after a comma-separated item and before the next one, which join that item on their own before
+     * the comma pairs their rows with what stands before it, whatever their kind (live-verified): their conditions read
+     * the item's relations and no earlier item. Null for an item with no join, and for one read a row at a time - a
+     * lateral item, or one with a lateral or an ASOF join behind it - which joins the pairs in written order.
+     *
+     * @param steps the FROM clause's items and joins in written order
+     * @param at    the item's place among them
+     * @return the item's joins, or null
      */
-    private PlannedJoinGroup planJoinGroup(final FrostlakeParser.TableSourceContext src,
+    List<FrostlakeParser.JoinClauseContext> joinsBeforeTheComma(final List<ParserRuleContext> steps, final int at) {
+        final List<FrostlakeParser.JoinClauseContext> joins = new ArrayList<>();
+        final FrostlakeParser.TableReferenceContext item = (FrostlakeParser.TableReferenceContext) steps.get(at);
+        // A table function whose arguments name nothing is an ordinary relation, unless LATERAL says otherwise.
+        final boolean lateralItem = item.LATERAL() != null
+            || isImplicitlyLateral(item) && holdsNames(item.tableSource());
+        for (int i = at + 1; i < steps.size() && steps.get(i) instanceof FrostlakeParser.JoinClauseContext; i++) {
+            final FrostlakeParser.JoinClauseContext join = (FrostlakeParser.JoinClauseContext) steps.get(i);
+            final FrostlakeParser.TableReferenceContext right = join.tableReference();
+            if (lateralItem && (joinTypeOf(join) == JoinType.RIGHT || joinTypeOf(join) == JoinType.FULL)) {
+                throw new RuntimeException(
+                    SqlCompilationError.of("Lateral View cannot be on the left side of join"));
+            }
+            if (join.ASOF() != null || join.asofMatchCondition() != null || join.LATERAL() != null
+                    || right.LATERAL() != null || drawsSequence(right) || isImplicitlyLateral(right)
+                    && (join.ON() == null || holdsNames(right.tableSource()))) {
+                return null;
+            }
+            joins.add(join);
+        }
+        return joins.isEmpty() || lateralItem || drawsSequence(item) ? null : joins;
+    }
+
+    /** Whether a FROM source reads a column by its name, a query nested in it aside. */
+    private static boolean holdsNames(final ParseTree source) {
+        if (source instanceof FrostlakeParser.QualifiedNameExprContext) {
+            return true;
+        }
+        for (int i = 0; i < source.getChildCount(); i++) {
+            if (holdsNames(source.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * A join group — a parenthesized {@code ( a JOIN b ON ... )}, or a comma-separated item with the joins written
+     * after it — planned as a pipeline of its own, whose rows the join it is the right side of reads when it runs.
+     * The inner chain's tables and aliases are registered into the CALLER's scope (so an outer ON condition can
+     * reference them); the group's combined shape is the inner tables in join order, matching the per-table offsets
+     * the qualified-column resolver derives from {@code allTables}.
+     */
+    PlannedJoinGroup planJoinGroup(final FrostlakeParser.TableReferenceContext head,
+                                           final List<FrostlakeParser.JoinClauseContext> joins,
                                            final Map<String, Table> aliasToTable, final List<Table> allTables,
+                                           final Map<Table, RowsProvider> joinedRows,
                                            final FrostlakeParser.SelectClauseContext ctx,
+                                           final Map<String, Object> lateralContext,
                                            final Map<String, ResultSet> cteResults,
                                            final JoinConditionCompilation onCompile) {
-        final List<FrostlakeParser.TableReferenceContext> innerRefs = new ArrayList<>();
+        final List<FrostlakeParser.TableReferenceContext> heads = new ArrayList<>();
         final List<FrostlakeParser.JoinClauseContext> innerJoins = new ArrayList<>();
-        flattenParenthesizedJoin(src.tableReference(), innerRefs, innerJoins);
-        for (final FrostlakeParser.JoinClauseContext join : src.joinClause()) {
-            innerJoins.add(join);
-            flattenParenthesizedJoin(join.tableReference(), innerRefs, innerJoins);
-        }
+        flattenParenthesizedJoin(head, heads, innerJoins);
+        innerJoins.addAll(joins);
         // The inner chain evaluates in its OWN scope: its combined rows contain only the group's
         // tables, so the offset-based qualified-column resolution must not see the outer tables.
         final Map<String, Table> groupAliases = new HashMap<>();
         final List<Table> groupTables = new ArrayList<>();
-        final TableData firstData = executeTableReference(innerRefs.get(0), null, cteResults);
+        final TableData firstData =
+            executeTableReference(heads.get(0), sourceContext(heads.get(0), lateralContext), cteResults);
         Table groupTable = distinctJoinTable(firstData.table, allTables);
         groupAliases.put(firstData.alias != null ? firstData.alias : groupTable.getName(), groupTable);
         groupTables.add(groupTable);
+        joinedRows.put(groupTable, firstData.source);
         final SelectPlan groupPlan = new SelectPlan(this, functionRegistry);
         groupPlan.sourceStage(firstData.sourceStage());
-        int refIndex = 1;
         for (final FrostlakeParser.JoinClauseContext join : innerJoins) {
-            final TableData rightData = executeTableReference(innerRefs.get(refIndex), null, cteResults);
-            refIndex++;
-            final Table rightJoinTable = distinctJoinTable(rightData.table, groupTables);
-            groupAliases.put(rightData.alias != null ? rightData.alias : rightJoinTable.getName(), rightJoinTable);
-            groupTables.add(rightJoinTable);
-            groupPlan.add(planJoin(groupTable, rightData.source, rightJoinTable, join,
-                groupAliases, groupTables, ctx, null, onCompile));
+            final FrostlakeParser.TableReferenceContext right = join.tableReference();
+            final Table rightJoinTable;
+            final RowsProvider rightRows;
+            if (isParenthesizedJoin(right.tableSource())) {
+                // A group within the group is joined whole, its own chain first.
+                final PlannedJoinGroup nested = planJoinGroup(right.tableSource().tableReference(),
+                    right.tableSource().joinClause(), groupAliases, groupTables, joinedRows, ctx, lateralContext,
+                    cteResults, onCompile);
+                rightJoinTable = nested.table;
+                rightRows = nested.rows;
+            } else {
+                final TableData rightData =
+                    executeTableReference(right, sourceContext(right, lateralContext), cteResults);
+                rightJoinTable = distinctJoinTable(distinctJoinTable(rightData.table, groupTables), allTables);
+                groupAliases.put(rightData.alias != null ? rightData.alias : rightJoinTable.getName(), rightJoinTable);
+                groupTables.add(rightJoinTable);
+                rightRows = rightData.source;
+                joinedRows.put(rightJoinTable, rightRows);
+            }
+            groupPlan.add(planJoin(groupTable, rightRows, rightJoinTable, join,
+                groupAliases, groupTables, ctx, lateralContext, onCompile));
             final Table groupLeft = groupTable;
             final Set<String> innerKeys = usingJoinColumnNames(join, groupTable, rightJoinTable);
-            groupTable = mergeTableMetadata(groupTable, rightJoinTable, innerKeys);
+            groupTable = mergeTableMetadata(groupTable, rightJoinTable, innerKeys, joinTypeOf(join));
+            if (isParenthesizedJoin(right.tableSource())) {
+                groupTable = keepMergedKeys(groupTable, groupLeft, rightJoinTable, innerKeys);
+            }
             recordNullExtension(groupTable, groupLeft, rightJoinTable, joinTypeOf(join));
             // A group holds no comma, so a USING join inside it merges everything joined before it.
             new FromItemRelations(null).mergeScopes(groupTable, groupLeft, rightJoinTable, join, joinTypeOf(join),
@@ -21067,7 +23105,13 @@ public class QueryExecutor implements ImportLocalizer {
     TableData plannedReference(final FrostlakeParser.TableReferenceContext ctx,
                                final Map<String, Object> lateralContext,
                                final Map<String, ResultSet> cteResults) {
-        TableData resolved = planTableReference(ctx, lateralContext, cteResults);
+        TableData resolved;
+        final ParserRuleContext outerItem = QueryTextAnswers.enterItem(ctx);
+        try {
+            resolved = planTableReference(ctx, lateralContext, cteResults);
+        } finally {
+            QueryTextAnswers.leaveItem(outerItem);
+        }
         // An ANSI derived-column alias list renames the source's output columns: FROM t AS d (a, b). It was
         // parsed but only honoured for a few source kinds (subquery / VALUES / table function), so over a base
         // table, view or stream the grammar accepted it and the query then failed on the renamed columns.
@@ -21135,13 +23179,14 @@ public class QueryExecutor implements ImportLocalizer {
      * the pivot's alias, else by the item's own name, which a join or a qualified name then reaches.
      */
     private TableData pivotedInPlace(final FrostlakeParser.TableReferenceContext ref, final TableData source) {
-        final String name = ref.pivotAlias() != null ? getIdentifier(ref.pivotAlias().identifier())
+        final FrostlakeParser.PivotAliasContext alias = PivotChain.lastAlias(ref);
+        final String name = alias != null ? getIdentifier(alias.identifier())
             : source.alias != null ? source.alias : source.table.getName();
-        final boolean valuesFromRows = ref.pivotClause() != null && ref.pivotClause().pivotInList().ANY() != null;
-        final PlannedRelation pivoted = ref.pivotClause() != null
-            ? planPivot(source.table, ref.pivotClause(), ref.pivotAlias(), name,
-                valuesFromRows ? source.source.rows() : null)
-            : planUnpivot(source.table, ref.unpivotClause(), ref.pivotAlias(), name);
+        final PlannedRelation pivoted = pivotExecutor.planChain(source.table, ref,
+            PivotChain.readsValuesFromRows(ref) ? source.source.rows() : null, name);
+        if (PivotChain.pivots(ref) && !aggregationFloors(source.table).isEmpty()) {
+            throw AggregationPolicyViolation.unsupported("PIVOT");
+        }
         final OperatorContext context = OperatorContext.builder().table(source.table)
             .functionRegistry(functionRegistry).queryExecutor(this).build();
         return new TableData(pivoted.table, new RowsProvider() {
@@ -21154,7 +23199,7 @@ public class QueryExecutor implements ImportLocalizer {
             public String describe() {
                 return null;
             }
-        }, name, source.describe() + " -> " + (ref.pivotClause() != null ? "PIVOT" : "UNPIVOT"));
+        }, name, source.describe() + PivotChain.described(ref));
     }
 
     /**
@@ -21162,7 +23207,9 @@ public class QueryExecutor implements ImportLocalizer {
      * applied to the rows as they are produced.
      */
     TableData executeTableReference(final FrostlakeParser.TableReferenceContext ctx, final Map<String, Object> lateralContext, final Map<String, ResultSet> cteResults) {
-        return sampled(plannedReference(ctx, lateralContext, cteResults), ctx.sampleClause());
+        final TableData planned = plannedReference(ctx, lateralContext, cteResults);
+        requireSelectOnStreamSource(ctx, cteResults, true);
+        return sampled(planned, ctx.sampleClause());
     }
 
     /** The source with its SAMPLE / TABLESAMPLE clause applied as its rows are produced; itself without one. */
@@ -21247,9 +23294,6 @@ public class QueryExecutor implements ImportLocalizer {
         return kept;
     }
 
-    /** The results of the current ->> flow chain's already-executed stages (in order), or null when
-     *  no chain is executing. A stage's $n table reference counts n statements BACK from itself. */
-    private List<ResultSet> flowChainResults;
 
     /**
      * The results of the flow chain stages the statement now running reads as {@code $n}, or null outside a chain.
@@ -21257,7 +23301,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the stages' results, in order
      */
     public List<ResultSet> getFlowChainResults() {
-        return flowChainResults;
+        return threadState().flowChainResults;
     }
 
     /**
@@ -21266,7 +23310,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @param stages the stages' results, in order, or null outside a chain
      */
     public void setFlowChainResults(final List<ResultSet> stages) {
-        flowChainResults = stages;
+        threadState().flowChainResults = stages;
     }
 
     /**
@@ -21405,7 +23449,7 @@ public class QueryExecutor implements ImportLocalizer {
      * a value that would fault in one is never computed (live-verified: {@code SELECT c FROM v WHERE 1=0}
      * answers no row over a view whose column c faults).
      */
-    private boolean keepsNoRow(final ParserRuleContext reference) {
+    boolean keepsNoRow(final ParserRuleContext reference) {
         if (UnreadColumnPruning.limitedToNothing(reference)) {
             return true;
         }
@@ -21439,6 +23483,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final Table virtualTable = resultSetToTable(new ResultSet(columns, new ArrayList<>()), tableName);
         stampViewRowAccessPolicy(view, virtualTable);
+        if (body != null && body.table != null) {
+            virtualTable.setCarriedFloors(body.table.getCarriedFloors());
+        }
         return new TableData(virtualTable, new ArrayList<>(), alias);
     }
 
@@ -21514,7 +23561,8 @@ public class QueryExecutor implements ImportLocalizer {
             final String text = getOriginalText(body);
             try {
                 pruned = UnreadColumnPruning.pruned(text, parseSelectStatement(text), names, read,
-                    UnreadColumnPruning.namesReadOutsideOrder(reference, body), functionRegistry);
+                    UnreadColumnPruning.namesReadOutsideOrder(reference, body),
+                    UnreadColumnPruning.namesReadOutsideFilters(reference, body), functionRegistry);
             } catch (final RuntimeException unreadable) {
                 pruned = null;   // a body this cannot take apart runs as written
             }
@@ -21522,10 +23570,11 @@ public class QueryExecutor implements ImportLocalizer {
         if (pruned != null && judged) {
             final boolean previous = RelationShapeOnly.begin();
             try {
-                if (cteResults != null) {
-                    executeSelectFromContextWithCTEs(body, lateral, cteResults);
-                } else {
-                    executeSelectFromContext(body, lateral);
+                final ResultSet compiled = cteResults != null
+                    ? executeSelectFromContextWithCTEs(body, lateral, cteResults)
+                    : executeSelectFromContext(body, lateral);
+                if (countsEntities(compiled.getCarriedFloors())) {
+                    pruned = null;   // the policy reads its entity key, read by the statement or not
                 }
             } catch (final RuntimeException uncompilable) {
                 // A body this cannot compile on its own — one reading the row beside it — keeps every item:
@@ -21549,6 +23598,16 @@ public class QueryExecutor implements ImportLocalizer {
             names.add(ParseTreeText.namePartText(part));
         }
         return names;
+    }
+
+    /** Whether any of these policies counts the entities an entity key names. */
+    private static boolean countsEntities(final List<AggregationFloor> floors) {
+        for (final AggregationFloor floor : floors) {
+            if (!floor.getEntityKey().isEmpty()) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static boolean readsEveryColumn(final View view, final Set<String> read) {
@@ -21632,7 +23691,8 @@ public class QueryExecutor implements ImportLocalizer {
             rejectInvalidIdentifierReference(nameVal.toString(), source.identifierArgument());
             final String dynamicTableName = SqlIdentifiers.identifierReferenceText(nameVal.toString().trim());
             if (source.timeTravelClause() != null) {
-                return identifierSourceAtTravelPoint(dynamicTableName, alias, source.timeTravelClause());
+                return identifierSourceAtTravelPoint(dynamicTableName, alias, source.timeTravelClause(),
+                    source.identifierArgument().getStart());
             }
             // IDENTIFIER() can name a view / materialized view / dynamic table / stream, not only a base
             // table — resolve it the same way a direct FROM reference does. A common pattern is
@@ -21754,14 +23814,14 @@ public class QueryExecutor implements ImportLocalizer {
             final boolean blind = prunedBody == null && DuplicateBlindReading.hasTopCheck(source.selectStatement())
                 && blindReader;
             if (blind) {
-                duplicateBlindBodies.add(source.selectStatement());
+                threadState().duplicateBlindBodies.add(source.selectStatement());
             }
             // And a body that is one SELECT DISTINCT block without its DISTINCT.
             final FrostlakeParser.SelectClauseContext redundant = prunedBody == null
                 ? DuplicateBlindReading.redundantDistinct(source.selectStatement()) : null;
             final boolean dropsDistinct = redundant != null && blindReader;
             if (dropsDistinct) {
-                redundantDistincts.add(redundant);
+                threadState().redundantDistincts.add(redundant);
             }
             // A block that groups to fold duplicates alone without its grouping, one passing its rows through a
             // reader of the same kind.
@@ -21773,7 +23833,7 @@ public class QueryExecutor implements ImportLocalizer {
             // A select counting the rows reads them through a body of literals (see GeneratorRowReads#countsThrough).
             final boolean countedThrough = lateralContext == null && GeneratorRowReads.counts(this, ctx);
             if (countedThrough) {
-                countedThroughBodies.add(planned);
+                threadState().countedThroughBodies.add(planned);
             }
             // The body's items wait for the reading statement (see RelationBody).
             final boolean outerBody = RelationBody.begin();
@@ -21781,14 +23841,14 @@ public class QueryExecutor implements ImportLocalizer {
                 body = planSelectFromContext(planned, lateralContext, null);
             } finally {
                 if (countedThrough) {
-                    countedThroughBodies.remove(planned);
+                    threadState().countedThroughBodies.remove(planned);
                 }
                 RelationBody.end(outerBody);
                 if (blind) {
-                    duplicateBlindBodies.remove(source.selectStatement());
+                    threadState().duplicateBlindBodies.remove(source.selectStatement());
                 }
                 if (dropsDistinct) {
-                    redundantDistincts.remove(redundant);
+                    threadState().redundantDistincts.remove(redundant);
                 }
                 markBlindReading(grouped, passing, false);
             }
@@ -21811,15 +23871,15 @@ public class QueryExecutor implements ImportLocalizer {
 
         // $n — a prior flow-chain stage's result (n statements back from the current stage).
         if (source.POSITIONAL_PARAMETER() != null) {
-            final int back = Integer.parseInt(source.POSITIONAL_PARAMETER().getText().substring(1));
-            if (flowChainResults == null) {
+            final int back = SqlIdentifiers.positionOf(source.POSITIONAL_PARAMETER().getText());
+            if (threadState().flowChainResults == null) {
                 // Live's own message embeds a dump of its internal AST node here
                 // ("invalid pipe reference 'SqlNamedExpression{ aliasName=<null>, expression=1}'"),
                 // which is a leak of Snowflake's internals rather than a shape worth reproducing.
                 // The phrase it leads with is kept; the reference is named as the user wrote it.
                 throw new RuntimeException(SqlCompilationError.at(1,
                     source.POSITIONAL_PARAMETER().getSymbol().getCharPositionInLine(),
-                    "invalid pipe reference '$" + back + "'"));
+                    "invalid pipe reference '" + source.POSITIONAL_PARAMETER().getText() + "'"));
             }
             if (back < 1) {
                 // Live refuses $0 with its own sentence's placeholders unfilled ("error line 0 at position {1}",
@@ -21827,20 +23887,20 @@ public class QueryExecutor implements ImportLocalizer {
                 // refused as the chain compiles, named as written.
                 throw new FlowChainRefusal(SqlCompilationError.at(1,
                     source.POSITIONAL_PARAMETER().getSymbol().getCharPositionInLine(),
-                    "invalid pipe reference '$" + back + "'"));
+                    "invalid pipe reference '" + source.POSITIONAL_PARAMETER().getText() + "'"));
             }
-            if (back == flowChainResults.size() + 1) {
+            if (back == threadState().flowChainResults.size() + 1) {
                 // One stage back from the chain's first is refused as the stage runs (live-verified).
                 throw new RuntimeException("Statement null not found");
             }
-            if (back > flowChainResults.size()) {
+            if (back > threadState().flowChainResults.size()) {
                 // Further back than that, the reference is a name the chain does not have, refused as it compiles at
                 // a position it does not have: "error line 0 at position -1", because the reference was rewritten
                 // into a generated table name before anything knew where it came from (live-verified).
                 throw new FlowChainRefusal(
                     SqlCompilationError.at(0, -1, "invalid identifier 'SQL_PIPE_" + back + "'"));
             }
-            final ResultSet stageResult = flowChainResults.get(flowChainResults.size() - back);
+            final ResultSet stageResult = threadState().flowChainResults.get(threadState().flowChainResults.size() - back);
             if (stageResult == null) {
                 throw new RuntimeException("$" + back
                     + " references a flow-chain statement that produced no result set");
@@ -21849,8 +23909,14 @@ public class QueryExecutor implements ImportLocalizer {
             return new TableData(stageTable, stageResult.getRows(), alias).describedAs("RESULT[$" + back + "]");
         }
 
+        if (source.semanticViewQuery() != null) {
+            return semanticViewSource(source.semanticViewQuery(), alias, columnAliases);
+        }
+
         // Handle VALUES clause
         if (source.DIRECTORY() != null && source.stageRef() != null) {
+            DirectoryStageReference.refuse(source.stageRef(), this);
+            requireStagePrivilege(Privilege.READ, source.stageRef());
             // DIRECTORY(@stage): the directory table of file-level stage metadata.
             return new StageQueryExecutor(this).directoryTable(source.stageRef(), alias)
                 .describedAs("DIRECTORY[" + getOriginalText(source.stageRef()) + "]").readWhilePlanning();
@@ -21869,10 +23935,7 @@ public class QueryExecutor implements ImportLocalizer {
             // FROM '<location>': a QUOTED stage location reads the stage exactly as the bare @ form
             // does. Anything else is not a location at all, and is refused while compiling.
             final String location = SqlStringLiterals.decode(source.STRING_LITERAL().getText());
-            if (!location.startsWith("@")) {
-                throw new RuntimeException(SqlCompilationError.of(
-                    "invalid URL prefix found in: '" + location + "'"));
-            }
+            StageLocation.requireStage(location);
             return new StageQueryExecutor(this).queryStage(location, source.stageQueryParams(), alias,
                 StagePositionalReads.readBy(source))
                 .describedAs("STAGE[" + location + "]").readWhilePlanning();
@@ -21898,221 +23961,7 @@ public class QueryExecutor implements ImportLocalizer {
                     columnAliases.add(colName);
                 }
             }
-            final List<Row> rows = new ArrayList<>();
-            final List<TableColumn> columns = new ArrayList<>();
-            // Each column's DECLARED type is the fold of its rows' expression types, exactly as a set
-            // operation folds its arms — (1), (100000) declares NUMBER(6,0), (1.5), (200.25)
-            // NUMBER(5,2), ('a'), ('bb') VARCHAR(2) — a bare NULL row contributing nothing; the plan has no
-            // statistics of the rows, so the storage tag follows that type alone (live-verified).
-            final List<List<DataType>> columnTypes = new ArrayList<>();
-            // Every row's cell of each column, as written and as typed, a bare NULL's type being null: what the
-            // column folds from and each value is converted by (see ValuesColumnFold).
-            final List<List<Expression>> columnCells = new ArrayList<>();
-            final List<List<DataType>> columnCellTypes = new ArrayList<>();
-
-            // Every item's own refusal comes before any is computed: a division or a math function live does
-            // not fold is refused in VALUES (see ValuesFoldRule).
-            final ExpressionEvaluator valuesTyper = new ExpressionEvaluator(
-                new Table("DUMMY", new ArrayList<>(), false), functionRegistry, catalog, this);
-            // Every row holds as many values as the first: VALUES (1), (1, 2) is refused (live-verified).
-            final int width = ValueTuples.of(source).get(0).valueList().booleanExpr().size();
-            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
-                final int written = tuple.valueList().booleanExpr().size();
-                if (written != width) {
-                    throw new RuntimeException(SqlCompilationError.of(
-                        "Inconsistent number of values in the VALUES clause expecting " + width + " but got " + written));
-                }
-            }
-            boolean laterRow = false;
-            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
-                for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
-                    final String exprText = getOriginalText(expr);
-                    Expression parsed = null;
-                    try {
-                        parsed = ExpressionEvaluator.parse(exprText);
-                    } catch (final RuntimeException notAnExpression) {
-                        parsed = null;
-                    }
-                    if (parsed instanceof RowExpression) {
-                        // A ROW is no value of a column: one row of VALUES holds it as a select item of several
-                        // columns, placed nowhere, and several rows cannot fold it into a type (live-verified).
-                        throw new RuntimeException(ValueTuples.of(source).size() > 1
-                            ? SqlCompilationError.of("Invalid data type [" + valuesTyper.argumentTypeText(parsed)
-                                + "] in VALUES clause")
-                            : SqlCompilationError.at(0, -1, "Unsupported: SELECT list element with multiple columns."));
-                    }
-                    // A later row's item that is a semi-structured value is refused by its type, and an item holding
-                    // one anywhere by its expression (see ValuesSemiStructuredParts).
-                    final RuntimeException typed =
-                        laterRow ? ValuesSemiStructuredParts.typeRefusalOf(parsed, valuesTyper) : null;
-                    if (typed != null) {
-                        throw typed;
-                    }
-                    final RuntimeException semiStructured =
-                        ValuesSemiStructuredParts.refusalOf(parsed, valuesTyper, functionRegistry);
-                    // A refused call's argument types are judged first, as in an INSERT's VALUES: ENCRYPT_RAW answers
-                    // an OBJECT, and its VARCHAR arguments are refused ahead of it.
-                    if (ValuesRefusedFunctions.holdsOne(parsed)) {
-                        ValuesRefusedFunctions.judgeArgumentTypes(valuesTyper, parsed, expr.getStart());
-                    }
-                    if (semiStructured != null) {
-                        throw semiStructured;
-                    }
-                    // A function VALUES refuses, wherever it sits in the item, as in an INSERT's VALUES.
-                    if (ValuesRefusedFunctions.holdsOne(parsed)) {
-                        throw new RuntimeException(SqlCompilationError.of("Invalid expression ["
-                            + ParsedEchoPrinter.print(parsed, new ValuesItemEcho(valuesTyper)) + "] in VALUES clause"));
-                    }
-                    final RuntimeException unfolded = ValuesFoldRule.refusalOf(parsed, exprText, valuesTyper, this);
-                    if (unfolded != null) {
-                        throw unfolded;
-                    }
-                }
-                laterRow = true;
-            }
-
-            // Parse all value tuples
-            for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
-                final List<Object> values = new ArrayList<>();
-                int colIndex = 0;
-
-                // Parse each value as an expression
-                for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
-                    final String exprText = getOriginalText(expr);
-                    // Create dummy table/row for expression evaluation
-                    final Table dummyTable = new Table("DUMMY", new ArrayList<>(), false);
-                    final Row dummyRow = new Row(new ArrayList<>());
-                    final ExpressionEvaluator evaluator = new ExpressionEvaluator(dummyTable, functionRegistry, catalog, this);
-                    evaluator.setOuterLateralContext(lateralContext);
-                    final Object value = evaluator.evaluate(exprText, dummyRow);
-                    values.add(value);
-                    while (columnTypes.size() <= colIndex) {
-                        columnTypes.add(new ArrayList<>());
-                        columnCells.add(new ArrayList<>());
-                        columnCellTypes.add(new ArrayList<>());
-                    }
-                    final DataType cellType = isBareNullLiteral(exprText) ? null
-                        : valuesItemStaticType(exprText, evaluator);
-                    if (!isBareNullLiteral(exprText)) {
-                        columnTypes.get(colIndex).add(cellType);
-                    }
-                    Expression cell = null;
-                    try {
-                        cell = ExpressionEvaluator.parse(exprText);
-                    } catch (final RuntimeException notAnExpression) {
-                        cell = null;
-                    }
-                    columnCells.get(colIndex).add(cell);
-                    columnCellTypes.get(colIndex).add(cellType);
-
-                    // Create columns based on first row
-                    if (rows.isEmpty()) {
-                        // Use column alias if provided, otherwise default to COLUMN1, COLUMN2, etc.
-                        final String colName;
-                        if (columnAliases != null && colIndex < columnAliases.size()) {
-                            colName = columnAliases.get(colIndex);
-                        } else {
-                            colName = "COLUMN" + (colIndex + 1);
-                        }
-                        final DataType colType = inferDataType(value);
-                        columns.add(new TableColumn(colName, colType, true, null, false, false, false));
-                    }
-                    colIndex++;
-                }
-
-                rows.add(new Row(values));
-            }
-
-            for (int i = 0; i < columns.size() && i < columnTypes.size(); i++) {
-                untypeNullTextCells(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
-                final DataType folded = columnTypes.get(i).isEmpty() ? null
-                    : foldedValuesColumn(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
-                if (folded != null) {
-                    // Every row's value is converted to the column's type, as an INSERT's VALUES converts it:
-                    // (1.50::NUMBER(10,2)), (1) answers 1.00, (TRUE), (0) FALSE, and (TRUE), (2) fails its row —
-                    // where the row's value is read: a value nothing reads raises nothing (see DeferredFault).
-                    // A UUID column's rows are presented below, which converts and checks them.
-                    for (int r = 0; !(folded instanceof UuidType) && r < rows.size()
-                            && r < columnCellTypes.get(i).size(); r++) {
-                        final Row row = rows.get(r);
-                        if (i < row.getValues().size()) {
-                            Object converted;
-                            try {
-                                converted = ValuesColumnFold.convert(row.getValue(i),
-                                    columnCellTypes.get(i).get(r), folded);
-                            } catch (final RuntimeException unconverted) {
-                                if (!DeferredFault.deferrable(unconverted)) {
-                                    throw unconverted;
-                                }
-                                converted = new DeferredFault(unconverted);
-                            }
-                            if (converted != row.getValue(i)) {
-                                final List<Object> replaced = new ArrayList<>(row.getValues());
-                                replaced.set(i, converted);
-                                rows.set(r, new Row(replaced));
-                            }
-                        }
-                    }
-                    final TableColumn untyped = columns.get(i);
-                    final TableColumn typed = new TableColumn(untyped.getName(), folded, true, null, false, false, false);
-                    typed.setStaticallyTyped(true);
-                    // The plan has no statistics of a VALUES clause: its column carries no interval of the values
-                    // written, and is told by its type alone (see TableColumn#isWithoutStatistics).
-                    typed.setWithoutStatistics(true);
-                    columns.set(i, typed);
-                    if (folded instanceof UuidType) {
-                        presentAsUuids(rows, i);
-                    }
-                } else if (columnTypes.get(i).isEmpty()) {
-                    // Written as the bare word NULL in every row: the column has no type at all.
-                    columns.set(i, FromlessDual.untypedNullColumn(columns.get(i).getName()));
-                }
-            }
-            // A result's metadata tells a column of the clause nullable only where a row holds NULL in it: COLUMN1 of
-            // VALUES (1), (2) is not (live-verified).
-            for (int i = 0; i < columns.size(); i++) {
-                boolean heldNull = false;
-                for (final Row row : rows) {
-                    heldNull |= i >= row.getValues().size() || row.getValue(i) == null;
-                }
-                columns.get(i).setHeldNull(Boolean.valueOf(heldNull));
-            }
-            // A value read from the clause may be NULL where a row's expression may be, as a refusal spells the
-            // type: COLUMN1 of VALUES (1234567.1234), (7654321.4321) cast to NUMBER(10,4) is {not null}, and with a
-            // row (NULL), (NULLIF(…)) or (1 + NULL) {nullable} (live-verified). A name a row reads is an outer
-            // query's column, which may.
-            final ResultNullability cellNullability = ResultNullability.judgingReferences(new ReferenceNullability() {
-                @Override
-                public boolean nullable(final ColumnReferenceExpression reference) {
-                    return true;
-                }
-            });
-            for (int i = 0; i < columns.size(); i++) {
-                boolean cellNullable = i >= columnCells.size();
-                for (int r = 0; !cellNullable && r < columnCells.get(i).size(); r++) {
-                    final Expression cell = columnCells.get(i).get(r);
-                    cellNullable = cell == null || cellNullability.of(cell);
-                }
-                cellNullable |= columnCells.size() > i && columnCells.get(i).size() < rows.size();
-                columns.get(i).setValuesNullable(Boolean.valueOf(cellNullable));
-            }
-
-            // Create virtual table
-            // An unaliased VALUES clause is spelled VALUES where an unaliased subquery is "values":
-            // CAST(VALUES.COLUMN1 AS DATE) against CAST("values".X AS DATE) in the same sentence.
-            final String tableName = alias != null ? alias : "VALUES";
-            final Table virtualTable = new Table(tableName, columns, false);
-            // A relation over the clause is still merged into the query over it (see ValuesRelationStatistics).
-            virtualTable.setRelationStatistics(ValuesRelationStatistics.INSTANCE);
-            if (columnAliases != null && !columnAliases.isEmpty()) {
-                // The alias list renames the columns for the query, where the plan keeps the clause's own names.
-                final List<String> planNames = new ArrayList<>();
-                for (int i = 0; i < columns.size(); i++) {
-                    planNames.add("COLUMN" + (i + 1));
-                }
-                virtualTable.setPlanColumnNames(planNames);
-            }
-            return new TableData(virtualTable, rows, alias).describedAs("VALUES");
+            return valuesSource(ValueTuples.of(source), alias, columnAliases, lateralContext);
         }
 
         // A parenthesized join reaching here is one nested on the RIGHT of an outer join
@@ -22145,6 +23994,8 @@ public class QueryExecutor implements ImportLocalizer {
             final Table virtualTable = resultSetToTable(cteResult, alias != null ? alias : writtenName);
             if (cteResult.isRecursiveStep()) {
                 virtualTable.markRecursiveStep();
+            } else if (HeldNullReading.current() != null) {
+                HeldNullReading.current().tellOfDefinition(virtualTable, cteResult, cteKey, effectiveCtes);
             }
             // Make a defensive copy of the rows to avoid aliasing issues when CTE is used multiple times
             final List<Row> rowsCopy = new ArrayList<>(cteResult.getRows());
@@ -22165,7 +24016,7 @@ public class QueryExecutor implements ImportLocalizer {
         // Check if it's a view
         View view = null;
         try {
-            view = resolveView(tableName);
+            view = findView(tableName);
         } catch (final Exception e) {
             // Not a view
         }
@@ -22194,6 +24045,9 @@ public class QueryExecutor implements ImportLocalizer {
             final boolean keepsNoRow = view.hasResolvedColumns() && keepsNoRow(ctx);
             final String definition = keepsNoRow ? null : readDefinition(view, ctx);
             final boolean judged = lateralContext == null || SubqueryCompilation.compiles(lateralContext);
+            if (judged) {
+                refuseHiddenView(tableName);
+            }
             // An AT or BEFORE reads the tables the view reads as of its point, through the views it reads too
             // (live-verified): the body is planned with the point in force.
             final ViewTimePoint outerPoint = viewTimePoint.get();
@@ -22218,9 +24072,11 @@ public class QueryExecutor implements ImportLocalizer {
                 // The body is expanded first, so a relation it may not read is reported ahead of the view's own
                 // SELECT (live-verified). A reader that cannot tell duplicate rows apart has it planned without its
                 // top UNION's check (see DuplicateBlindReading).
-                duplicateBlindView = !keepsNoRow && blindReader(ctx);
+                threadState().duplicateBlindView = !keepsNoRow && blindReader(ctx);
+                // A body whose rows come under an entity key keeps every item, the key's among them.
                 viewSource = keepsNoRow ? emptyView(view, alias != null ? alias : tableName, alias, compiledBody)
-                    : plannedView(view, tableName, definition, alias);
+                    : plannedView(view, tableName, compiledBody != null && countsEntities(compiledBody.table
+                        .getCarriedFloors()) ? view.getDefinition() : definition, alias);
             } finally {
                 if (outerPoint == null) {
                     viewTimePoint.remove();
@@ -22239,7 +24095,7 @@ public class QueryExecutor implements ImportLocalizer {
         // plan the defining query and expose its result as a virtual table (correct results, not
         // an incrementally-refreshed cache).
         MaterializedView materializedView = null;
-        try { materializedView = resolveMaterializedView(tableName); } catch (final Exception e) { /* not an MV */ }
+        try { materializedView = findMaterializedView(tableName); } catch (final Exception e) { /* not an MV */ }
         if (materializedView != null) {
             if (judgedRead) {
                 requireSelect(tableName);
@@ -22254,8 +24110,11 @@ public class QueryExecutor implements ImportLocalizer {
         }
 
         DynamicTable dynamicTable = null;
-        try { dynamicTable = resolveDynamicTable(tableName); } catch (final Exception e) { /* not a dynamic table */ }
+        try { dynamicTable = findDynamicTable(tableName); } catch (final Exception e) { /* not a dynamic table */ }
         if (dynamicTable != null) {
+            if (judgedRead) {
+                requireSelect(tableName);
+            }
             return source.timeTravelClause() != null
                 ? dynamicTableAsOf(dynamicTable, tableName, alias, source.timeTravelClause())
                 : plannedDynamicTable(dynamicTable, tableName, alias);
@@ -22270,8 +24129,8 @@ public class QueryExecutor implements ImportLocalizer {
             // Time Travel (AT/BEFORE) does not apply to streams (Snowflake). Reject it rather than
             // silently reading the stream at its current offset as if the clause were absent.
             if (source.timeTravelClause() != null) {
-                throw new RuntimeException(
-                    "Time Travel (AT / BEFORE) is not supported on a stream: " + tableName);
+                throw StreamTimeTravelRefusal.of(findStream(tableName).getName(), alias,
+                    source.tableQualifiedName().getStart());
             }
             return streamData;
         }
@@ -22300,7 +24159,7 @@ public class QueryExecutor implements ImportLocalizer {
         // A name missing from a FROM clause is an OBJECT, not a Table, and is echoed as written —
         // see Catalog#resolveTableAsWritten for the measurements — except while CREATE VIEW compiles
         // a body, where live spells it by its full path in the view's own schema.
-        table = catalog.resolveTableAsWritten(viewScopeQualified(tableName), "Object");
+        table = tableAsWritten(viewScopeQualified(tableName));
         if (judgedRead) {
             requireSelect(tableName);
         }
@@ -22317,14 +24176,12 @@ public class QueryExecutor implements ImportLocalizer {
         // session's own open transaction where the point falls inside it, as the table read alone is (live-verified).
         final ViewTimePoint asOf = viewTimePoint.get();
         if (asOf != null && asOf.ownOrdinal >= 0 && transactionManager.getCurrentTransaction() != null) {
-            return ownTransactionVersion(table, tableStorage, fullyQualifiedName, alias, asOf.ownOrdinal,
-                asOf.withoutStatement, asOf.text);
+            return ownTransactionVersion(table, tableStorage, fullyQualifiedName, alias, asOf);
         }
         if (asOf != null) {
             return tableAsOf(table, tableStorage, fullyQualifiedName, alias, asOf);
         }
 
-        TimeTravelReads.readCurrent(fullyQualifiedName);
         if (deferredApply && transactionManager.hasActiveTransaction()) {
             // Overlay this transaction's buffered writes on the committed base (READ COMMITTED for self).
             final TransactionWriteSet writeSet = transactionManager.getCurrentTransaction().getWriteSet();
@@ -22340,10 +24197,12 @@ public class QueryExecutor implements ImportLocalizer {
                 }
             }), alias, "SCAN[" + table.getName() + "]");
         }
+        // The columns a scan keeps chunk statistics of, for a filter on the clustering key to skip chunks by.
+        final int[] keyColumns = clusteringColumns(table.getClusterKeys(), table.getColumns());
         return new TableData(table, maskedRows(table, table, new RowsProvider() {
             @Override
             public List<Row> rows() {
-                return tableStorage.scan();
+                return keyColumns == null ? tableStorage.scan() : tableStorage.scanBounded(keyColumns);
             }
 
             @Override
@@ -22351,6 +24210,322 @@ public class QueryExecutor implements ImportLocalizer {
                 return null;
             }
         }), alias, "SCAN[" + table.getName() + "]");
+    }
+
+    /**
+     * The positions of the columns a relation's clustering key names as they are (see {@link ClusteringColumns}),
+     * or null where it names none or clustering keys are switched off.
+     */
+    int[] clusteringColumns(final List<String> keys, final List<TableColumn> columns) {
+        if (keys.isEmpty() || engineConfig != null && !engineConfig.isStorageClustering()) {
+            return null;
+        }
+        final List<String> names = new ArrayList<>(columns.size());
+        for (final TableColumn column : columns) {
+            names.add(column.getName());
+        }
+        return ClusteringColumns.of(keys, names);
+    }
+
+    /**
+     * A VALUES list as a relation: its rows, each column typed by the fold of its rows' values and named COLUMN1 to
+     * COLUMNn unless an alias list renames it, the table named by the alias or VALUES.
+     *
+     * @param tuples         the list's rows as written
+     * @param alias          the relation's alias, or null
+     * @param columnAliases  the alias list's names, or null
+     * @param lateralContext the lateral row a value may read, or null
+     * @return the relation
+     */
+    TableData valuesSource(final List<FrostlakeParser.ValueTupleContext> tuples, final String alias,
+                           final List<String> columnAliases, final Map<String, Object> lateralContext) {
+        // The names outside the clause an item may resolve, to be refused as no constant (see ValuesOuterNames).
+        final Set<String> leftNames = ValuesOuterNames.take();
+        RuntimeException readsOutside = null;
+        final List<Row> rows = new ArrayList<>();
+        final List<TableColumn> columns = new ArrayList<>();
+        // Each column's DECLARED type is the fold of its rows' expression types, exactly as a set
+        // operation folds its arms — (1), (100000) declares NUMBER(6,0), (1.5), (200.25)
+        // NUMBER(5,2), ('a'), ('bb') VARCHAR(2) — a bare NULL row contributing nothing; the plan has no
+        // statistics of the rows, so the storage tag follows that type alone (live-verified).
+        final List<List<DataType>> columnTypes = new ArrayList<>();
+        // Every row's cell of each column, as written and as typed, a bare NULL's type being null: what the
+        // column folds from and each value is converted by (see ValuesColumnFold).
+        final List<List<Expression>> columnCells = new ArrayList<>();
+        final List<List<DataType>> columnCellTypes = new ArrayList<>();
+
+        // Every item's own refusal comes before any is computed: a division or a math function live does
+        // not fold is refused in VALUES (see ValuesFoldRule).
+        final ExpressionEvaluator valuesTyper = new ExpressionEvaluator(
+            new Table("DUMMY", new ArrayList<>(), false), functionRegistry, catalog, this);
+        // Every row holds as many values as the first: VALUES (1), (1, 2) is refused (live-verified).
+        final int width = tuples.get(0).valueList().booleanExpr().size();
+        for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+            final int written = tuple.valueList().booleanExpr().size();
+            if (written != width) {
+                throw new RuntimeException(SqlCompilationError.of(
+                    "Inconsistent number of values in the VALUES clause expecting " + width + " but got " + written));
+            }
+        }
+        boolean laterRow = false;
+        for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+            for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
+                final String exprText = getOriginalText(expr);
+                Expression parsed = null;
+                try {
+                    parsed = ExpressionEvaluator.parse(exprText);
+                } catch (final RuntimeException notAnExpression) {
+                    parsed = null;
+                }
+                if (parsed instanceof RowExpression) {
+                    // A ROW is no value of a column: one row of VALUES holds it as a select item of several
+                    // columns, placed nowhere, and several rows cannot fold it into a type (live-verified).
+                    throw new RuntimeException(tuples.size() > 1
+                        ? SqlCompilationError.of("Invalid data type [" + valuesTyper.argumentTypeText(parsed)
+                            + "] in VALUES clause")
+                        : SqlCompilationError.at(0, -1, "Unsupported: SELECT list element with multiple columns."));
+                }
+                ValuesRefusedFunctions.judgeRoutineArguments(valuesTyper, parsed, expr.getStart());
+                // A later row's item that is a semi-structured value is refused by its type, and an item holding
+                // one anywhere by its expression (see ValuesSemiStructuredParts).
+                final RuntimeException typed =
+                    laterRow ? ValuesSemiStructuredParts.typeRefusalOf(parsed, valuesTyper) : null;
+                if (typed != null) {
+                    throw typed;
+                }
+                final RuntimeException semiStructured =
+                    ValuesSemiStructuredParts.refusalOf(parsed, valuesTyper, functionRegistry);
+                // A refused call's argument types are judged first, as in an INSERT's VALUES: ENCRYPT_RAW answers
+                // an OBJECT, and its VARCHAR arguments are refused ahead of it.
+                if (ValuesRefusedFunctions.holdsOne(parsed)) {
+                    if (lateralContext == null) {
+                        ValuesRefusedFunctions.judgeEarlierItems(valuesTyper, tuple.valueList().booleanExpr(),
+                            expr.getStart());
+                    }
+                    ValuesRefusedFunctions.judgeArgumentTypes(valuesTyper, parsed, expr.getStart());
+                }
+                if (semiStructured != null) {
+                    throw semiStructured;
+                }
+                // A function VALUES refuses, wherever it sits in the item, as in an INSERT's VALUES.
+                if (ValuesRefusedFunctions.holdsOne(parsed)) {
+                    throw new RuntimeException(SqlCompilationError.of("Invalid expression ["
+                        + ParsedEchoPrinter.print(parsed, new ValuesItemEcho(valuesTyper)) + "] in VALUES clause"));
+                }
+                final RuntimeException unfolded = ValuesFoldRule.refusalOf(parsed, exprText, valuesTyper, this);
+                if (unfolded != null) {
+                    throw unfolded;
+                }
+            }
+            laterRow = true;
+        }
+        // A row whose type does not fold into its column is refused while the statement compiles, ahead of any
+        // item's value: (1), ('abc'::DATE) is "Invalid data type [DATE] in VALUES clause".
+        if (lateralContext == null && tuples.size() > 1) {
+            rejectUnfoldedValuesColumns(tuples, valuesTyper);
+        }
+
+        // Parse all value tuples
+        for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+            final List<Object> values = new ArrayList<>();
+            int colIndex = 0;
+
+            // Parse each value as an expression
+            for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
+                final String exprText = getOriginalText(expr);
+                // Create dummy table/row for expression evaluation
+                final Table dummyTable = new Table("DUMMY", new ArrayList<>(), false);
+                final Row dummyRow = new Row(new ArrayList<>());
+                final ExpressionEvaluator evaluator = new ExpressionEvaluator(dummyTable, functionRegistry, catalog, this);
+                evaluator.setOuterLateralContext(lateralContext);
+                // The item is placed where it stands, so a name it cannot resolve is refused at its position.
+                final SourcePosition displaced = ExpressionSource.begin(ExpressionSource.place(
+                    expr.getStart().getLine(), expr.getStart().getCharPositionInLine()));
+                Object value = null;
+                // An item of a LATERAL clause reading the row it is read for is no constant (see ValuesOuterNames).
+                boolean outerRead = lateralContext != null
+                    && ValuesOuterNames.readsOnlyOuter(parsedValuesItem(exprText), null, lateralContext);
+                if (outerRead && readsOutside == null) {
+                    valuesTyper.setOuterLateralContext(lateralContext);
+                    final RuntimeException echoed =
+                        ValuesFoldFault.refusalEchoing(parsedValuesItem(exprText), valuesTyper, false);
+                    valuesTyper.setOuterLateralContext(null);
+                    readsOutside = echoed == null ? null : new ValuesOuterReadRefusal(echoed);
+                }
+                try {
+                    if (!outerRead) {
+                        evaluator.rejectBareDateUnit(parsedValuesItem(exprText));
+                        value = evaluator.evaluate(exprText, dummyRow);
+                    }
+                    // A value past every NUMBER's digits does not fold (see ValuesFoldFault).
+                    final RuntimeException overflow = lateralContext != null ? null
+                        : ValuesFoldFault.overflowOf(value, parsedValuesItem(exprText), valuesTyper);
+                    if (overflow != null) {
+                        throw overflow;
+                    }
+                } catch (final RuntimeException uncomputed) {
+                    // A data exception computing a constant item refuses the item (see ValuesFoldFault); an item
+                    // that reads a lateral row's columns is computed per row.
+                    if (lateralContext != null) {
+                        throw uncomputed;
+                    }
+                    final Expression item = parsedValuesItem(exprText);
+                    // An item reading a name found outside the clause is no constant; a name found nowhere in a
+                    // later item is refused first (see ValuesOuterNames).
+                    outerRead = SqlCompilationError.isCompilationError(FailureCode.messageOf(uncomputed))
+                        && ValuesOuterNames.readsOnlyOuter(item, leftNames, null);
+                    if (outerRead) {
+                        if (readsOutside == null) {
+                            final RuntimeException echoed = ValuesFoldFault.refusalEchoing(item, valuesTyper,
+                                ValuesOuterNames.readsCorrelation(item, leftNames, null));
+                            readsOutside = echoed == null ? null : new ValuesOuterReadRefusal(echoed);
+                        }
+                    } else if (!ValuesFoldFault.foldsToNull(uncomputed, item, valuesTyper, this)) {
+                        throw ValuesFoldFault.refusalOf(uncomputed, expr, item, valuesTyper, this);
+                    }
+                    if (outerRead && readsOutside == null) {
+                        throw uncomputed;
+                    }
+                    value = null;
+                } finally {
+                    ExpressionSource.end(displaced);
+                }
+                values.add(value);
+                while (columnTypes.size() <= colIndex) {
+                    columnTypes.add(new ArrayList<>());
+                    columnCells.add(new ArrayList<>());
+                    columnCellTypes.add(new ArrayList<>());
+                }
+                final DataType cellType = isBareNullLiteral(exprText) || outerRead ? null
+                    : valuesItemStaticType(exprText, evaluator);
+                if (!isBareNullLiteral(exprText)) {
+                    columnTypes.get(colIndex).add(cellType);
+                }
+                Expression cell = null;
+                try {
+                    cell = ExpressionEvaluator.parse(exprText);
+                } catch (final RuntimeException notAnExpression) {
+                    cell = null;
+                }
+                columnCells.get(colIndex).add(cell);
+                columnCellTypes.get(colIndex).add(cellType);
+
+                // Create columns based on first row
+                if (rows.isEmpty()) {
+                    // Use column alias if provided, otherwise default to COLUMN1, COLUMN2, etc.
+                    final String colName;
+                    if (columnAliases != null && colIndex < columnAliases.size()) {
+                        colName = columnAliases.get(colIndex);
+                    } else {
+                        colName = "COLUMN" + (colIndex + 1);
+                    }
+                    final DataType colType = inferDataType(value);
+                    columns.add(new TableColumn(colName, colType, true, null, false, false, false));
+                }
+                colIndex++;
+            }
+
+            rows.add(new Row(values));
+        }
+        if (readsOutside != null) {
+            throw readsOutside;
+        }
+
+        for (int i = 0; i < columns.size() && i < columnTypes.size(); i++) {
+            untypeNullTextCells(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
+            final DataType folded = columnTypes.get(i).isEmpty() ? null
+                : foldedValuesColumn(columnCells.get(i), columnCellTypes.get(i), columnTypes.get(i));
+            if (folded != null) {
+                // Every row's value is converted to the column's type, as an INSERT's VALUES converts it:
+                // (1.50::NUMBER(10,2)), (1) answers 1.00, (TRUE), (0) FALSE, and (TRUE), (2) fails its row —
+                // where the row's value is read: a value nothing reads raises nothing (see DeferredFault).
+                // A UUID column's rows are presented below, which converts and checks them.
+                for (int r = 0; !(folded instanceof UuidType) && r < rows.size()
+                        && r < columnCellTypes.get(i).size(); r++) {
+                    final Row row = rows.get(r);
+                    if (i < row.getValues().size()) {
+                        Object converted;
+                        try {
+                            converted = ValuesColumnFold.convert(row.getValue(i),
+                                columnCellTypes.get(i).get(r), folded);
+                        } catch (final RuntimeException unconverted) {
+                            if (!DeferredFault.deferrable(unconverted)) {
+                                throw unconverted;
+                            }
+                            converted = new DeferredFault(unconverted);
+                        }
+                        if (converted != row.getValue(i)) {
+                            final List<Object> replaced = new ArrayList<>(row.getValues());
+                            replaced.set(i, converted);
+                            rows.set(r, new Row(replaced));
+                        }
+                    }
+                }
+                final TableColumn untyped = columns.get(i);
+                final TableColumn typed = new TableColumn(untyped.getName(), folded, true, null, false, false, false);
+                typed.setStaticallyTyped(true);
+                // The plan has no statistics of a VALUES clause: its column carries no interval of the values
+                // written, and is told by its type alone (see TableColumn#isWithoutStatistics).
+                typed.setWithoutStatistics(true);
+                columns.set(i, typed);
+                if (folded instanceof UuidType) {
+                    presentAsUuids(rows, i);
+                }
+            } else if (columnTypes.get(i).isEmpty()) {
+                // Written as the bare word NULL in every row: the column has no type at all.
+                columns.set(i, FromlessDual.untypedNullColumn(columns.get(i).getName()));
+            }
+        }
+        // A result's metadata tells a column of the clause nullable only where a row holds NULL in it: COLUMN1 of
+        // VALUES (1), (2) is not (live-verified).
+        for (int i = 0; i < columns.size(); i++) {
+            boolean heldNull = false;
+            for (final Row row : rows) {
+                heldNull |= i >= row.getValues().size() || row.getValue(i) == null;
+            }
+            columns.get(i).setHeldNull(Boolean.valueOf(heldNull));
+        }
+        // A value read from the clause may be NULL where a row's expression may be, as a refusal spells the
+        // type: COLUMN1 of VALUES (1234567.1234), (7654321.4321) cast to NUMBER(10,4) is {not null}, and with a
+        // row (NULL), (NULLIF(…)) or (1 + NULL) {nullable} (live-verified). A name a row reads is an outer
+        // query's column, which may.
+        final ResultNullability cellNullability = ResultNullability.judgingReferences(new ReferenceNullability() {
+            @Override
+            public boolean nullable(final ColumnReferenceExpression reference) {
+                return true;
+            }
+        });
+        for (int i = 0; i < columns.size(); i++) {
+            boolean cellNullable = i >= columnCells.size();
+            for (int r = 0; !cellNullable && r < columnCells.get(i).size(); r++) {
+                final Expression cell = columnCells.get(i).get(r);
+                cellNullable = cell == null || cellNullability.of(cell);
+            }
+            cellNullable |= columnCells.size() > i && columnCells.get(i).size() < rows.size();
+            columns.get(i).setValuesNullable(Boolean.valueOf(cellNullable));
+        }
+
+        // Create virtual table
+        // An unaliased VALUES clause is spelled VALUES where an unaliased subquery is "values":
+        // CAST(VALUES.COLUMN1 AS DATE) against CAST("values".X AS DATE) in the same sentence.
+        final String tableName = alias != null ? alias : "VALUES";
+        final Table virtualTable = new Table(tableName, columns, false);
+        // A relation over the clause is still merged into the query over it (see ValuesRelationStatistics).
+        virtualTable.setRelationStatistics(ValuesRelationStatistics.INSTANCE);
+        if (columnAliases != null && !columnAliases.isEmpty()) {
+            // The alias list renames the columns for the query, where the plan keeps the clause's own names.
+            final List<String> planNames = new ArrayList<>();
+            for (int i = 0; i < columns.size(); i++) {
+                planNames.add("COLUMN" + (i + 1));
+            }
+            virtualTable.setPlanColumnNames(planNames);
+        }
+        return new TableData(virtualTable, rows, alias).describedAs("VALUES");
+    }
+
+    /** Rows of a table each as its reader sees them, its masked columns holding their policies' answers. */
+    List<Row> maskedForReader(final List<Row> rows, final Table table) {
+        return maskingApplier.maskRows(rows, table, table);
     }
 
     /** A table's rows as this transaction sees them, read when the source stage runs. */
@@ -22459,54 +24634,13 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the interval, or null when the table's rows are not reachable
      */
     public ValueRange columnLeafRange(final Table owner, final String columnName, final List<String> steps) {
-        final String qualifiedName = owner.getQualifiedName();
-        if (qualifiedName == null || !storageEngine.hasTable(qualifiedName)) {
-            return null;
-        }
-        final int index = owner.getColumnIndex(columnName);
+        final int index = tellingColumn(owner, columnName);
         if (index < 0) {
             return null;
         }
-        ValueRange range = ValueRange.EMPTY;
-        boolean holdsNull = false;
-        for (final Row row : statisticsRowsFor(qualifiedName)) {
-            final Object value = index < row.size() ? row.getValue(index) : null;
-            final List<JsonNode> leaves = new ArrayList<>();
-            if (value != null) {
-                collectLeaves(ArrayFunctionHelper.parseNode(value), steps, 0, leaves);
-            }
-            holdsNull |= value == null || leaves.isEmpty();
-            for (final JsonNode leaf : leaves) {
-                if (leaf.isNumber()) {
-                    range = range.including(ValueRange.exactOf(leaf.decimalValue()));
-                } else {
-                    holdsNull = true;
-                }
-            }
-        }
-        return range.withNullable(holdsNull);
-    }
-
-    /** The nodes a read's steps reach from {@code node}, from the step at {@code at} on. */
-    private static void collectLeaves(final JsonNode node, final List<String> steps, final int at,
-                                      final List<JsonNode> out) {
-        if (node == null || node.isNull() || node.isMissingNode()) {
-            return;
-        }
-        if (at == steps.size()) {
-            out.add(node);
-            return;
-        }
-        final String step = steps.get(at);
-        if (step != null) {
-            collectLeaves(node.get(step), steps, at + 1, out);
-            return;
-        }
-        if (node.isArray() || node.isObject()) {
-            for (final JsonNode child : node) {
-                collectLeaves(child, steps, at + 1, out);
-            }
-        }
+        return storedColumnFact(owner,
+            StoredColumnFacts.asked("leaves", index, StoredColumnFacts.stepsText(steps)),
+            StoredColumnFacts.leaves(index, steps));
     }
 
     /**
@@ -22544,8 +24678,10 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final RuntimeException refused = new NullableAntiJoins(this,
             new CorrelatedSubqueryRule(this, new HashSet<String>()), null).refusal(ctx.selectList().selectItem());
-        if (refused != null) {
-            throw refused;
+        final RuntimeException besideLateral =
+            refused != null ? refused : RowlessLateralMemberships.refusal(this, ctx);
+        if (besideLateral != null) {
+            throw besideLateral;
         }
     }
 
@@ -22560,22 +24696,50 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the interval, or null when the table's rows are not reachable
      */
     public ValueRange columnValueRange(final Table owner, final String columnName) {
-        final String qualifiedName = owner.getQualifiedName();
-        if (qualifiedName == null || !storageEngine.hasTable(qualifiedName)) {
-            return null;
-        }
-        final int index = owner.getColumnIndex(columnName);
+        final int index = tellingColumn(owner, columnName);
         if (index < 0) {
             return null;
         }
-        ValueRange range = ValueRange.EMPTY;
-        boolean holdsNull = false;
-        for (final Row row : statisticsRowsFor(qualifiedName)) {
-            final Object value = index < row.size() ? row.getValue(index) : null;
-            holdsNull |= value == null;
-            range = range.including(ValueRange.exactOf(value));
+        // A version read at a point is its own rows; only the table's current rows are held.
+        final Map<String, ValueRange[]> held = versionOf(owner) == null ? heldColumnStatistics.get() : null;
+        final String key = held == null ? null : owner.getQualifiedName() + '\u0000' + index;
+        final ValueRange[] drawn = held == null ? null : held.get(key);
+        if (drawn != null) {
+            return drawn[0];
         }
-        return range.withNullable(holdsNull);
+        final ValueRange answer = readsCommittedRows(owner)
+            ? storageEngine.getTableStorage(owner.getQualifiedName()).columnRange(index)
+            : viewOrVersionFact(owner, StoredColumnFacts.asked("range", index, null),
+                StoredColumnFacts.range(index));
+        if (held != null) {
+            held.put(key, new ValueRange[] {answer});
+        }
+        return answer;
+    }
+
+    /**
+     * Begins a stretch in which the tables' rows stand still - a statement computing every row's new image before
+     * it writes any - so a column's statistics are drawn once in it, not once per row computed.
+     *
+     * @return what to hand {@link #releaseColumnStatistics} when the stretch ends
+     */
+    Map<String, ValueRange[]> holdColumnStatistics() {
+        final Map<String, ValueRange[]> outer = heldColumnStatistics.get();
+        heldColumnStatistics.set(new HashMap<String, ValueRange[]>());
+        return outer;
+    }
+
+    /**
+     * Ends the stretch {@link #holdColumnStatistics} began.
+     *
+     * @param outer what it answered
+     */
+    void releaseColumnStatistics(final Map<String, ValueRange[]> outer) {
+        if (outer == null) {
+            heldColumnStatistics.remove();
+        } else {
+            heldColumnStatistics.set(outer);
+        }
     }
 
     /**
@@ -22588,36 +24752,13 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the interval in days, or null for a table this executor cannot read or a value that is no such date
      */
     public ValueRange columnDayRange(final Table owner, final String columnName) {
-        final String qualifiedName = owner.getQualifiedName();
-        if (qualifiedName == null || !storageEngine.hasTable(qualifiedName)) {
-            return null;
-        }
-        final int index = owner.getColumnIndex(columnName);
+        final int index = tellingColumn(owner, columnName);
         if (index < 0) {
             return null;
         }
-        ValueRange range = ValueRange.EMPTY;
-        boolean holdsNull = false;
-        for (final Row row : statisticsRowsFor(qualifiedName)) {
-            final Object value = index < row.size() ? row.getValue(index) : null;
-            if (value == null) {
-                holdsNull = true;
-            } else if (value instanceof LocalDate) {
-                range = range.including(BigDecimal.valueOf(((LocalDate) value).toEpochDay()));
-            } else if (value instanceof LocalDateTime) {
-                range = range.including(BigDecimal.valueOf(((LocalDateTime) value).toLocalDate().toEpochDay()));
-            } else if (value instanceof ZonedDateTime) {
-                // A TIMESTAMP_TZ's day is the one its own wall clock tells.
-                range = range.including(BigDecimal.valueOf(((ZonedDateTime) value).toLocalDate().toEpochDay()));
-            } else if (value instanceof OffsetDateTime) {
-                // A TIMESTAMP_LTZ's day is the one the session's zone reads the instant on.
-                range = range.including(BigDecimal.valueOf(((OffsetDateTime) SharedFunctionHelpers.inSessionZone(value))
-                    .toLocalDate().toEpochDay()));
-            } else {
-                return null;
-            }
-        }
-        return range.withNullable(holdsNull);
+        // A TIMESTAMP_LTZ's day is read in the session's zone, so the days are kept for the zone they were read in.
+        return storedColumnFact(owner, StoredColumnFacts.asked("days", index, SessionZone.current().getId()),
+            StoredColumnFacts.days(index));
     }
 
     /**
@@ -22631,23 +24772,12 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the value, or null
      */
     public Object columnSoleValue(final Table owner, final String columnName) {
-        final String qualifiedName = owner.getQualifiedName();
-        if (qualifiedName == null || !storageEngine.hasTable(qualifiedName)) {
-            return null;
-        }
-        final int index = owner.getColumnIndex(columnName);
+        final int index = tellingColumn(owner, columnName);
         if (index < 0) {
             return null;
         }
-        Object sole = null;
-        for (final Row row : statisticsRowsFor(qualifiedName)) {
-            final Object value = index < row.size() ? row.getValue(index) : null;
-            if (value == null || sole != null && !sole.equals(value)) {
-                return null;
-            }
-            sole = value;
-        }
-        return sole;
+        return storedColumnFact(owner, StoredColumnFacts.asked("sole", index, null),
+            StoredColumnFacts.soleValue(index));
     }
 
     /**
@@ -22668,44 +24798,147 @@ public class QueryExecutor implements ImportLocalizer {
      * @return whether every value is NULL; false for a table this executor cannot read
      */
     public boolean columnHoldsOnlyNulls(final Table owner, final String columnName) {
-        final String qualifiedName = owner.getQualifiedName();
-        if (qualifiedName == null || !storageEngine.hasTable(qualifiedName)) {
-            return false;
-        }
-        final int index = owner.getColumnIndex(columnName);
+        final int index = tellingColumn(owner, columnName);
         if (index < 0) {
             return false;
         }
-        for (final Row row : statisticsRowsFor(qualifiedName)) {
-            if (index < row.size() && row.getValue(index) != null) {
+        return storedColumnFact(owner, StoredColumnFacts.asked("nulls", index, null),
+            StoredColumnFacts.onlyNulls(index)).booleanValue();
+    }
+
+    /**
+     * The rows a relation's table holds as the statement reads them - the version of its AT or BEFORE point, else the
+     * rows this transaction sees - or null where they may not be told (see {@link #tellsOfRows}): the bound the
+     * account gives a COUNT over it.
+     */
+    public Long baseTableRowCount(final Table owner) {
+        if (!tellsOfRows(owner)) {
+            return null;
+        }
+        // The stored rows are counted where they stand; a transaction's own view and a version read are listed.
+        return readsCommittedRows(owner)
+            ? (long) storageEngine.getTableStorage(owner.getQualifiedName()).getRowCount()
+            : (long) statisticsRowsFor(owner).size();
+    }
+
+    /**
+     * Whether a table's rows may tell the plan of a query reading it anything: they are stored where this executor
+     * reaches them, and no row access policy stands between them and the reader. What the rows a policy withholds
+     * hold is no fact of the rows the query reads, and an answer, a refusal or a storage tag resting on it would
+     * tell the reader of them. Nor do they tell anything where a dynamic table's query is planned for its columns
+     * alone: the rows read are the refresh's (see {@link #plannedRefreshShape}).
+     *
+     * @param owner the table, or null
+     * @return whether its rows are read for the plan
+     */
+    public boolean tellsOfRows(final Table owner) {
+        return owner != null && owner.getQualifiedName() != null && !owner.hasRowAccessPolicy()
+            && !Boolean.TRUE.equals(planningRefreshShape.get()) && storageEngine.hasTable(owner.getQualifiedName());
+    }
+
+    /**
+     * Whether a table's rows may tell the plan anything of a column: as {@link #tellsOfRows}, and the column holds
+     * its values itself - no masking policy answers in their place, attached to it or given by a tag, and no
+     * expression computes them as the row is read.
+     *
+     * @param owner      the table, or null
+     * @param columnName the column
+     * @return whether its values are read for the plan
+     */
+    public boolean tellsOfColumn(final Table owner, final String columnName) {
+        return tellingColumn(owner, columnName) >= 0;
+    }
+
+    /** Whether a table's rows may tell the plan of every column (see {@link #tellsOfColumn}). */
+    boolean tellsOfEveryColumn(final Table owner) {
+        for (final TableColumn column : owner.columnsView()) {
+            if (!tellsOfColumn(owner, column.getName())) {
                 return false;
             }
         }
         return true;
     }
 
-    /**
-     * The rows a catalog table holds, as this transaction sees them, or null when the table's rows are
-     * not reachable — the bound the account gives a COUNT over it.
-     */
-    public Long baseTableRowCount(final Table owner) {
-        final String qualifiedName = owner.getQualifiedName();
-        if (qualifiedName == null || !storageEngine.hasTable(qualifiedName)) {
-            return null;
+    /** Whether a masking policy answers in place of any column's values (see {@link #isMasked}). */
+    public boolean masksAny(final Table owner) {
+        for (final TableColumn column : owner.columnsView()) {
+            if (isMasked(owner, column)) {
+                return true;
+            }
         }
-        return (long) statisticsRowsFor(qualifiedName).size();
+        return false;
+    }
+
+    /** Whether a masking policy answers in place of a column's values, a NULL for a column declared NOT NULL too. */
+    boolean isMasked(final Table owner, final TableColumn column) {
+        return maskingApplier.masks(owner, column);
+    }
+
+    /** The position of a column its table's rows tell the plan of (see {@link #tellsOfColumn}), or -1. */
+    private int tellingColumn(final Table owner, final String columnName) {
+        if (!tellsOfRows(owner)) {
+            return -1;
+        }
+        final int index = owner.getColumnIndex(columnName);
+        return index < 0 || owner.columnAt(index).isVirtual() || maskingApplier.masks(owner, owner.columnAt(index))
+            ? -1 : index;
     }
 
     /**
-     * The rows a catalog table's statistics are drawn from: the version the statement reads it at when it reads it
-     * at one AT or BEFORE point alone (see TimeTravelReads), else its rows as this transaction sees them.
-     *
-     * @param fullyQualifiedName the table's stored name
-     * @return the rows
+     * The version of its rows a relation reads: that of its own AT or BEFORE point, or of the point the view being
+     * read is read at, which every table its body names is read at; null where it reads the table as it is.
      */
-    List<Row> statisticsRowsFor(final String fullyQualifiedName) {
-        final List<Row> asOf = TimeTravelReads.statisticsRows(fullyQualifiedName);
-        return asOf != null ? asOf : readTableRowsForTransaction(fullyQualifiedName);
+    RowsAtPoint versionOf(final Table owner) {
+        if (owner.getVersion() != null) {
+            return owner.getVersion();
+        }
+        final ViewTimePoint point = viewTimePoint.get();
+        return point == null ? null : versionAt(owner, storageEngine.getTableStorage(owner.getQualifiedName()),
+            owner.getQualifiedName(), point);
+    }
+
+    /**
+     * What a table's rows tell the plan of a column (see {@link StoredColumnFacts}): kept with the stored rows until
+     * they are written where the statement reads them as they are stored, kept with this transaction until it
+     * changes its pending rows or the stored ones are written where it reads its own view of them, and with the
+     * version where the relation reads one.
+     */
+    private <T> T storedColumnFact(final Table owner, final String asked, final ColumnFactReader<T> reader) {
+        if (readsCommittedRows(owner)) {
+            return storageEngine.getTableStorage(owner.getQualifiedName()).columnFact(asked, reader);
+        }
+        return viewOrVersionFact(owner, asked, reader);
+    }
+
+    /**
+     * A fact of a table's rows where the statement does not read them as they are stored: of this transaction's
+     * own rows over the stored ones, kept with the transaction (see {@code TransactionWriteSet#viewFact}), or of
+     * the version the relation reads.
+     */
+    private <T> T viewOrVersionFact(final Table owner, final String asked, final ColumnFactReader<T> reader) {
+        final RowsAtPoint version = versionOf(owner);
+        if (version != null) {
+            return version.fact(asked, reader);
+        }
+        final String qualifiedName = owner.getQualifiedName();
+        return transactionManager.getCurrentTransaction().getWriteSet().viewFact(qualifiedName,
+            storageEngine.getTableStorage(qualifiedName), asked, reader);
+    }
+
+    /**
+     * The rows a relation's statistics are drawn from: the version it reads at an AT or BEFORE point, else its
+     * table's rows as this transaction sees them. What a column of them holds is told only where
+     * {@link #tellsOfColumn} says so.
+     *
+     * @param owner the table, as the FROM clause resolved it
+     * @return the rows, or null where they may not be told (see {@link #tellsOfRows})
+     */
+    List<Row> statisticsRowsFor(final Table owner) {
+        if (!tellsOfRows(owner)) {
+            return null;
+        }
+        final RowsAtPoint version = versionOf(owner);
+        return version != null ? version.rows() : readTableRowsForTransaction(owner.getQualifiedName());
     }
 
     /**
@@ -22725,6 +24958,26 @@ public class QueryExecutor implements ImportLocalizer {
     public boolean filtersPastStatistics() {
         final CountStatisticsBound bound = statisticsBound.get();
         return bound != null && bound.filtersPastStatistics();
+    }
+
+    /** A stored column's least and greatest value as they order; none where it holds a NULL or nothing. */
+    List<Object> columnBounds(final Table owner, final String columnName) {
+        final int column = tellingColumn(owner, columnName);
+        if (column < 0) {
+            return Collections.emptyList();
+        }
+        return readsCommittedRows(owner)
+            ? storageEngine.getTableStorage(owner.getQualifiedName()).columnBounds(column)
+            : viewOrVersionFact(owner, StoredColumnFacts.asked("bounds", column, null),
+                StoredColumnFacts.bounds(column));
+    }
+
+    /** Whether {@link #statisticsRowsFor} answers the table's committed rows, with nothing of this transaction's. */
+    private boolean readsCommittedRows(final Table owner) {
+        final String fullyQualifiedName = owner.getQualifiedName();
+        return versionOf(owner) == null
+            && (!deferredApply || !transactionManager.hasActiveTransaction()
+                || transactionManager.getCurrentTransaction().getWriteSet().leavesUntouched(fullyQualifiedName));
     }
 
     /**
@@ -22773,9 +25026,12 @@ public class QueryExecutor implements ImportLocalizer {
         }
         try {
             final Schema home = catalog.getDatabase(db).getSchema(sc);
-            return exact ? home.getStreamExact(streamName) : home.getStream(streamName);
+            if (exact) {
+                return home.hasStreamExact(streamName) ? home.getStreamExact(streamName) : null;
+            }
+            return home.hasStream(streamName) ? home.getStream(streamName) : null;
         } catch (final Exception e) {
-            return null;   // getStream throws when the name is not a stream
+            return null;   // the database or schema is not there
         }
     }
 
@@ -22867,8 +25123,8 @@ public class QueryExecutor implements ImportLocalizer {
         if (ownOrdinal >= 0) {
             // A statement's own moment is read WITH its changes by AT and without them by BEFORE; a time is
             // read with everything that had ended by it.
-            return ownTransactionVersion(table, tableStorage, fullyQualifiedName, alias, ownOrdinal,
-                isBefore && ptCtx.STATEMENT() != null, getOriginalText(ttCtx));
+            return ownTransactionVersion(table, tableStorage, fullyQualifiedName, alias, new ViewTimePoint(targetMillis,
+                -1L, isBefore, getOriginalText(ttCtx), ownOrdinal, isBefore && ptCtx.STATEMENT() != null));
         }
         // A statement point reads by the order the snapshots were taken in, which tells apart two statements
         // the clock cannot: two writes inside one millisecond.
@@ -22880,21 +25136,24 @@ public class QueryExecutor implements ImportLocalizer {
     /**
      * The relation an IDENTIFIER() reference names in FROM, or a MERGE source names, read at the point its time travel
      * clause names, as the relation written by name in FROM is: a view's body as of the point, a dynamic table's refresh, a base table's version;
-     * a materialized view and a stream keep no history to read.
+     * a materialized view and a stream keep no history to read; {@code where} is where the reference starts, which a
+     * stream's refusal names.
      */
     TableData identifierSourceAtTravelPoint(final String name, final String alias,
-                                                    final FrostlakeParser.TimeTravelClauseContext travel) {
+                                                    final FrostlakeParser.TimeTravelClauseContext travel,
+                                                    final Token where) {
         final String[] parts = QualifiedName.parse(name).parts();
         if (parts.length == 3 && WrittenDatabases.hides(parts[0], this)) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", parts[0]));
         }
         View view = null;
-        try { view = resolveView(name); } catch (final Exception e) { /* not a view */ }
+        try { view = findView(name); } catch (final Exception e) { /* not a view */ }
         if (view != null) {
             if (travel.changesClause() != null) {
                 requireSelect(name);
                 return viewChanges(view, name, travel.changesClause(), alias);
             }
+            refuseHiddenView(name);
             final ViewTimePoint outerPoint = viewTimePoint.get();
             final ViewTimePoint point = viewPoint(travel);
             viewTimePoint.set(point);
@@ -22912,20 +25171,22 @@ public class QueryExecutor implements ImportLocalizer {
             return atViewPoint(viewSource, point);
         }
         MaterializedView materializedView = null;
-        try { materializedView = resolveMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
+        try { materializedView = findMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
         if (materializedView != null) {
             requireSelect(name);
             throw new ViewExpansionException("SQL compilation error: Time travel is not supported for "
                 + "materialized views.").within(materializedView.getName());
         }
         DynamicTable dynamicTable = null;
-        try { dynamicTable = resolveDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
+        try { dynamicTable = findDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
         if (dynamicTable != null) {
+            requireSelect(name);
             return dynamicTableAsOf(dynamicTable, name, alias, travel);
         }
-        if (findStream(name) != null) {
+        final Stream stream = findStream(name);
+        if (stream != null) {
             requireSelect(name);
-            throw new RuntimeException("Time Travel (AT / BEFORE) is not supported on a stream: " + name);
+            throw StreamTimeTravelRefusal.of(stream.getName(), alias, where);
         }
         final Table table = catalog.resolveTableAsWritten(name, "Object");
         requireSelect(name);
@@ -22936,12 +25197,12 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * Plan a runtime object name (e.g. from {@code IDENTIFIER(<expr>)}) as a non-base-table queryable
+     * Plan an object's name (e.g. from {@code IDENTIFIER(<expr>)}, or a MERGE's source) as a non-base-table queryable
      * source — a view, materialized view, dynamic table, or stream — mirroring how a direct FROM reference
      * resolves. Returns null when the name is (or resolves to) a plain base table, which the caller reads
      * from storage directly.
      */
-    private TableData planNamedSource(final String name, final String alias) {
+    TableData planNamedSource(final String name, final String alias) {
         // The name reads as the name written in FROM does, privileges included: a database the session does not see
         // is not there to it, and SELECT on the relation and USAGE on its schema are asked where a FROM reference
         // asks them.
@@ -22950,25 +25211,31 @@ public class QueryExecutor implements ImportLocalizer {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Database", parts[0]));
         }
         View view = null;
-        try { view = resolveView(name); } catch (final Exception e) { /* not a view */ }
+        try { view = findView(name); } catch (final Exception e) { /* not a view */ }
         if (view != null) {
+            refuseHiddenView(name);
             final TableData planned = plannedView(view, name, view.getDefinition(), alias);
             requireSelect(name);
             return planned;
         }
         MaterializedView mv = null;
-        try { mv = resolveMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
+        try { mv = findMaterializedView(name); } catch (final Exception e) { /* not an MV */ }
         if (mv != null) {
             requireSelect(name);
             return plannedMaterializedView(mv, name, alias);
         }
         DynamicTable dt = null;
-        try { dt = resolveDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
+        try { dt = findDynamicTable(name); } catch (final Exception e) { /* not a dynamic table */ }
         if (dt != null) {
+            requireSelect(name);
             return plannedDynamicTable(dt, name, alias);
         }
-        if (findStream(name) != null) {
+        final Stream stream = findStream(name);
+        if (stream != null) {
             requireSelect(name);
+            if (securityManager != null && tracksRelation(stream)) {
+                requireSelectOnStreamSource(stream, null);
+            }
         }
         return resolveStreamTableData(name, alias);   // a stream, or null for a plain base table
     }
@@ -22993,35 +25260,14 @@ public class QueryExecutor implements ImportLocalizer {
      * A table read at a point inside the session's own open transaction: as the transaction saw it then, its
      * uncommitted changes up to that point included.
      *
-     * @param ownOrdinal the point's place among the transaction's statements
-     * @param withoutIt  whether the point is a statement's own moment read without its changes
-     * @param written    the clause as written, for the source's description
+     * @param point the point, which has its place among the transaction's statements
      */
     private TableData ownTransactionVersion(final Table table, final TableStorage tableStorage,
-                                            final String fullyQualifiedName, final String alias, final long ownOrdinal,
-                                            final boolean withoutIt, final String written) {
-        final TransactionWriteSet ownWrites = transactionManager.getCurrentTransaction().getWriteSet();
-        final RowsProvider ownVersion = new RowsProvider() {
-            @Override
-            public List<Row> rows() {
-                final List<Row> asOf = ownWrites.overlayRowsAsOf(fullyQualifiedName, tableStorage, ownOrdinal,
-                    withoutIt);
-                if (asOf == null) {
-                    throw new RuntimeException("Time travel data is not available for table "
-                        + table.getName() + ". The requested time is either beyond the allowed time"
-                        + " travel period or before the object creation time.");
-                }
-                return asOf;
-            }
-
-            @Override
-            public String describe() {
-                return null;
-            }
-        };
-        TimeTravelReads.readAsOf(fullyQualifiedName, ownVersion);
-        return new TableData(table, maskedRows(table, table, ownVersion), alias,
-            "SCAN[" + table.getName() + " " + written + "]");
+                                            final String fullyQualifiedName, final String alias,
+                                            final ViewTimePoint point) {
+        final RowsAtPoint version = versionAt(table, tableStorage, fullyQualifiedName, point);
+        return new TableData(table.readAs(version), maskedRows(table, table, versionRows(version)), alias,
+            "SCAN[" + table.getName() + " " + point.text + "]");
     }
 
     private TableData tableAsOf(final Table table, final TableStorage tableStorage, final String fullyQualifiedName,
@@ -23041,11 +25287,50 @@ public class QueryExecutor implements ImportLocalizer {
                 + table.getName() + ". The requested time is either beyond the allowed time"
                 + " travel period or before the object creation time.");
         }
-        final RowsProvider version = new RowsProvider() {
+        final RowsAtPoint version = versionAt(table, tableStorage, fullyQualifiedName, point);
+        return new TableData(table.readAs(version), maskedRows(table, table, versionRows(version)), alias,
+            "SCAN[" + table.getName() + " " + point.text + "]");
+    }
+
+    /**
+     * The version of a table a point reads: one object for the point, so its rows are read from the history once and
+     * so is each fact of them.
+     */
+    private RowsAtPoint versionAt(final Table table, final TableStorage tableStorage,
+                                   final String fullyQualifiedName, final ViewTimePoint point) {
+        final RowsAtPoint known = point.versions.get(fullyQualifiedName);
+        if (known != null) {
+            return known;
+        }
+        final TransactionWriteSet ownWrites = point.ownOrdinal >= 0 && transactionManager.getCurrentTransaction() != null
+            ? transactionManager.getCurrentTransaction().getWriteSet() : null;
+        final RowsAtPoint version = new RowsAtPoint() {
+            @Override
+            protected List<Row> read() {
+                if (ownWrites != null) {
+                    final List<Row> asOf = ownWrites.overlayRowsAsOf(fullyQualifiedName, tableStorage,
+                        point.ownOrdinal, point.withoutStatement);
+                    if (asOf == null) {
+                        throw new RuntimeException("Time travel data is not available for table "
+                            + table.getName() + ". The requested time is either beyond the allowed time"
+                            + " travel period or before the object creation time.");
+                    }
+                    return asOf;
+                }
+                final TableSnapshot snap = snapshotAtPoint(tableStorage, point);
+                return snap != null ? new ArrayList<>(snap.rows) : new ArrayList<Row>();
+            }
+        };
+        point.versions.put(fullyQualifiedName, version);
+        return version;
+    }
+
+    /** A version's rows as a relation reads them. */
+    private static RowsProvider versionRows(final RowsAtPoint version) {
+        return new RowsProvider() {
             @Override
             public List<Row> rows() {
-                final TableSnapshot snap = snapshotAtPoint(tableStorage, point);
-                return snap != null ? new ArrayList<>(snap.rows) : new ArrayList<>();
+                return new ArrayList<>(version.rows());
             }
 
             @Override
@@ -23053,9 +25338,6 @@ public class QueryExecutor implements ImportLocalizer {
                 return null;
             }
         };
-        TimeTravelReads.readAsOf(fullyQualifiedName, version);
-        return new TableData(table, maskedRows(table, table, version), alias,
-            "SCAN[" + table.getName() + " " + point.text + "]");
     }
 
     /** The snapshot of a table a point reads: by its place for a statement or a stream's offset, else by its time. */
@@ -23134,6 +25416,9 @@ public class QueryExecutor implements ImportLocalizer {
         try {
             planned = placedInCreateText(namingView(planInViewScope(tableName, body, view.getOwner()),
                 view.getName()), bodyOrigin);
+        } catch (final AggregationPolicyViolation refused) {
+            throw refused.named(parseSelectStatementCached(body),
+                view.hasExplicitColumnNames() ? view.getColumnNames() : null);
         } catch (final UnsupportedSubqueryException refused) {
             throw refused.namesFunction() ? refused : UnsupportedSubqueryException.insideView(view.getName());
         } finally {
@@ -23154,15 +25439,200 @@ public class QueryExecutor implements ImportLocalizer {
         stampViewRowAccessPolicy(view, source.table);
         // The column policies are stamped whatever else the view carries: a view with a row access policy masks its
         // columns too (live-verified).
-        final boolean masked = stampViewColumnPolicies(view, source.table);
+        final boolean masked = stampViewColumnPolicies(view, tableName, source.table);
         if (view.hasRowAccessPolicy() || masked) {
             // A policy decides per row what the view hands out, which no statistics bound; it filters and masks the
             // view's rows where the view is read, as a table's does.
-            source.table.setRelationStatistics(null);
+            hideStatistics(source.table, tableName);
             return new TableData(source.table, maskedRows(source.table, source.table, source.source), source.alias,
                 source.describe());
         }
         return source;
+    }
+
+    /**
+     * A query of a semantic view, SEMANTIC_VIEW( … ): planned as a view of the query it stands for, which reads the
+     * view's tables with its owner's rights.
+     */
+    private TableData semanticViewSource(final FrostlakeParser.SemanticViewQueryContext query, final String alias,
+                                         final List<String> columnAliases) {
+        final String[] parts = ParseTreeText.qualifiedNameParts(query.qualifiedName());
+        final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+        final SemanticView semantic = schema.getSemanticViewExact(parts[parts.length - 1]);
+        final String name = schema.qualifiedName(parts[parts.length - 1]);
+        if (semantic == null || HiddenObject.hides(securityManager, "SEMANTIC_VIEW", name, semantic.getOwner())) {
+            throw HiddenObject.refusal("SEMANTIC_VIEW", name);
+        }
+        requireSelect(name);
+        final View view = new View(semantic.getName(), semanticViewText(query));
+        view.setOwner(semantic.getOwner());
+        final TableData rows = plannedView(view, name, view.getDefinition(), alias);
+        return columnAliases == null ? rows : new TableData(applyColumnAliases(rows.table, columnAliases),
+            rows.source, rows.alias, rows.describe());
+    }
+
+    /** The SQL a query of a semantic view stands for. */
+    String semanticViewText(final FrostlakeParser.SemanticViewQueryContext query) {
+        final String[] parts = ParseTreeText.qualifiedNameParts(query.qualifiedName());
+        final SemanticView semantic = catalog.requireOwningSchema(QualifiedName.of(parts))
+            .getSemanticViewExact(parts[parts.length - 1]);
+        // The shapes of the view's tables are read with its owner's rights, as their rows are.
+        final String rights = securityManager != null ? securityManager.enterOwnerRights(semantic.getOwner()) : null;
+        try {
+            return SemanticViewQuery.sql(semantic, query, this);
+        } finally {
+            if (securityManager != null) {
+                securityManager.leaveOwnerRights(rights);
+            }
+        }
+    }
+
+    /** The table a FROM clause names; a semantic view is no table, and is queried through SEMANTIC_VIEW( … ). */
+    private Table tableAsWritten(final String name) {
+        try {
+            return catalog.resolveTableAsWritten(name, "Object");
+        } catch (final RuntimeException missing) {
+            final String[] parts = QualifiedName.parse(name).parts();
+            final Schema schema;
+            try {
+                schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+            } catch (final RuntimeException unplaced) {
+                throw missing;
+            }
+            if (!schema.holdsRelation(parts[parts.length - 1], RelationKind.SEMANTIC_VIEW)) {
+                throw missing;
+            }
+            requireSelect(name);
+            throw new RuntimeException(SqlCompilationError.of("Semantic view '"
+                + schema.qualifiedName(parts[parts.length - 1])
+                + "' is no relation of its own: it is queried through SEMANTIC_VIEW(...)."));
+        }
+    }
+
+    /**
+     * Tells a dynamic table's relation of the rows it reads, a refresh's, in place of what its query's plan told of
+     * the tables beneath it: their rows now are not the ones the refresh read.
+     */
+    private static void tellOfRefresh(final Table relation, final DynamicTableRefresh refresh) {
+        if (relation.getRelationStatistics() != null) {
+            relation.setRelationStatistics(new RefreshedStatistics(refresh));
+        }
+        for (final TableColumn column : relation.getColumns()) {
+            column.setValueRange(null);
+            column.setHeldNull(null);
+            column.setValuesNullable(null);
+        }
+        if (HeldNullReading.current() != null) {
+            for (int i = 0; i < relation.columnCount(); i++) {
+                boolean holds = false;
+                for (int row = 0; row < refresh.size() && !holds; row++) {
+                    holds = i >= refresh.rowAt(row).size() || refresh.rowAt(row).get(i) == null;
+                }
+                relation.columnAt(i).setHeldNull(Boolean.valueOf(holds));
+            }
+        }
+    }
+
+    /**
+     * Forgets what a view's or a dynamic table's body told of the rows its own policies stand before: no fact of the
+     * tables beneath it, and none of a value range or a NULL its columns were read to hold. A masked column is no
+     * constant its body writes either: its reader is handed the policy's answers. Whether a column holds a NULL, which
+     * a NOT IN outside a filter is planned by (see {@link HeldNullReading}), is told of the rows the reader is handed.
+     *
+     * @param relation the view or the dynamic table as read
+     * @param name     its name as written
+     */
+    private void hideStatistics(final Table relation, final String name) {
+        relation.setRelationStatistics(null);
+        for (final TableColumn column : relation.getColumns()) {
+            final boolean masked = maskingApplier.masks(relation, column);
+            if (masked || relation.hasRowAccessPolicy()) {
+                column.setValueRange(null);
+                column.setHeldNull(null);
+            }
+            if (masked) {
+                column.setSpelledNumber(null);
+                column.setUncheckedConstant(false);
+                column.setLiteralConstant(false);
+                column.setFoldedDouble(false);
+                column.setFoldedText(false);
+                column.setNullText(false);
+                column.setValuesNullable(null);
+            }
+        }
+        if (HeldNullReading.current() != null) {
+            tellReadersNulls(relation, name);
+        }
+    }
+
+    /** Tells each column of a relation whether the rows its reader is handed hold a NULL in it, by counting them. */
+    private void tellReadersNulls(final Table relation, final String name) {
+        final String key = getFullyQualifiedTableName(name);
+        final Set<String> outer = readingNulls.get();
+        final Set<String> reading = outer == null ? new HashSet<String>() : new HashSet<>(outer);
+        List<Object> nulls = null;
+        if (reading.add(key)) {
+            final StringBuilder counts = new StringBuilder("SELECT ");
+            for (final TableColumn column : relation.getColumns()) {
+                counts.append("COUNT(*) - COUNT(").append(SqlIdentifiers.spellCanonicalEscaped(column.getName()))
+                    .append("), ");
+            }
+            counts.append("COUNT(*) FROM ").append(SqlIdentifiers.spellAlreadyCanonicalPath(key));
+            // The rows are read as a statement of its own reads them, not for a shape or for the tables' NULLs.
+            final StoredColumnValues held = HeldNullReading.current();
+            final boolean shape = RelationShapeOnly.isActive();
+            HeldNullReading.end(null);
+            RelationShapeOnly.end(false);
+            readingNulls.set(reading);
+            try {
+                nulls = executeSelectFromContext(parseSelectStatement(counts.toString())).getRows().get(0).getValues();
+            } catch (final RuntimeException unread) {
+                nulls = null;
+            } finally {
+                readingNulls.set(outer);
+                RelationShapeOnly.end(shape);
+                HeldNullReading.end(held);
+            }
+        }
+        for (int i = 0; i < relation.columnCount(); i++) {
+            relation.columnAt(i).setHeldNull(Boolean.valueOf(nulls == null || ((Number) nulls.get(i)).longValue() > 0));
+        }
+    }
+
+    /**
+     * Whether the rows a reader of a table is handed hold a NULL in a column, where a policy or an expression stands
+     * between the stored values and the reader (see {@link #tellsOfColumn}).
+     *
+     * @param owner      the table
+     * @param columnName the column
+     * @return the answer; null where its rows are not stored here, or are not asked (see {@link #plannedRefreshShape})
+     */
+    Boolean holdsNullAsRead(final Table owner, final String columnName) {
+        final String key = owner.getQualifiedName();
+        if (key == null || !storageEngine.hasTable(key) || Boolean.TRUE.equals(planningRefreshShape.get())) {
+            return null;
+        }
+        final Set<String> outer = readingNulls.get();
+        final Set<String> reading = outer == null ? new HashSet<String>() : new HashSet<>(outer);
+        if (!reading.add(key)) {
+            return Boolean.TRUE;   // asked by the policy whose answers are read: it may
+        }
+        readingNulls.set(reading);
+        try {
+            final RowsAtPoint version = versionOf(owner);
+            final int index = owner.getColumnIndex(columnName);
+            for (final Row row : maskedRows(owner, owner, version != null ? versionRows(version)
+                    : transactionScan(key)).rows()) {
+                if (index >= row.size() || row.getValue(index) == null) {
+                    return Boolean.TRUE;
+                }
+            }
+            return Boolean.FALSE;
+        } catch (final RuntimeException unread) {
+            return Boolean.TRUE;
+        } finally {
+            readingNulls.set(outer);
+        }
     }
 
     /**
@@ -23245,9 +25715,10 @@ public class QueryExecutor implements ImportLocalizer {
         final TableData source = plannedBodySource(planned, alias != null ? alias : tableName,
             view.hasExplicitColumnNames() ? view.getColumnNames() : null, alias,
             "MATERIALIZED VIEW[" + tableName + "]");
-        if (view.hasResolvedColumns() && stampColumnPolicies(view.getResolvedColumns(), source.table)) {
+        if (stampPolicies(view, view.getName(), tableName, view.hasResolvedColumns() ? view.getResolvedColumns() : null,
+                source.table)) {
             // Its own columns' masking applies where it is read, as a view's does (live-verified).
-            source.table.setRelationStatistics(null);
+            hideStatistics(source.table, tableName);
             return new TableData(source.table, maskedRows(source.table, source.table, source.source), source.alias,
                 source.describe());
         }
@@ -23334,23 +25805,80 @@ public class QueryExecutor implements ImportLocalizer {
         if (noted != null && !noted.containsKey(dynamicTable)) {
             noted.put(dynamicTable, catalog.getDatabase(scope[0]).getSchema(scope[1]));
         }
-        final PlannedQuery body = plannedDynamicTableBody(dynamicTable, scope[0], scope[1]);
+        if (!Boolean.TRUE.equals(planningRefreshShape.get())) {
+            // Read from here on: the plan is told of the last refresh, whose rows the statement then reads.
+            dynamicTable.noteRead();
+        }
+        final DynamicTableRefresh last = dynamicTable.lastRefresh();
+        final PlannedQuery body = plannedRefreshShape(dynamicTable, last, scope[0], scope[1]);
+        final List<TableColumn> ownColumns = dynamicTable.getClusterKeys().isEmpty() ? null
+            : resultSetToTable(body.shape, dynamicTable.getName()).getColumns();
+        final int[] keyColumns = ownColumns == null ? null
+            : clusteringColumns(dynamicTable.getClusterKeys(), ownColumns);
+        // What a filter on the key asks the grouped rows by (see GroupedRead): the rows are grouped by the first
+        // key column named as it is, so that a read of one value of it answers them in the refresh's order.
+        final GroupedRead grouped = keyColumns == null ? null
+            : new GroupedRead(Collections.singletonList(ownColumns.get(keyColumns[0]).getName()));
         final PlannedQuery read = new PlannedQuery(body.shape, body.description) {
             @Override
             ResultSet run() {
+                dynamicTable.noteRead();
                 requireInitialized(dynamicTable, scope[0], scope[1]);
-                final List<Row> held = refreshedRows(dynamicTable, body.shape.getColumns().size());
-                return held == null ? body.run() : DynamicTableColumns.rows(dynamicTable, body.shape,
-                    new ResultSet(body.shape.getColumns(), held));
+                final List<Row> held = refreshedRows(dynamicTable, body.shape.getColumns().size(), keyColumns,
+                    grouped != null && grouped.isWanted());
+                if (held == null) {
+                    // Planned for its columns alone where a refresh is kept, the query is planned in full to be run.
+                    return (last == null ? body : plannedDynamicTableBody(dynamicTable, scope[0], scope[1])).run();
+                }
+                return DynamicTableColumns.rows(dynamicTable, body.shape,
+                    held instanceof ScannedRows ? ResultSet.ofScan(body.shape.getColumns(), (ScannedRows) held)
+                        : held instanceof RowsCopiedOnRead
+                            ? ResultSet.ofScan(body.shape.getColumns(), (RowsCopiedOnRead) held)
+                            : new ResultSet(body.shape.getColumns(), held));
             }
         };
-        final TableData source = plannedBodySource(read, alias != null ? alias : tableName, null, alias,
+        final TableData planned = plannedBodySource(read, alias != null ? alias : tableName, null, alias,
             "DYNAMIC TABLE[" + tableName + "]");
-        if (dynamicTable.getResolvedColumns() != null
-                && stampColumnPolicies(dynamicTable.getResolvedColumns(), source.table)) {
+        if (last != null) {
+            tellOfRefresh(planned.table, last);
+        }
+        planned.groupedRead = grouped;
+        return underOwnPolicies(dynamicTable, tableName, planned);
+    }
+
+    /**
+     * Tells a source that also keeps its rows grouped by a clustering key (see {@link GroupedRead}) that the
+     * select's filter opens with a comparison of a key column, where the filter reads that one relation's rows
+     * as its scan hands them over: the caller has made sure that no stage - a sample, a hierarchy - stands between
+     * the source and the filter, since such a stage reads the rows in the order they come.
+     */
+    private void askGroupedRows(final TableData source, final String whereExpr,
+                                final Map<String, Object> lateralContext, final List<Table> allTables,
+                                final FrostlakeParser.TableExpressionContext tableExpr) {
+        if (source.groupedRead == null || lateralContext != null && !lateralContext.isEmpty()
+                || allTables.size() != 1 || tableExpr == null || !tableExpr.joinClause().isEmpty()
+                || tableExpr.tableReference().size() != 1) {
+            return;
+        }
+        try {
+            source.groupedRead.wantFor(ChunkSkipping.leadingColumn(ExpressionEvaluator.parse(whereExpr)));
+        } catch (final RuntimeException unread) {
+            // A filter that does not parse here is refused where it is planned; the source reads as it always did.
+            return;
+        }
+    }
+
+    /**
+     * A read of a dynamic table's rows, now, at a point or as changes, with the masking and projection policies its
+     * own column list attached.
+     */
+    private TableData underOwnPolicies(final DynamicTable dynamicTable, final String tableName,
+                                       final TableData source) {
+        if (stampPolicies(dynamicTable, dynamicTable.getName(), tableName, dynamicTable.getResolvedColumns(),
+                source.table)) {
             // The masking policies its own column list attached apply where it is read, as a table's do
             // (live-verified); its projection policies are stamped alike.
-            source.table.setRelationStatistics(null);
+            hideStatistics(source.table, tableName);
             return new TableData(source.table, maskedRows(source.table, source.table, source.source), source.alias,
                 source.describe());
         }
@@ -23365,19 +25893,53 @@ public class QueryExecutor implements ImportLocalizer {
      * @param width        how many columns its query answers, or -1 to take the rows as wide as they are
      * @return the rows, or null
      */
-    private static List<Row> refreshedRows(final DynamicTable dynamicTable, final int width) {
+    private List<Row> refreshedRows(final DynamicTable dynamicTable, final int width) {
+        return refreshedRows(dynamicTable, width, null, false);
+    }
+
+    /**
+     * {@link #refreshedRows(DynamicTable, int)}, the rows knowing the statistics of the chunks they stand in where
+     * the table has clustering-key columns (see {@link ScannedRows}).
+     *
+     * <p>A read whose filter opens on the first key column takes the refresh's rows grouped by that column where
+     * the table has them laid out, or lays them out itself where no reader has yet (see {@link DynamicTable#groupedRows}); they are
+     * the same rows, those of one key value in the same order. Every other read, a read on a thread that refreshes
+     * a dynamic table - whose rows stand in the order its query answers them over its inputs as their refreshes
+     * left them - and a read that meets another reader laying the rows out take the refresh's own list. A thread
+     * that holds the engine alone lays nothing out: a later reader does. A read whose filter opens on the key is
+     * handed rows that are copied as they are read (see {@link RowsCopiedOnRead}): the filter reads the chunks it
+     * does not skip.
+     *
+     * @param keyColumns the positions of the columns statistics are kept of, or null for none
+     * @param onKey      whether the read's filter opens with a comparison of a key column
+     */
+    private List<Row> refreshedRows(final DynamicTable dynamicTable, final int width, final int[] keyColumns,
+                                    final boolean onKey) {
         final DynamicTableRefresh last = dynamicTable.lastRefresh();
         if (last == null) {
             return null;
         }
-        final List<Row> rows = new ArrayList<>(last.getRows().size());
-        for (final List<Object> values : last.getRows()) {
-            if (width >= 0 && values.size() != width) {
+        final boolean filteredOnKey = onKey && !Boolean.TRUE.equals(refreshingDynamicTable.get());
+        final GroupedRows grouped = !filteredOnKey ? null : dynamicTable.groupedRows(last, keyColumns[0],
+            databaseEngine == null || !databaseEngine.keepsQueriesWaiting());
+        final int held = last.size();
+        if (filteredOnKey) {
+            // The filter reads the rows of the chunks it does not skip: each is copied as it is read, no other.
+            final List<List<Object>> stored = grouped == null ? last.heldRows() : grouped.rows();
+            // The grouped rows are the refresh's rows in another order: how wide they are is asked of them once.
+            if (width >= 0 && held > 0 && last.rowsWidth() != width) {
                 return null;
             }
-            rows.add(new Row(new ArrayList<>(values)));
+            return new RowsCopiedOnRead(stored, grouped == null ? last.rowBounds() : grouped.bounds(), keyColumns);
         }
-        return rows;
+        if (width >= 0 && held > 0 && last.rowsWidth() != width) {
+            return null;
+        }
+        final ScannedRows rows = new ScannedRows(held);
+        for (int i = 0; i < held; i++) {
+            rows.add(Row.of(last.rowAt(i)));
+        }
+        return rows.describedBy(last.rowBounds(), held, keyColumns == null ? new int[0] : keyColumns);
     }
 
     /**
@@ -23396,6 +25958,7 @@ public class QueryExecutor implements ImportLocalizer {
      */
     private TableData dynamicTableAsOf(final DynamicTable dynamicTable, final String tableName, final String alias,
                                        final FrostlakeParser.TimeTravelClauseContext travel) {
+        dynamicTable.noteRead();
         if (travel.changesClause() != null) {
             return dynamicTableChanges(dynamicTable, tableName, alias, travel.changesClause());
         }
@@ -23412,7 +25975,7 @@ public class QueryExecutor implements ImportLocalizer {
             throw timeTravelUnavailable(dynamicTable.getName());
         }
         final String[] scope = viewScope(tableName);
-        final PlannedQuery body = plannedDynamicTableBody(dynamicTable, scope[0], scope[1]);
+        final PlannedQuery body = plannedRefreshShape(dynamicTable, refresh, scope[0], scope[1]);
         final PlannedQuery read = new PlannedQuery(body.shape, body.description) {
             @Override
             ResultSet run() {
@@ -23423,8 +25986,56 @@ public class QueryExecutor implements ImportLocalizer {
                 return new ResultSet(body.shape.getColumns(), rows);
             }
         };
-        return plannedBodySource(read, alias != null ? alias : tableName, null, alias,
+        final TableData planned = plannedBodySource(read, alias != null ? alias : tableName, null, alias,
             "DYNAMIC TABLE[" + tableName + " " + getOriginalText(travel) + "]");
+        tellOfRefresh(planned.table, refresh);
+        return underOwnPolicies(dynamicTable, tableName, planned);
+    }
+
+    /**
+     * The dynamic table a CREATE TABLE … CLONE names as its source, which it clones as the plain table the last
+     * refresh is.
+     *
+     * @param tableName the source's whole name
+     * @return the dynamic table, or null where the name is another object's or no object's
+     */
+    public DynamicTable clonedDynamicTable(final String tableName) {
+        final DynamicTable named;
+        try {
+            named = findDynamicTable(tableName);
+        } catch (final RuntimeException missing) {
+            return null;
+        }
+        return named == null || named.isInteractive() || named.getResolvedColumns() == null ? null : named;
+    }
+
+    /**
+     * The rows CREATE TABLE … CLONE takes of a dynamic table: those of its last refresh, or of the refresh standing at
+     * the clause's point, as they are held and not as a masking policy shows them.
+     *
+     * @param dynamicTable the dynamic table
+     * @param tableName    its whole name
+     * @param travel       the AT or BEFORE clause, or null
+     * @return the rows, each a copy
+     */
+    public List<Row> clonedRowsOf(final DynamicTable dynamicTable, final String tableName,
+                                  final FrostlakeParser.TimeTravelClauseContext travel) {
+        final String[] scope = viewScope(tableName);
+        requireInitialized(dynamicTable, scope[0], scope[1]);
+        if (travel != null) {
+            // A CHANGES clause and a point that is no constant are refused as a table's clone refuses them.
+            clonePoint(travel, null);
+            final List<Row> rows = new ArrayList<>();
+            for (final List<Object> values : refreshAtPoint(dynamicTable, travel.timeTravelPoint(),
+                    travel.BEFORE() != null).getRows()) {
+                rows.add(new Row(new ArrayList<>(values)));
+            }
+            return rows;
+        }
+        dynamicTable.noteRead();
+        final List<Row> held = refreshedRows(dynamicTable, dynamicTable.getResolvedColumns().size());
+        return held != null ? new ArrayList<>(held)
+            : new ArrayList<>(plannedDynamicTableBody(dynamicTable, scope[0], scope[1]).run().getRows());
     }
 
     /**
@@ -23480,15 +26091,16 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final String[] scope = viewScope(tableName);
         final List<TableColumn> body = new ArrayList<>();
-        for (final ResultSetColumn column : plannedDynamicTableBody(dynamicTable, scope[0], scope[1]).shape
+        for (final ResultSetColumn column : plannedRefreshShape(dynamicTable, last, scope[0], scope[1]).shape
                 .getColumns()) {
             body.add(new TableColumn(column.getName(), column.getDataType(), true, null, false, false, false));
         }
         final List<TableColumn> columns = new ArrayList<>(typedCopies(body));
         // The row id first, as a view's changes list it.
         appendViewStreamMetadataColumns(columns);
-        return new TableData(new Table(alias != null ? alias : dynamicTable.getName(), columns, false), rows, alias)
-            .describedAs("CHANGES[" + dynamicTable.getName() + "]");
+        return underOwnPolicies(dynamicTable, tableName,
+            new TableData(new Table(alias != null ? alias : dynamicTable.getName(), columns, false), rows, alias)
+                .describedAs("CHANGES[" + dynamicTable.getName() + "]"));
     }
 
     /** A refresh's rows with their identities, as a join view's rows are read. */
@@ -23616,6 +26228,7 @@ public class QueryExecutor implements ImportLocalizer {
     private DynamicTableRefresh refreshAtPoint(final DynamicTable dynamicTable,
                                                final FrostlakeParser.TimeTravelPointContext point,
                                                final boolean before) {
+        dynamicTable.noteRead();
         final long millis = point.STATEMENT() != null ? resolveStatementPoint(point, before)
             : resolveTimeTravelPoint(point);
         if (millis > System.currentTimeMillis()) {
@@ -23685,7 +26298,7 @@ public class QueryExecutor implements ImportLocalizer {
     private void requireInitializedRelation(final String tableName, final Set<String> entered) {
         DynamicTable dynamicTable = null;
         try {
-            dynamicTable = resolveDynamicTable(tableName);
+            dynamicTable = findDynamicTable(tableName);
         } catch (final RuntimeException notADynamicTable) {
             // Each kind is tried in turn below.
         }
@@ -23696,7 +26309,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
         View view = null;
         try {
-            view = resolveView(tableName);
+            view = findView(tableName);
         } catch (final RuntimeException notAView) {
             return;
         }
@@ -23756,29 +26369,129 @@ public class QueryExecutor implements ImportLocalizer {
      * @return what the refresh changed and how many tables it refreshed
      */
     public DynamicTableRefreshOutcome refreshDynamicTableManually(final Schema home, final DynamicTable dynamicTable) {
+        refreshLog.begin();
+        try {
+            return refreshedManually(home, dynamicTable);
+        } finally {
+            refreshLog.end();
+        }
+    }
+
+    /**
+     * Sets where the refreshes of dynamic tables go on an engine that keeps a write-ahead log.
+     *
+     * @param sink the engine's log, or null for none
+     */
+    public void setDynamicTableLogSink(final DynamicTableLogSink sink) {
+        refreshLog.setSink(sink);
+    }
+
+    /** What puts the refreshes a write-ahead log holds back in place as the log is replayed. */
+    public DynamicTableRefreshReplay dynamicTableRefreshReplay() {
+        return new DynamicTableRefreshReplay(catalog, storageEngine, streamManager, queryHistoryTracker, engineConfig);
+    }
+
+    private DynamicTableRefreshOutcome refreshedManually(final Schema home, final DynamicTable dynamicTable) {
+        final String named = dynamicTable.getName();
+        // Where the statement shares the engine it takes of the data what each step of a refresh needs; a refresh
+        // inside another one runs under what that one holds.
+        final SharedRefreshHolds shared = SharedRefresh.holds();
+        final RefreshAside aside = shared == null ? asideFor(dynamicTable)
+            : Boolean.TRUE.equals(refreshingDynamicTable.get()) ? null
+            : new RefreshAside(shared, dynamicTable, RefreshTriggers.current() == RefreshTrigger.SCHEDULED);
+        try {
+            return refreshedWithUpstream(home, dynamicTable, aside);
+        } catch (final DynamicTableRefreshRestart changed) {
+            // A statement that ran while the refresh computed with the engine let go dropped, replaced or moved a
+            // table of it, or changed what its query reads: the table is found again by its name, as a statement
+            // sent after that one finds it, and refreshed holding the engine.
+            logger.debug("Dynamic table {}.{}.{} is refreshed again holding the engine: {}", home.getDatabaseName(),
+                home.getName(), named, changed.getMessage());
+            if (RefreshTriggers.current() == RefreshTrigger.SCHEDULED) {
+                // The schedule judged a table that is no longer the one it judged: its next round judges again.
+                return new DynamicTableRefreshOutcome(null, 0, dynamicTable);
+            }
+            final Schema found = catalog.getDatabase(home.getDatabaseName()).getSchema(home.getName());
+            return refreshedWithUpstream(found, found.getDynamicTable(named), null);
+        }
+    }
+
+    /**
+     * {@link #refreshDynamicTableManually}'s work.
+     *
+     * @param aside how the statement lets the engine go while a refresh of it computes, or null where it keeps it
+     */
+    private DynamicTableRefreshOutcome refreshedWithUpstream(final Schema home, final DynamicTable dynamicTable,
+                                                             final RefreshAside aside) {
         // The table's query reads with its owner's rights, as a view's does: a role that only operates the table,
         // holding OPERATE on it and nothing on what it reads, refreshes it (documented: OPERATE lets a role refresh).
         final String rights = securityManager != null ? securityManager.enterOwnerRights(dynamicTable.getOwner())
             : null;
+        // A statement that shares the engine refreshes a table that reads more than one relation, and what that
+        // table reads, holding all of the data: everything its query reads is then of one moment. So does one
+        // that has no way to take less.
+        final SharedRefreshHolds shared = SharedRefresh.holds();
+        final boolean holdsAll = shared != null && !shared.holdsAllData()
+            && (aside == null || !readsOneRelationSharing(home, dynamicTable, shared));
+        final RefreshAside own = holdsAll ? null : aside;
+        if (holdsAll) {
+            shared.takeAllData();
+        }
         try {
             final Set<DynamicTable> refreshed = new LinkedHashSet<>();
-            refreshUpstream(home, dynamicTable, refreshed);
+            refreshUpstream(home, dynamicTable, refreshed, own);
             // The table's query is expanded as a view's body is: a relation it reads that is gone fails the refresh.
             final boolean outerExpansion = ViewExpansion.begin();
             final long[] changed;
             try {
-                changed = refreshDynamicTableNow(home, dynamicTable);
+                changed = refreshDynamicTableNow(home, dynamicTable, own);
             } catch (final ViewExpansionException missing) {
                 throw DynamicTableRefreshFailure.manual(dynamicTable, missing);
             } finally {
                 ViewExpansion.end(outerExpansion);
             }
-            return new DynamicTableRefreshOutcome(changed, changed == null ? 0 : refreshed.size() + 1);
+            return new DynamicTableRefreshOutcome(changed, changed == null ? 0 : refreshed.size() + 1,
+                dynamicTable);
         } finally {
+            if (holdsAll) {
+                shared.releaseAllData();
+            }
             if (securityManager != null) {
                 securityManager.leaveOwnerRights(rights);
             }
         }
+    }
+
+    /**
+     * How an ALTER DYNAMIC TABLE … REFRESH lets the engine go while a refresh of it computes, or null where the
+     * statement keeps the engine for all of it: the switch is off; the engine keeps a write-ahead log that holds the
+     * statement, whose replay computes a refresh from the rows committed where it is logged, and not what each of
+     * its refreshes publishes (see {@link DynamicTableRefreshLog}); the statement's thread cannot give up
+     * all it holds of the engine (it shares it, holds data or a database beside it, runs on the engine's monitor,
+     * or nothing serves requests beside it); the statement runs inside a block's or a procedure's request that
+     * takes its locks statement by statement, inside the session's open transaction, whose changes it reads, or
+     * inside another refresh.
+     */
+    private RefreshAside asideFor(final DynamicTable dynamicTable) {
+        if (engineConfig == null || !engineConfig.isDynamicTableRefreshBesideRequests()
+                || engineConfig.isWalEnabled() && !refreshLog.isLogging()
+                || Boolean.TRUE.equals(refreshingDynamicTable.get())
+                || ScriptedRequest.active()
+                || transactionManager != null && transactionManager.hasActiveTransaction()) {
+            return null;
+        }
+        final EngineLockRelease release = TableLockGate.givenUpToWait();
+        return release == null || !release.givesAllUp() ? null
+            : new RefreshAside(release, dynamicTable, RefreshTriggers.current() == RefreshTrigger.SCHEDULED);
+    }
+
+    /**
+     * Sets what is told of the refreshes that compute with the engine let go.
+     *
+     * @param listener the listener, or null for none
+     */
+    public void listenToRefreshesBeside(final DynamicTableBesideListener listener) {
+        besideListener = listener;
     }
 
     /**
@@ -23789,7 +26502,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @param dynamicTable the dynamic table
      */
     public void refreshUpstreamOf(final Schema home, final DynamicTable dynamicTable) {
-        refreshUpstream(home, dynamicTable, new LinkedHashSet<DynamicTable>());
+        refreshUpstream(home, dynamicTable, new LinkedHashSet<DynamicTable>(), null);
     }
 
     /**
@@ -23810,7 +26523,14 @@ public class QueryExecutor implements ImportLocalizer {
      */
     public void noteDynamicTableRefresh(final Schema home, final DynamicTable dynamicTable, final long[] changed,
                                         final Instant start, final boolean first) {
-        noteDynamicTableRefresh(home, dynamicTable, changed, start, first, null);
+        noteDynamicTableRefresh(home, dynamicTable, changed, StatementClock.isReplay()
+            ? catalog.getDynamicTableRefreshHistory().startOfReplayed(StatementClock.instant()) : start, first, null,
+            null);
+        if (engineConfig == null || engineConfig.isDynamicTableDeltaRefresh()) {
+            // The input as this refresh read it, for the next one to follow its change.
+            deltaRefresher.created(home, dynamicTable, refreshSession());
+        }
+        dynamicTable.noteRefreshPath("FULL: the table's first refresh", -1, 0, 0);
     }
 
     /**
@@ -23819,34 +26539,52 @@ public class QueryExecutor implements ImportLocalizer {
      * it read is kept as it is now made, so a later replacement of one is told.
      *
      * @param reinitReason why the refresh reinitialized the table, or null when it did not
+     * @param read         the inputs' micro-partitions as the refresh's look found them, for a refresh published
+     *                     later than it looked; null for one that reads them now
+     * @return the refresh's row of the history
      */
-    private void noteDynamicTableRefresh(final Schema home, final DynamicTable dynamicTable, final long[] changed,
-                                         final Instant start, final boolean first, final String reinitReason) {
-        final List<DynamicTableRefreshInput> inputs = refreshInputs(home, dynamicTable, true);
-        for (final Table read : baseTablesRead(home, dynamicTable)) {
-            dynamicTable.setInputCreatedTime(read.getQualifiedName(), read.getCreatedTime());
+    private DynamicTableRefreshRecord noteDynamicTableRefresh(final Schema home, final DynamicTable dynamicTable,
+                                                              final long[] changed, final Instant start,
+                                                              final boolean first, final String reinitReason,
+                                                              final DynamicTableInputsRead read) {
+        final List<DynamicTableRefreshInput> inputs = refreshInputs(home, dynamicTable, true, read);
+        for (final Table base : baseTablesRead(home, dynamicTable)) {
+            dynamicTable.setInputCreatedTime(base.getQualifiedName(), base.getCreatedTime());
         }
+        // What the query read beside its inputs' rows, and the dynamic tables behind it, for the next refresh to
+        // tell whether it has anything to read.
+        final Map<DynamicTable, Schema> behind = read != null && read.behind() != null ? read.behind()
+            : upstreamRead(home, dynamicTable);
+        final String definitions = read != null && read.behind() != null ? read.definitions()
+            : refreshDefinitions(home, dynamicTable);
+        dynamicTable.setRefreshDefinitions(definitions);
+        dynamicTable.setUpstreamRead(definitions == null ? null : behind);
         String dependency = null;
         Instant dependencyTimestamp = null;
-        for (final Map.Entry<DynamicTable, Schema> upstream : upstreamOf(home, dynamicTable).entrySet()) {
+        for (final Map.Entry<DynamicTable, Schema> upstream : behind.entrySet()) {
             if (upstream.getKey() == dynamicTable) {
                 continue;
             }
             final String qualified = upstream.getValue().getDatabaseName() + "." + upstream.getValue().getName() + "."
                 + upstream.getKey().getName();
-            noteRefreshInput(dynamicTable, inputs, "DYNAMIC_TABLE", qualified, upstream.getKey().partitions(), true);
+            final Map<Long, Long> looked = read == null ? null : read.of("DYNAMIC_TABLE", qualified);
+            noteRefreshInput(dynamicTable, inputs, "DYNAMIC_TABLE", qualified,
+                looked != null ? looked : upstream.getKey().partitions(), true);
             dependency = qualified;
-            dependencyTimestamp = upstream.getKey().getLastRefreshedTime();
+            dependencyTimestamp = read != null && read.keepsRefreshed(qualified) ? read.refreshedAt(qualified)
+                : upstream.getKey().getLastRefreshedTime();
         }
         final boolean noData = reinitReason == null && !first && inputs.isEmpty() && changed == null;
         final String action = reinitReason != null ? REINITIALIZE : noData ? "NO_DATA"
             : dynamicTable.refreshesFull() ? "FULL" : "INCREMENTAL";
         final DynamicTableRefreshRecord record = new DynamicTableRefreshRecord(home.getDatabaseName(),
             home.getName(), dynamicTable.getName(), dynamicTable.getTargetLag(), dynamicTable.getCreatedTime(),
-            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, Instant.now(),
+            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, notBefore(start),
             changed == null ? new long[5] : changed, noData ? null : dynamicTable.getWarehouse(),
             noData ? new ArrayList<DynamicTableRefreshInput>() : inputs, dependency, dependencyTimestamp);
-        catalog.getDynamicTableRefreshHistory().add(reinitReason == null ? record : record.reinitialized(reinitReason));
+        final DynamicTableRefreshRecord noted = reinitReason == null ? record : record.reinitialized(reinitReason);
+        catalog.getDynamicTableRefreshHistory().add(noted);
+        return noted;
     }
 
     /**
@@ -23860,35 +26598,54 @@ public class QueryExecutor implements ImportLocalizer {
      * @param code         the failure's code
      * @param message      the failure's message
      * @param reinitReason why the refresh reinitialized the table, or null when it did not
+     * @return the refresh's row of the history
      */
-    public void noteFailedDynamicTableRefresh(final Schema home, final DynamicTable dynamicTable,
-                                              final Instant start, final int code, final String message,
-                                              final String reinitReason) {
+    public DynamicTableRefreshRecord noteFailedDynamicTableRefresh(final Schema home,
+                                                                   final DynamicTable dynamicTable,
+                                                                   final Instant start, final int code,
+                                                                   final String message,
+                                                                   final String reinitReason) {
         final List<DynamicTableRefreshInput> inputs = reinitReason != null ? new ArrayList<DynamicTableRefreshInput>()
             : refreshInputs(home, dynamicTable, false);
         final String action = reinitReason != null ? REINITIALIZE
             : dynamicTable.refreshesFull() ? "FULL" : "INCREMENTAL";
         final DynamicTableRefreshRecord record = new DynamicTableRefreshRecord(home.getDatabaseName(),
             home.getName(), dynamicTable.getName(), dynamicTable.getTargetLag(), dynamicTable.getCreatedTime(),
-            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, Instant.now(), new long[5],
+            RefreshTriggers.current(), action, UUID.randomUUID().toString(), start, notBefore(start), new long[5],
             dynamicTable.getWarehouse(), inputs, null, null).failed(String.format(Locale.ROOT, "%06d", Integer.valueOf(code)),
             message);
-        catalog.getDynamicTableRefreshHistory().add(reinitReason == null ? record : record.reinitialized(reinitReason));
+        final DynamicTableRefreshRecord noted = reinitReason == null ? record : record.reinitialized(reinitReason);
+        catalog.getDynamicTableRefreshHistory().add(noted);
+        return noted;
     }
 
     /** The tables and views a refresh reads whose data changed since the last one, kept as read when {@code kept}. */
     private List<DynamicTableRefreshInput> refreshInputs(final Schema home, final DynamicTable dynamicTable,
                                                          final boolean kept) {
+        return refreshInputs(home, dynamicTable, kept, null);
+    }
+
+    /**
+     * {@link #refreshInputs(Schema, DynamicTable, boolean)} by the inputs' micro-partitions as a look found them,
+     * where one is given: the refresh is published later than it looked.
+     */
+    private List<DynamicTableRefreshInput> refreshInputs(final Schema home, final DynamicTable dynamicTable,
+                                                         final boolean kept, final DynamicTableInputsRead looked) {
         final List<DynamicTableRefreshInput> inputs = new ArrayList<>();
         for (final Table read : ChangeTrackedQuery.readTables(catalog, home.getDatabaseName(), home.getName(),
                 dynamicTable)) {
-            noteRefreshInput(dynamicTable, inputs, "TABLE", read.getQualifiedName(), tablePartitions(read), kept);
+            final Map<Long, Long> found = looked == null ? null : looked.of("TABLE", read.getQualifiedName());
+            noteRefreshInput(dynamicTable, inputs, "TABLE", read.getQualifiedName(),
+                found != null ? found : tablePartitions(read), kept);
         }
         for (final Map.Entry<String, List<Table>> view : ChangeTrackedQuery.readViews(catalog, home.getDatabaseName(),
                 home.getName(), dynamicTable).entrySet()) {
-            final Map<Long, Long> partitions = new LinkedHashMap<>();
-            for (final Table read : view.getValue()) {
-                partitions.putAll(tablePartitions(read));
+            Map<Long, Long> partitions = looked == null ? null : looked.of("VIEW", view.getKey());
+            if (partitions == null) {
+                partitions = new LinkedHashMap<>();
+                for (final Table read : view.getValue()) {
+                    partitions.putAll(tablePartitions(read));
+                }
             }
             noteRefreshInput(dynamicTable, inputs, "VIEW", view.getKey(), partitions, kept);
         }
@@ -23904,6 +26661,18 @@ public class QueryExecutor implements ImportLocalizer {
             tables.addAll(read);
         }
         return tables;
+    }
+
+    /**
+     * The clock's reading, or the given moment when the clock is still behind it. A refresh a replay of the write-ahead
+     * log runs again ends as it starts: when it ended first the log does not tell.
+     */
+    private static Instant notBefore(final Instant moment) {
+        if (StatementClock.isReplay()) {
+            return moment;
+        }
+        final Instant now = Instant.now();
+        return now.isBefore(moment) ? moment : now;
     }
 
     /**
@@ -23925,8 +26694,10 @@ public class QueryExecutor implements ImportLocalizer {
             if (!read.isChangeTracking()) {
                 final String message = SqlCompilationError.inline("Change tracking is not enabled or has been missing"
                     + " for the time range requested on table '" + read.getQualifiedName() + "'.");
-                noteFailedDynamicTableRefresh(home, dynamicTable, start, CHANGE_TRACKING_MISSING, message, reason);
+                final DynamicTableRefreshRecord noted = noteFailedDynamicTableRefresh(home, dynamicTable, start,
+                    CHANGE_TRACKING_MISSING, message, reason);
                 dynamicTable.setReinitRequested(true);
+                refreshLog.appendFailed(home, dynamicTable, noted);
                 throw DynamicTableRefreshFailure.refused(RefreshTriggers.current(), message);
             }
             return reason;
@@ -23983,15 +26754,112 @@ public class QueryExecutor implements ImportLocalizer {
         return partitions;
     }
 
-    /** Refreshes the dynamic tables a dynamic table reads, the ones they read first, each once. */
+    /**
+     * Refreshes the dynamic tables a dynamic table reads, the ones they read first, each once.
+     *
+     * <p>A table read by one that reads nothing else - a query of rows of one relation or of the first row of each
+     * key (see {@link DynamicTableDeltaRule}) - may compute with the engine let go: the table that reads it is then
+     * of that refresh alone, whatever other sessions write before it is refreshed in turn. A table read by a join,
+     * a set operation or any other query is refreshed holding the engine, so that everything the reading table
+     * reads is of one moment.
+     *
+     * @param aside how the statement lets the engine go for the refresh of {@code dynamicTable}, or null
+     */
     private void refreshUpstream(final Schema home, final DynamicTable dynamicTable,
-                                 final Set<DynamicTable> refreshed) {
-        for (final Map.Entry<DynamicTable, Schema> upstream : upstreamOf(home, dynamicTable).entrySet()) {
-            if (upstream.getKey() != dynamicTable && refreshed.add(upstream.getKey())) {
-                refreshUpstream(upstream.getValue(), upstream.getKey(), refreshed);
-                refreshDynamicTableNow(upstream.getValue(), upstream.getKey());
+                                 final Set<DynamicTable> refreshed, final RefreshAside aside) {
+        final SharedRefreshHolds shared = aside == null ? null : aside.shared();
+        final RefreshAside below;
+        final Map<DynamicTable, Schema> behind;
+        if (shared != null) {
+            // What the table reads is found sharing the data, as a look is taken: nothing of the catalog moves.
+            shared.shareData();
+        }
+        try {
+            below = aside != null && readsOneRelation(home, dynamicTable) ? aside : null;
+            behind = new LinkedHashMap<>(upstreamRead(home, dynamicTable));
+        } finally {
+            if (shared != null) {
+                shared.unshareData();
             }
         }
+        for (final Map.Entry<DynamicTable, Schema> upstream : behind.entrySet()) {
+            if (upstream.getKey() != dynamicTable && refreshed.add(upstream.getKey())) {
+                // Where the statement shares the engine, a table read that reads more than one relation itself
+                // is refreshed, with what it reads, holding all of the data (see refreshedWithUpstream).
+                final SharedRefreshHolds sharing = below == null ? null : below.shared();
+                final boolean holdsAll = sharing != null && !readsOneRelationSharing(upstream.getValue(),
+                    upstream.getKey(), sharing);
+                final RefreshAside its = holdsAll ? null : below;
+                if (holdsAll) {
+                    sharing.takeAllData();
+                }
+                try {
+                    refreshUpstream(upstream.getValue(), upstream.getKey(), refreshed, its);
+                    refreshDynamicTableNow(upstream.getValue(), upstream.getKey(), its);
+                } finally {
+                    if (holdsAll) {
+                        sharing.releaseAllData();
+                    }
+                }
+            }
+        }
+    }
+
+    /** {@link #readsOneRelation} asked sharing the data, by a statement that shares the engine. */
+    private boolean readsOneRelationSharing(final Schema home, final DynamicTable dynamicTable,
+                                            final SharedRefreshHolds shared) {
+        shared.shareData();
+        try {
+            return readsOneRelation(home, dynamicTable);
+        } finally {
+            shared.unshareData();
+        }
+    }
+
+    /** Whether a dynamic table's query reads one relation and nothing beside it, as the delta rule judges it. */
+    private boolean readsOneRelation(final Schema home, final DynamicTable dynamicTable) {
+        try {
+            final List<DeltaRefreshShape> shapes = new ArrayList<>(1);
+            DynamicTableDeltaRule.judge(catalog, functionRegistry, home.getDatabaseName(), home.getName(),
+                dynamicTable, refreshDefinitions(home, dynamicTable), shapes);
+            return !shapes.isEmpty();
+        } catch (final RuntimeException unjudged) {
+            return false;
+        }
+    }
+
+    /**
+     * The dynamic tables a dynamic table's query reads: the ones its last refresh found where everything the query
+     * names is defined as that refresh read it (see {@link RepeatableRefreshQuery}), else found by planning it.
+     */
+    private Map<DynamicTable, Schema> upstreamRead(final Schema home, final DynamicTable dynamicTable) {
+        final String read = dynamicTable.getRefreshDefinitions();
+        final Map<DynamicTable, Schema> kept = read == null ? null : dynamicTable.getUpstreamRead();
+        return kept != null && stillHeld(kept) && read.equals(refreshDefinitions(home, dynamicTable)) ? kept
+            : upstreamOf(home, dynamicTable);
+    }
+
+    /** Whether each dynamic table of a kept set is the one its schema holds under its name still. */
+    private boolean stillHeld(final Map<DynamicTable, Schema> kept) {
+        try {
+            for (final Map.Entry<DynamicTable, Schema> held : kept.entrySet()) {
+                final Database database = catalog.databaseExact(held.getValue().getDatabaseName());
+                final Schema schema = database == null ? null : database.schemaExact(held.getValue().getName());
+                if (schema != held.getValue() || !schema.hasDynamicTable(held.getKey().getName())
+                        || schema.getDynamicTable(held.getKey().getName()) != held.getKey()) {
+                    return false;
+                }
+            }
+            return true;
+        } catch (final RuntimeException gone) {
+            return false;
+        }
+    }
+
+    /** What an incremental dynamic table's query reads beside its inputs' rows now, or null for any other table. */
+    private String refreshDefinitions(final Schema home, final DynamicTable dynamicTable) {
+        return dynamicTable.refreshesFull() ? null : RepeatableRefreshQuery.definitions(catalog, functionRegistry,
+            storageEngine, home.getDatabaseName(), home.getName(), dynamicTable);
     }
 
     /** The dynamic tables a dynamic table's query reads, found by planning it, with the schemas they live in. */
@@ -24018,79 +26886,882 @@ public class QueryExecutor implements ImportLocalizer {
      * now, and a stream on it records what changed. A dynamic table its query reads that never refreshed is
      * refreshed first (live-verified).
      *
+     * <p>A refresh is three steps. It <em>looks</em> ({@link #lookAtRefresh}): whether anything the table reads
+     * changed, and whether the table follows the change of its input or reads its query whole. It
+     * <em>computes</em> ({@link #computeRefresh}): the rows the table will hold and what that changes, from the
+     * table's and its inputs' rows, changing nothing. It <em>publishes</em> ({@link #publishRefresh}): the rows are
+     * put in place and the refresh recorded.
+     *
      * @param home         the schema the table lives in
      * @param dynamicTable the dynamic table
      * @return the rows inserted, copied and deleted, in that order; null when nothing changed
      */
     public long[] refreshDynamicTableNow(final Schema home, final DynamicTable dynamicTable) {
+        return refreshDynamicTableNow(home, dynamicTable, null);
+    }
+
+    /**
+     * {@link #refreshDynamicTableNow(Schema, DynamicTable)} that may let the engine go while it computes.
+     *
+     * <p>A refresh that follows the change of its input computes from what its look took and nothing else: the
+     * input's rows as they stood, the table's last refresh, what the table kept for it. Where the statement can
+     * give the engine up ({@code aside}), the refresh looks holding it, lets it go, computes, and takes it again
+     * to publish - after it has made sure that what it computed from still stands (see {@link #lapseOf}). Rows the
+     * input takes meanwhile are not of this refresh: it is of the input as the look found it, the next one starts
+     * there, and the table's data is as of the look. A computation that does not stand, or that failed, is
+     * discarded and the refresh is looked at again; after {@link #BESIDE_ATTEMPTS} of them it computes holding
+     * the engine, as every other refresh does, so that it ends whatever the other sessions do.
+     *
+     * @param aside how the statement lets the engine go, or null where the refresh keeps it
+     */
+    private long[] refreshDynamicTableNow(final Schema home, final DynamicTable dynamicTable,
+                                          final RefreshAside aside) {
+        if (aside != null && aside.shared() != null) {
+            final boolean outer = beginDynamicTableRefresh();
+            try {
+                return refreshSharing(home, dynamicTable, aside);
+            } finally {
+                endDynamicTableRefresh(outer);
+            }
+        }
+        // A statement that shares the engine and has no way to take less for this table holds all of the data
+        // for its refresh.
+        final SharedRefreshHolds shared = aside == null ? SharedRefresh.holds() : null;
+        final boolean holdsAll = shared != null && !shared.holdsAllData();
+        if (holdsAll) {
+            shared.takeAllData();
+        }
+        try {
+            return refreshHolding(home, dynamicTable, aside);
+        } finally {
+            if (holdsAll) {
+                shared.releaseAllData();
+            }
+        }
+    }
+
+    /**
+     * A refresh by a statement that shares the engine (see {@link SharedRefreshHolds}), of a table that reads one
+     * relation alone. The table's turn is taken first: one refresh of it looks, computes and publishes at a time
+     * among those that share the engine. The look shares the data - nothing of the catalog moves, and no statement
+     * applies to a table the look reads from its first read of it - and takes what the publication will tell of
+     * the inputs. A refresh that follows the change of its input then computes holding nothing, the engine
+     * neither. The publication shares the data and holds alone the rows of the dynamic table and of the streams on
+     * it: a query that holds the data waits for it, and one that reads without holding the data finds the table's
+     * count of publications moved and reads again, so neither reads a refresh in part. What the computation relied
+     * on is checked holding those rows (see {@link #lapseOf}). A refresh that reads its whole query - and one that
+     * must reinitialize the table, or is checked against its whole query - holds all of the data alone from its
+     * look to its publication.
+     */
+    private long[] refreshSharing(final Schema home, final DynamicTable dynamicTable, final RefreshAside aside) {
+        final SharedRefreshHolds shared = aside.shared();
+        // The name the statement found the table by, which a statement that swaps it for another changes.
+        final String named = aside.isRefreshOf(dynamicTable) ? aside.named() : dynamicTable.getName();
+        int beside = 0;
+        while (true) {
+            final DynamicTableBesideListener listener = besideListener;
+            final DynamicTableComputing turn = dynamicTable.tryBeginComputing();
+            if (turn == null) {
+                // Another refresh of the table has its turn: this one waits for it holding nothing, and looks at
+                // what it left.
+                final DynamicTableComputing inFlight = dynamicTable.computing();
+                aside.letGo();
+                try {
+                    if (listener != null) {
+                        listener.waiting(home.getDatabaseName(), home.getName(), named);
+                    }
+                    if (inFlight != null) {
+                        inFlight.awaitEnd();
+                    }
+                } finally {
+                    aside.takeBack();
+                }
+                continue;
+            }
+            try {
+                DynamicTableRefreshLook look = null;
+                boolean whole;
+                final long lookedFrom = System.nanoTime();
+                shared.shareData();
+                try {
+                    if (!holdsStill(home, dynamicTable, named)) {
+                        throw new DynamicTableRefreshRestart("the table was dropped, replaced or moved");
+                    }
+                    if (aside.isScheduledRefreshOf(dynamicTable) && dynamicTable.isSuspended()) {
+                        // The schedule refreshes no suspended table: a later round takes it once it is resumed.
+                        return null;
+                    }
+                    // The tables it reads are read whole: the rows, the partitions and the data timestamp of
+                    // each are one refresh's from here to the end of the look.
+                    for (final DynamicTable read : upstreamRead(home, dynamicTable).keySet()) {
+                        if (read != dynamicTable) {
+                            RowReads.reading(read);
+                        }
+                    }
+                    // After as many looks that did not stand as a refresh computes beside, it holds all of the
+                    // data, so that it ends whatever the other sessions do.
+                    whole = dynamicTable.isReinitRequested() || inputReplaced(home, dynamicTable)
+                        || beside >= BESIDE_ATTEMPTS;
+                    if (!whole) {
+                        look = lookAtRefresh(home, dynamicTable, true);
+                        look.named = named;
+                        // Other sessions' statements commit while this one runs: the data is as of the look.
+                        look.dataTime = look.start.truncatedTo(ChronoUnit.MILLIS);
+                        final boolean keeps = look.unchanged != null && look.keepsRows;
+                        final boolean follows = look.byChange() && look.unchanged == null;
+                        whole = !keeps && !follows;
+                        if (!whole) {
+                            look.inputsRead = inputsRead(home, dynamicTable);
+                        }
+                    }
+                } finally {
+                    shared.unshareData();
+                }
+                if (whole) {
+                    shared.takeAllData();
+                    try {
+                        return refreshHolding(home, dynamicTable, null);
+                    } finally {
+                        shared.releaseAllData();
+                    }
+                }
+                look.lookNanos = System.nanoTime() - lookedFrom;
+                DynamicTableRefreshComputed computed = null;
+                if (look.unchanged == null) {
+                    beside++;
+                    computed = computedBeside(home, dynamicTable, look, aside);
+                }
+                if (look.lapse == null) {
+                    if (look.unchanged == null && !holdsStill(home, dynamicTable, named)) {
+                        // Found before the table's rows are taken: the catalog is read holding none.
+                        dynamicTable.noteComputedBeside(false);
+                        if (listener != null) {
+                            listener.discarded(home.getDatabaseName(), home.getName(), named,
+                                "the table was dropped, replaced or moved");
+                        }
+                        throw new DynamicTableRefreshRestart("the table was dropped, replaced or moved");
+                    }
+                    // A refresh that is checked against its whole query is checked, and published, holding all
+                    // of the data: the whole query answers from the rows as they stand.
+                    final boolean verifies = computed != null && engineConfig != null
+                        && engineConfig.isVerifyDynamicTableDelta();
+                    if (verifies) {
+                        shared.takeAllData();
+                    } else {
+                        takeToPublish(home, dynamicTable, shared);
+                    }
+                    try {
+                        final long heldFrom = System.nanoTime();
+                        if (look.unchanged == null) {
+                            look.waitNanos += heldFrom - look.heldAgainAt;
+                            if (verifies && inputsWrittenSince(look)) {
+                                look.lapse = "an input was written meanwhile, and the refresh is checked against its"
+                                    + " whole query";
+                                look.lapseHolds = true;
+                            } else {
+                                look.lapse = lapseOf(home, dynamicTable, look);
+                            }
+                            if (verifies && look.lapse == null) {
+                                verifyByWholeQuery(home, dynamicTable, computed);
+                            }
+                        } else if (!holdsStill(home, dynamicTable, named)) {
+                            throw new DynamicTableRefreshRestart("the table was dropped, replaced or moved");
+                        } else if (dynamicTable.lastRefresh() != look.unchanged
+                                || !DynamicTableRefreshRecorder.inStep(dynamicTable, look.unchanged)) {
+                            look.lapse = "the table was refreshed meanwhile";
+                        }
+                        if (look.lapse == null && aside.isScheduledRefreshOf(dynamicTable)
+                                && dynamicTable.isSuspended()) {
+                            if (computed != null) {
+                                dynamicTable.noteComputedBeside(false);
+                                if (listener != null) {
+                                    listener.discarded(home.getDatabaseName(), home.getName(), named,
+                                        "the table was suspended meanwhile");
+                                }
+                            }
+                            return null;
+                        }
+                        if (look.lapse == null) {
+                            look.computedBeside = computed != null;
+                            if (computed != null && listener != null) {
+                                listener.published(home.getDatabaseName(), home.getName(), named);
+                            }
+                            final long[] changed = publishRefresh(home, dynamicTable, look, computed);
+                            if (computed != null && BESIDE_LOG.isDebugEnabled()) {
+                                BESIDE_LOG.debug("Dynamic table {}.{}.{}: shared the data {} ms to look, computed {} ms"
+                                    + " holding nothing, waited {} ms for its rows, held them {} ms to publish;"
+                                    + " {} input rows read", home.getDatabaseName(), home.getName(),
+                                    dynamicTable.getName(), Long.valueOf(look.lookNanos / NANOS_PER_MILLI),
+                                    Long.valueOf(look.computeNanos / NANOS_PER_MILLI),
+                                    Long.valueOf(look.waitNanos / NANOS_PER_MILLI),
+                                    Long.valueOf((System.nanoTime() - heldFrom) / NANOS_PER_MILLI),
+                                    Long.valueOf(look.rowsRead));
+                            }
+                            return changed;
+                        }
+                    } catch (final DynamicTableRefreshRestart changed) {
+                        if (computed != null) {
+                            dynamicTable.noteComputedBeside(false);
+                            if (listener != null) {
+                                listener.discarded(home.getDatabaseName(), home.getName(), named,
+                                    changed.getMessage());
+                            }
+                        }
+                        throw changed;
+                    } finally {
+                        if (verifies) {
+                            shared.releaseAllData();
+                        } else {
+                            shared.published();
+                        }
+                    }
+                }
+                // What was computed, or looked at, does not stand: the refresh is looked at again.
+                if (look.unchanged != null) {
+                    beside++;
+                } else {
+                    dynamicTable.noteComputedBeside(false);
+                    logger.debug("Dynamic table {}.{}.{}: what its refresh computed is discarded: {}",
+                        home.getDatabaseName(), home.getName(), dynamicTable.getName(), look.lapse);
+                    if (listener != null) {
+                        listener.discarded(home.getDatabaseName(), home.getName(), named, look.lapse);
+                    }
+                }
+                if (look.lapseHolds) {
+                    beside = BESIDE_ATTEMPTS;
+                }
+            } finally {
+                dynamicTable.endComputing(turn);
+            }
+        }
+    }
+
+    /**
+     * Shares the data and takes alone the rows of what a publication writes: the dynamic table and the streams on
+     * it. A stream made on the table while the thread waited is taken with a second look.
+     */
+    private void takeToPublish(final Schema home, final DynamicTable dynamicTable, final SharedRefreshHolds shared) {
+        final String qualified = home.getDatabaseName() + "." + home.getName() + "." + dynamicTable.getName();
+        while (true) {
+            final Set<RowsLocked> written = publicationWrites(dynamicTable, qualified);
+            shared.takeToPublish(written);
+            if (shared.holdsAllData() || written.equals(publicationWrites(dynamicTable, qualified))) {
+                return;
+            }
+            shared.published();
+        }
+    }
+
+    private Set<RowsLocked> publicationWrites(final DynamicTable dynamicTable, final String qualified) {
+        final Set<RowsLocked> written = Collections.newSetFromMap(new IdentityHashMap<RowsLocked, Boolean>());
+        written.add(dynamicTable);
+        if (streamManager != null) {
+            written.addAll(streamManager.streamsOver(StreamSourceType.DYNAMIC_TABLE, qualified));
+        }
+        return written;
+    }
+
+    /**
+     * A refresh under what the statement holds, which keeps other statements out for all of it: the engine alone,
+     * or all of the data alone - but for a computation that lets the engine go ({@code aside}).
+     */
+    private long[] refreshHolding(final Schema home, final DynamicTable dynamicTable, final RefreshAside aside) {
         final boolean outer = beginDynamicTableRefresh();
         try {
-            final Instant start = Instant.now();
-            final String reinitReason = reinitialization(home, dynamicTable, start);
-            final DynamicTableRefresh unchanged = reinitReason == null ? unchangedFullRefresh(home, dynamicTable)
-                : null;
-            final List<Row> refreshed;
-            try {
-                refreshed = unchanged != null ? refreshedRows(dynamicTable, -1)
-                    : dynamicTableRows(home, dynamicTable);
-            } catch (final RuntimeException failed) {
-                if (!DmlWriteTarget.isRowTimeFailure(failed)) {
-                    throw failed;
+            // The name the statement found the table by, which a statement that swaps it for another changes.
+            final String named = aside != null && aside.isRefreshOf(dynamicTable) ? aside.named()
+                : dynamicTable.getName();
+            int beside = 0;
+            while (true) {
+                if (aside != null && aside.hasSteppedAside()) {
+                    // Other sessions' statements ran since the statement began.
+                    if (!holdsStill(home, dynamicTable, named)) {
+                        throw new DynamicTableRefreshRestart("the table was dropped, replaced or moved");
+                    }
+                    if (aside.isScheduledRefreshOf(dynamicTable) && dynamicTable.isSuspended()) {
+                        // The schedule refreshes no suspended table: a later round takes it once it is resumed.
+                        logger.debug("Dynamic table {}.{}.{} was suspended while its scheduled refresh computed",
+                            home.getDatabaseName(), home.getName(), dynamicTable.getName());
+                        return null;
+                    }
                 }
-                // A value that faults fails the refresh: the history records it, and the table keeps its rows.
-                noteFailedDynamicTableRefresh(home, dynamicTable, start, FailureCode.of(failed).code(),
-                    failed.getMessage(), reinitReason);
-                throw DynamicTableRefreshFailure.refused(RefreshTriggers.current(), failed.getMessage());
+                final DynamicTableComputing inFlight = dynamicTable.computing();
+                if (inFlight != null && aside != null) {
+                    // Another refresh of the table computes: this one waits for it holding nothing, and reads
+                    // what it left.
+                    aside.letGo();
+                    try {
+                        final DynamicTableBesideListener listener = besideListener;
+                        if (listener != null) {
+                            listener.waiting(home.getDatabaseName(), home.getName(), named);
+                        }
+                        inFlight.awaitEnd();
+                    } finally {
+                        aside.takeBack();
+                    }
+                    continue;
+                }
+                final long lookedFrom = System.nanoTime();
+                final DynamicTableRefreshLook look = lookAtRefresh(home, dynamicTable,
+                    aside != null && beside < BESIDE_ATTEMPTS);
+                look.named = named;
+                // The table's data is as of the look: the statement's instant, while no other session's
+                // statement ran since the statement began; else the look's own, in the statement clock's
+                // resolution.
+                look.dataTime = aside != null && aside.hasSteppedAside()
+                    ? look.start.truncatedTo(ChronoUnit.MILLIS) : StatementClock.instant();
+                final boolean computesBeside = aside != null && beside < BESIDE_ATTEMPTS && look.byChange()
+                    && look.unchanged == null;
+                final DynamicTableRefreshComputed computed;
+                if (computesBeside) {
+                    beside++;
+                    look.lookNanos = System.nanoTime() - lookedFrom;
+                    computed = computedBeside(home, dynamicTable, look, aside);
+                    final DynamicTableBesideListener listener = besideListener;
+                    if (look.lapse == null) {
+                        try {
+                            look.lapse = lapseOf(home, dynamicTable, look);
+                        } catch (final DynamicTableRefreshRestart changed) {
+                            dynamicTable.noteComputedBeside(false);
+                            if (listener != null) {
+                                listener.discarded(home.getDatabaseName(), home.getName(), named,
+                                    changed.getMessage());
+                            }
+                            throw changed;
+                        }
+                    }
+                    if (look.lapse == null && aside.isScheduledRefreshOf(dynamicTable)
+                            && dynamicTable.isSuspended()) {
+                        // The schedule refreshes no suspended table: a later round takes it once it is resumed.
+                        dynamicTable.noteComputedBeside(false);
+                        if (listener != null) {
+                            listener.discarded(home.getDatabaseName(), home.getName(), named,
+                                "the table was suspended meanwhile");
+                        }
+                        return null;
+                    }
+                    if (look.lapse != null) {
+                        dynamicTable.noteComputedBeside(false);
+                        logger.debug("Dynamic table {}.{}.{}: what its refresh computed is discarded: {}",
+                            home.getDatabaseName(), home.getName(), dynamicTable.getName(), look.lapse);
+                        if (listener != null) {
+                            listener.discarded(home.getDatabaseName(), home.getName(), named,
+                                look.lapse);
+                        }
+                        if (look.lapseHolds) {
+                            beside = BESIDE_ATTEMPTS;
+                        }
+                        continue;
+                    }
+                    look.computedBeside = true;
+                    if (listener != null) {
+                        listener.published(home.getDatabaseName(), home.getName(), named);
+                    }
+                } else {
+                    try {
+                        computed = computeRefresh(home, dynamicTable, look);
+                    } catch (final RuntimeException failed) {
+                        if (!DmlWriteTarget.isRowTimeFailure(failed)) {
+                            throw failed;
+                        }
+                        // A value that faults fails the refresh: the history records it, and the table keeps its
+                        // rows.
+                        refreshLog.appendFailed(home, dynamicTable, noteFailedDynamicTableRefresh(home, dynamicTable,
+                            look.start, FailureCode.of(failed).code(), failed.getMessage(), look.reinitReason));
+                        throw DynamicTableRefreshFailure.refused(RefreshTriggers.current(), failed.getMessage());
+                    }
+                    if (refreshLog.isLogging()) {
+                        look.logged = loggedLook(home, dynamicTable);
+                        if (computed != null && aside != null && beside < BESIDE_ATTEMPTS && look.reinitReason == null
+                                && DynamicTableChangeRecord.rowsWritten(computed) >= ROWS_WRITTEN_BESIDE) {
+                            // Tried once: where it does not stand the refresh is computed, and written out, holding
+                            // the engine.
+                            beside = BESIDE_ATTEMPTS;
+                            if (!writtenOutBeside(home, dynamicTable, look, computed, aside)) {
+                                continue;
+                            }
+                            if (aside.isScheduledRefreshOf(dynamicTable) && dynamicTable.isSuspended()) {
+                                return null;
+                            }
+                        } else if (computed != null) {
+                            refreshLog.keep(computed);
+                        }
+                    }
+                }
+                final long[] changed = publishRefresh(home, dynamicTable, look, computed);
+                if (look.computedBeside && BESIDE_LOG.isDebugEnabled()) {
+                    BESIDE_LOG.debug("Dynamic table {}.{}.{}: held the engine {} ms to look, computed {} ms holding"
+                        + " nothing, waited {} ms for the engine, held it {} ms to publish; {} input rows read",
+                        home.getDatabaseName(), home.getName(), dynamicTable.getName(),
+                        Long.valueOf(look.lookNanos / NANOS_PER_MILLI),
+                        Long.valueOf(look.computeNanos / NANOS_PER_MILLI),
+                        Long.valueOf(look.waitNanos / NANOS_PER_MILLI),
+                        Long.valueOf((System.nanoTime() - look.heldAgainAt) / NANOS_PER_MILLI),
+                        Long.valueOf(look.rowsRead));
+                }
+                return changed;
             }
-            dynamicTable.setLastRefreshedTime(StatementClock.instant());
-            final int heldBefore = dynamicTable.getRefreshImage() == null ? 0 : dynamicTable.getRefreshImage().size();
-            long[] changed = recordDynamicTableRefresh(dynamicTable, refreshed, unchanged == null
-                ? identifiedDynamicTableRows(home, dynamicTable)
-                : unchanged.getRowIds() == null ? null : identifiedRefreshRows(unchanged));
-            if (reinitReason != null) {
-                // A reinitialization replaces every row the table held (live-verified).
-                changed = new long[] {refreshed.size(), 0, heldBefore, refreshed.isEmpty() ? 0 : 1,
-                    heldBefore == 0 ? 0 : 1};
-            }
-            noteDynamicTableRefresh(home, dynamicTable, changed, start, false, reinitReason);
-            dynamicTable.setReinitRequested(false);
-            final DynamicTableRefresh left = dynamicTable.lastRefresh();
-            final String qualified = home.getDatabaseName() + "." + home.getName() + "." + dynamicTable.getName();
-            if (streamManager != null && left != null && !streamManager.streamsOver(home.getDatabaseName(),
-                    StreamSourceType.DYNAMIC_TABLE, qualified).isEmpty()) {
-                streamManager.trackDynamicTableRefresh(home.getDatabaseName(), qualified, left.getRows(),
-                    left.getRowIds());
-            }
-            return changed;
         } finally {
             endDynamicTableRefresh(outer);
         }
     }
 
     /**
-     * The last refresh of a dynamic table that refreshes in FULL, where nothing it reads changed since: the refresh
-     * finds no new data and the table keeps its rows as they are, a function whose value moves included
-     * (live-verified). Null where the table must read its query again.
+     * Computes a refresh by change with the engine let go, and takes the engine again. The table carries the
+     * computation meanwhile (see {@link DynamicTable#computing()}). The thread may read no table's rows as they
+     * stand while it computes: it computes from the rows its look took, and a read of any other is refused (see
+     * {@link StatementReadSet#forbidLiveRows}).
+     *
+     * @return what the refresh will leave, or null where the look says why it is discarded
+     */
+    private DynamicTableRefreshComputed computedBeside(final Schema home, final DynamicTable dynamicTable,
+                                                       final DynamicTableRefreshLook look,
+                                                       final RefreshAside aside) {
+        // A statement that shares the engine took the table's turn and the inputs' partitions as it looked.
+        final boolean sharing = aside.shared() != null;
+        if (!sharing) {
+            look.inputsRead = inputsRead(home, dynamicTable);
+        }
+        if (refreshLog.isLogging()) {
+            look.logged = loggedLook(home, dynamicTable);
+        }
+        final DynamicTableComputing computing = sharing ? null : dynamicTable.beginComputing();
+        DynamicTableRefreshComputed computed = null;
+        RuntimeException failed = null;
+        boolean reachedLiveRows = false;
+        aside.letGo();
+        final long computedFrom = System.nanoTime();
+        try {
+            final Object readSet = StatementReadSet.forbidLiveRows();
+            try {
+                final DynamicTableBesideListener listener = besideListener;
+                if (listener != null) {
+                    listener.computing(home.getDatabaseName(), home.getName(), dynamicTable.getName());
+                }
+                computed = deltaRefresher.computed(home, dynamicTable, look);
+                if (computed != null && refreshLog.isLogging()) {
+                    // Written out holding nothing: the publication then has a short record to log.
+                    refreshLog.keep(computed);
+                }
+            } catch (final RuntimeException failure) {
+                failed = failure;
+            } finally {
+                reachedLiveRows = StatementReadSet.allowLiveRows(readSet);
+            }
+        } finally {
+            final long computedTo = System.nanoTime();
+            aside.takeBack();
+            if (computing != null) {
+                dynamicTable.endComputing(computing);
+            }
+            look.computeNanos = computedTo - computedFrom;
+            look.heldAgainAt = System.nanoTime();
+            look.waitNanos = look.heldAgainAt - computedTo;
+        }
+        // A statement canceled while it computed ends here, as one canceled while it holds the engine does.
+        StatementCancellation.check();
+        if (failed != null || reachedLiveRows) {
+            // Computed again holding the engine, where the refresh answers or fails in its own words.
+            look.lapse = failed != null ? "the computation failed: " + failed.getMessage()
+                : "the computation reached a table's rows as they stand";
+            look.lapseHolds = true;
+            return null;
+        }
+        if (computed == null) {
+            look.lapse = look.wholeBecause;
+            look.lapseHolds = true;
+            return null;
+        }
+        if (!sharing && engineConfig.isVerifyDynamicTableDelta()) {
+            // The whole query answers from the rows as they stand now, which are the rows computed from only
+            // while no input was written since the look.
+            if (inputsWrittenSince(look)) {
+                look.lapse = "an input was written meanwhile, and the refresh is checked against its whole query";
+                look.lapseHolds = true;
+                return null;
+            }
+            if (lapseOf(home, dynamicTable, look) == null) {
+                verifyByWholeQuery(home, dynamicTable, computed);
+            }
+        }
+        return computed;
+    }
+
+    /**
+     * Writes out what a refresh by the whole query computed, for the write-ahead log, with the engine let go: the
+     * query answered holding the engine, and what it answered changes no more. The refresh stands if no other was
+     * published meanwhile and no table it read was replaced; rows its inputs took are the next refresh's, as for a
+     * refresh that computes with the engine let go.
+     *
+     * @return false where the refresh does not stand, and is to be looked at again
+     */
+    private boolean writtenOutBeside(final Schema home, final DynamicTable dynamicTable,
+                                     final DynamicTableRefreshLook look, final DynamicTableRefreshComputed computed,
+                                     final RefreshAside aside) {
+        look.inputsRead = inputsRead(home, dynamicTable);
+        final List<Table> read = baseTablesRead(home, dynamicTable);
+        final DynamicTableRefresh last = dynamicTable.lastRefresh();
+        final List<List<Object>> image = dynamicTable.getRefreshImage();
+        final DynamicTableBesideListener listener = besideListener;
+        final DynamicTableComputing computing = dynamicTable.beginComputing();
+        aside.letGo();
+        try {
+            if (listener != null) {
+                listener.computing(home.getDatabaseName(), home.getName(), dynamicTable.getName());
+            }
+            refreshLog.keep(computed);
+        } finally {
+            aside.takeBack();
+            dynamicTable.endComputing(computing);
+        }
+        StatementCancellation.check();
+        if (!holdsStill(home, dynamicTable, look.named)) {
+            throw new DynamicTableRefreshRestart("the table was dropped, replaced or moved");
+        }
+        final List<Table> stands = baseTablesRead(home, dynamicTable);
+        boolean same = stands.size() == read.size();
+        for (int i = 0; same && i < read.size(); i++) {
+            same = stands.get(i) == read.get(i);
+        }
+        final String lapse = !same ? "a table the query reads was replaced"
+            : dynamicTable.lastRefresh() != last || dynamicTable.getRefreshImage() != image
+            ? "the table was refreshed meanwhile" : null;
+        if (listener != null) {
+            if (lapse == null) {
+                listener.published(home.getDatabaseName(), home.getName(), look.named);
+            } else {
+                listener.discarded(home.getDatabaseName(), home.getName(), look.named, lapse);
+            }
+        }
+        if (!same) {
+            // What is refreshed before the table may have changed with it.
+            throw new DynamicTableRefreshRestart(lapse);
+        }
+        return lapse == null;
+    }
+
+    /** Notes where a refresh the write-ahead log will keep reads its inputs. */
+    private LoggedRefreshLook loggedLook(final Schema home, final DynamicTable dynamicTable) {
+        return refreshLog.look(ChangeTrackedQuery.readTables(catalog, home.getDatabaseName(), home.getName(),
+            dynamicTable), ChangeTrackedQuery.readViews(catalog, home.getDatabaseName(), home.getName(), dynamicTable),
+            upstreamRead(home, dynamicTable), dynamicTable);
+    }
+
+    /** Whether a row of the input a refresh by change computed from was written since the refresh looked. */
+    private boolean inputsWrittenSince(final DynamicTableRefreshLook look) {
+        if (look.shape.upstream != null) {
+            return look.shape.upstream.lastRefresh() != look.upstreamNow;
+        }
+        final String name = look.shape.table.getQualifiedName();
+        if (name == null || !storageEngine.hasTable(name)) {
+            return true;
+        }
+        final TableStorage storage = storageEngine.getTableStorage(name);
+        return !look.tableNow.isOf(storage) || storage.writeCount() != look.inputWrites;
+    }
+
+    /**
+     * Why what a refresh computed with the engine let go does not stand now that the engine is held again, or null
+     * where it does: the table is the one looked at, with the rows and the kept state looked at - no other refresh
+     * of it was published - no input was replaced, its query reads the definitions, the relation and under the
+     * session parameters it was computed with, and the refresh may still read what it reads.
+     */
+    private String lapseOf(final Schema home, final DynamicTable dynamicTable, final DynamicTableRefreshLook look) {
+        if (!holdsStill(home, dynamicTable, look.named)) {
+            throw new DynamicTableRefreshRestart("the table was dropped, replaced or moved");
+        }
+        if (dynamicTable.isReinitRequested() || inputReplaced(home, dynamicTable)) {
+            return "a table the query reads was replaced";
+        }
+        final String definitions = refreshDefinitions(home, dynamicTable);
+        final String lapse = deltaRefresher.lapse(home, dynamicTable, look, definitions, refreshSession());
+        if (lapse != null) {
+            if (definitions == null || !definitions.equals(look.definitions)) {
+                // What the query reads changed, and with it what is refreshed before the table.
+                throw new DynamicTableRefreshRestart(lapse);
+            }
+            return lapse;
+        }
+        return inputsReadable(home, dynamicTable) ? null
+            : "the refresh may not read every relation the query names";
+    }
+
+    /** Whether the catalog holds a dynamic table still, under the name and in the schema it was found in. */
+    private boolean holdsStill(final Schema home, final DynamicTable dynamicTable, final String named) {
+        try {
+            final Database database = catalog.databaseExact(home.getDatabaseName());
+            final Schema schema = database == null ? null : database.schemaExact(home.getName());
+            return schema == home && named.equals(dynamicTable.getName()) && schema.hasDynamicTable(named)
+                && schema.getDynamicTable(named) == dynamicTable;
+        } catch (final RuntimeException gone) {
+            return false;
+        }
+    }
+
+    /** Whether a base table the query reads is no longer the one the table's last refresh read. */
+    private boolean inputReplaced(final Schema home, final DynamicTable dynamicTable) {
+        for (final Table read : baseTablesRead(home, dynamicTable)) {
+            final Instant kept = dynamicTable.getInputCreatedTime(read.getQualifiedName());
+            if (kept != null && !kept.equals(read.getCreatedTime())) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The micro-partitions of everything a dynamic table's query reads as they stand: what a refresh that publishes
+     * later than it looks counts as read (see {@link DynamicTableInputsRead}).
+     */
+    private DynamicTableInputsRead inputsRead(final Schema home, final DynamicTable dynamicTable) {
+        final DynamicTableInputsRead read = new DynamicTableInputsRead();
+        for (final Table table : ChangeTrackedQuery.readTables(catalog, home.getDatabaseName(), home.getName(),
+                dynamicTable)) {
+            read.keep("TABLE", table.getQualifiedName(), tablePartitions(table));
+        }
+        for (final Map.Entry<String, List<Table>> view : ChangeTrackedQuery.readViews(catalog, home.getDatabaseName(),
+                home.getName(), dynamicTable).entrySet()) {
+            final Map<Long, Long> partitions = new LinkedHashMap<>();
+            for (final Table table : view.getValue()) {
+                partitions.putAll(tablePartitions(table));
+            }
+            read.keep("VIEW", view.getKey(), partitions);
+        }
+        final Map<DynamicTable, Schema> behind = upstreamRead(home, dynamicTable);
+        for (final Map.Entry<DynamicTable, Schema> upstream : behind.entrySet()) {
+            if (upstream.getKey() != dynamicTable) {
+                final String qualified = upstream.getValue().getDatabaseName() + "." + upstream.getValue().getName()
+                    + "." + upstream.getKey().getName();
+                // A table read is read whole: its rows, its partitions and its data timestamp are one refresh's.
+                RowReads.reading(upstream.getKey());
+                read.keep("DYNAMIC_TABLE", qualified, upstream.getKey().partitions());
+                read.keepRefreshed(qualified, upstream.getKey().getLastRefreshedTime());
+            }
+        }
+        // What the publication records beside the inputs' partitions, as the catalog stands now: the publication
+        // checks that the definitions stand, and reads no table's rows to find them again.
+        read.keepBehind(behind, refreshDefinitions(home, dynamicTable));
+        return read;
+    }
+
+    /** Fails a refresh computed from the change of its input that differs from its whole query's answer. */
+    private void verifyByWholeQuery(final Schema home, final DynamicTable dynamicTable,
+                                    final DynamicTableRefreshComputed byChange) {
+        final String differs = DynamicTableDeltaVerifier.difference(byChange,
+            DynamicTableRefreshRecorder.diff(dynamicTable, plannedDynamicTableBody(dynamicTable,
+                home.getDatabaseName(), home.getName()).run().getRows(),
+                identifiedDynamicTableRows(home, dynamicTable)));
+        if (differs != null) {
+            throw new IllegalStateException("Dynamic table '" + home.getDatabaseName() + "."
+                + home.getName() + "." + dynamicTable.getName() + "': the refresh by the change of its"
+                + " input differs from its query's answer: " + differs);
+        }
+    }
+
+    /**
+     * The first step of a refresh: what it has to do. A table none of whose inputs changed keeps its rows (see
+     * {@link #unchangedRefresh}); any other follows the change of its input where {@link DynamicTableDeltaRule}
+     * and the rows kept from its last refresh allow, and reads its query whole where they do not - the look names
+     * the reason. Nothing of the table changes here, but a refresh that must reinitialize a table it cannot
+     * (see {@link #reinitialization}) fails here and is recorded.
+     *
+     * @param computesBeside whether the refresh computes with the engine let go where it follows the change of its
+     *                       input, and may be left what costs with a table's size (see
+     *                       {@link DynamicTableDeltaRefresher#look(Schema, DynamicTable, String, String, boolean)})
+     */
+    private DynamicTableRefreshLook lookAtRefresh(final Schema home, final DynamicTable dynamicTable,
+                                                  final boolean computesBeside) {
+        final Instant start = StatementClock.isReplay()
+            ? catalog.getDynamicTableRefreshHistory().startOfReplayed(StatementClock.instant())
+            : catalog.getDynamicTableRefreshHistory().startOfNext(Instant.now());
+        final String reinitReason = reinitialization(home, dynamicTable, start);
+        final DynamicTableRefresh unchanged = reinitReason == null ? unchangedRefresh(home, dynamicTable) : null;
+        final DynamicTableRefreshLook look;
+        if (unchanged != null) {
+            look = new DynamicTableRefreshLook();
+            look.unchanged = unchanged;
+            // Nothing the table reads changed and the rows it is compared with are the rows it holds: nothing is
+            // read, copied or compared, and the refresh holds the rows of the one before.
+            look.keepsRows = DynamicTableRefreshRecorder.inStep(dynamicTable, unchanged);
+            look.wholeBecause = "no input changed";
+        } else if (engineConfig != null && !engineConfig.isDynamicTableDeltaRefresh()) {
+            look = new DynamicTableRefreshLook();
+            look.wholeBecause = "refreshing by change is switched off";
+        } else {
+            look = deltaRefresher.look(home, dynamicTable, refreshDefinitions(home, dynamicTable),
+                refreshSession(), computesBeside);
+            if (reinitReason != null) {
+                look.wholeBecause = "the table is reinitialized";
+            } else if (look.byChange() && !inputsReadable(home, dynamicTable)) {
+                look.wholeBecause = "the refresh may not read every relation the query names";
+            }
+        }
+        look.start = start;
+        look.reinitReason = reinitReason;
+        return look;
+    }
+
+    /**
+     * The second step of a refresh: the rows the table will hold and what that changes in the rows it holds. It
+     * reads the table's last refresh and the rows of its inputs and changes nothing; a value that faults is the
+     * caller's to record.
+     *
+     * @return what the refresh will leave, or null for a refresh that keeps the rows held as they are
+     */
+    private DynamicTableRefreshComputed computeRefresh(final Schema home, final DynamicTable dynamicTable,
+                                                       final DynamicTableRefreshLook look) {
+        if (look.unchanged != null && look.keepsRows) {
+            return null;
+        }
+        if (look.byChange()) {
+            final DynamicTableRefreshComputed byChange = deltaRefresher.compute(home, dynamicTable, look);
+            if (byChange != null) {
+                if (engineConfig != null && engineConfig.isVerifyDynamicTableDelta()) {
+                    verifyByWholeQuery(home, dynamicTable, byChange);
+                }
+                return byChange;
+            }
+        }
+        final List<Row> refreshed = look.unchanged != null ? refreshedRows(dynamicTable, -1)
+            : dynamicTableRows(home, dynamicTable);
+        return DynamicTableRefreshRecorder.diff(dynamicTable, refreshed, look.unchanged == null
+            ? identifiedDynamicTableRows(home, dynamicTable)
+            : look.unchanged.getRowIds() == null ? null : identifiedRefreshRows(look.unchanged));
+    }
+
+    /**
+     * The third step of a refresh: the computed rows are put in place, the refresh is kept for a read at a later
+     * point and noted in the table's history with what it changed, a stream on the table takes the change, and the
+     * table keeps what its next refresh follows the change of its input by.
+     */
+    private long[] publishRefresh(final Schema home, final DynamicTable dynamicTable,
+                                  final DynamicTableRefreshLook look, final DynamicTableRefreshComputed computed) {
+        // Counted as it begins and as it ends: a statement that reads the table without holding the data tells
+        // by the count that a refresh was put in place, or was being put, since it first read (see
+        // DynamicTable#changeCount).
+        dynamicTable.countPublication();
+        try {
+            return published(home, dynamicTable, look, computed);
+        } finally {
+            dynamicTable.countPublication();
+        }
+    }
+
+    private long[] published(final Schema home, final DynamicTable dynamicTable,
+                             final DynamicTableRefreshLook look, final DynamicTableRefreshComputed computed) {
+        if (look.logged != null) {
+            // A refresh that computed with the engine let go may find it shut down: nothing is put in place then.
+            refreshLog.requireOpen();
+        }
+        dynamicTable.setLastRefreshedTime(look.dataTime != null ? look.dataTime : StatementClock.instant());
+        final int heldBefore = dynamicTable.getRefreshImage() == null ? 0 : dynamicTable.getRefreshImage().size();
+        long[] changed = null;
+        if (computed == null) {
+            DynamicTableRefreshRecorder.unchanged(dynamicTable, look.unchanged);
+        } else {
+            changed = DynamicTableSharedCells.publish(engineConfig, dynamicTable, computed);
+        }
+        if (look.reinitReason != null) {
+            // A reinitialization replaces every row the table held (live-verified).
+            final int held = computed.values.size();
+            changed = new long[] {held, 0, heldBefore, held == 0 ? 0 : 1, heldBefore == 0 ? 0 : 1};
+        }
+        final DynamicTableRefreshRecord noted = noteDynamicTableRefresh(home, dynamicTable, changed, look.start,
+            false, look.reinitReason, look.inputsRead);
+        dynamicTable.setReinitRequested(false);
+        if (computed != null) {
+            deltaRefresher.published(dynamicTable, look, computed);
+        }
+        if (look.computedBeside) {
+            dynamicTable.noteComputedBeside(true);
+        }
+        dynamicTable.noteRefreshPath(look.unchanged != null ? "UNCHANGED" : look.byChange()
+            ? DynamicTableDeltaRule.DELTA : "FULL: " + look.wholeBecause, look.unchanged != null ? 0
+            : look.byChange() ? look.rowsRead : -1, look.byChange() ? look.rowsMapped : 0,
+            look.byChange() ? look.keys : 0);
+        final DynamicTableRefresh left = dynamicTable.lastRefresh();
+        final String qualified = home.getDatabaseName() + "." + home.getName() + "." + dynamicTable.getName();
+        if (logger.isDebugEnabled()) {
+            logger.debug("Dynamic table {} refreshed: {}; {} input rows read, {} read to map its rows, {} keys",
+                qualified, dynamicTable.getLastRefreshPath(), Long.valueOf(dynamicTable.getLastRefreshRowsRead()),
+                Long.valueOf(dynamicTable.getLastRefreshRowsMapped()), Long.valueOf(dynamicTable.getLastRefreshKeys()));
+        }
+        if (streamManager != null && left != null && !streamManager.streamsOver(StreamSourceType.DYNAMIC_TABLE,
+                qualified).isEmpty()) {
+            streamManager.trackDynamicTableRefresh(qualified, left);
+        }
+        if (look.logged != null) {
+            // Last, holding the engine still: nobody has seen the refresh before a restart would bring it back.
+            refreshLog.append(home, dynamicTable, look.logged, computed != null, noted);
+            queryHistoryTracker.noteLoggedRefresh(noted.getQueryId(), SnapshotSequence.current());
+        }
+        return changed;
+    }
+
+    /** The session parameters a refresh runs under (see {@link RefreshSessionParameters}). */
+    private String refreshSession() {
+        final SessionContext session = securityManager == null ? null : securityManager.getSessionContext();
+        return session == null ? "" : RefreshSessionParameters.of(session.getAllSessionParameters());
+    }
+
+    /**
+     * The last refresh of a dynamic table where nothing it reads changed since: the refresh finds no new data and the
+     * table keeps its rows as they are. A table that refreshes in FULL keeps them whatever its query calls, a
+     * function whose value moves included (live-verified). An incremental table keeps them where its query answers
+     * the same rows for as long as its inputs' rows stay and reads the definitions its last refresh read (see
+     * {@link RepeatableRefreshQuery}); any other reads its query again, and finds no new data by what it reads. Null
+     * where the table must read its query again.
      *
      * @param home         the schema the table lives in
      * @param dynamicTable the dynamic table
      * @return the refresh to keep, or null
      */
-    private DynamicTableRefresh unchangedFullRefresh(final Schema home, final DynamicTable dynamicTable) {
+    private DynamicTableRefresh unchangedRefresh(final Schema home, final DynamicTable dynamicTable) {
         final DynamicTableRefresh last = dynamicTable.lastRefresh();
-        if (last == null || dynamicTable.getLastRefreshedTime() == null || !dynamicTable.refreshesFull()
+        if (last == null || dynamicTable.getLastRefreshedTime() == null
+                || !dynamicTable.refreshesFull() && dynamicTable.getRefreshDefinitions() == null
                 || !refreshInputs(home, dynamicTable, false).isEmpty()) {
             return null;
         }
         final List<DynamicTableRefreshInput> upstreamChanges = new ArrayList<>();
-        for (final Map.Entry<DynamicTable, Schema> upstream : upstreamOf(home, dynamicTable).entrySet()) {
+        for (final Map.Entry<DynamicTable, Schema> upstream : upstreamRead(home, dynamicTable).entrySet()) {
             if (upstream.getKey() != dynamicTable) {
                 noteRefreshInput(dynamicTable, upstreamChanges, "DYNAMIC_TABLE", upstream.getValue().getDatabaseName()
                     + "." + upstream.getValue().getName() + "." + upstream.getKey().getName(),
                     upstream.getKey().partitions(), false);
             }
         }
-        return upstreamChanges.isEmpty() ? last : null;
+        if (!upstreamChanges.isEmpty()) {
+            return null;
+        }
+        return dynamicTable.refreshesFull() || dynamicTable.getRefreshDefinitions().equals(
+            refreshDefinitions(home, dynamicTable)) && inputsReadable(home, dynamicTable) ? last : null;
+    }
+
+    /**
+     * Whether the role a refresh runs under holds SELECT on every relation the table's query names: where it does not,
+     * the refresh reads the query, which refuses it as it always did.
+     */
+    private boolean inputsReadable(final Schema home, final DynamicTable dynamicTable) {
+        final FrostlakeParser.SelectStatementContext query = ChangeTrackedQuery.query(dynamicTable);
+        if (query == null) {
+            return false;
+        }
+        final String savedDatabase = catalog.heldDatabaseName();
+        final String savedSchema = catalog.heldSchemaName();
+        catalog.restoreContext(dynamicTable.getDefinitionDatabase() != null ? dynamicTable.getDefinitionDatabase()
+            : home.getDatabaseName(), dynamicTable.getDefinitionDatabase() != null
+            ? dynamicTable.getDefinitionSchema() : home.getName());
+        try {
+            final Set<String> cteNames = new HashSet<>();
+            collectCteNames(query, cteNames);
+            requireSelectIn(query, cteNames);
+            return true;
+        } catch (final RuntimeException refused) {
+            return false;
+        } finally {
+            catalog.restoreContext(savedDatabase, savedSchema);
+        }
     }
 
     /**
@@ -24132,6 +27803,54 @@ public class QueryExecutor implements ImportLocalizer {
         };
     }
 
+    /**
+     * A dynamic table's query planned for its columns, where the rows read are those of a refresh: the plan asks
+     * nothing of the rows of the tables the query names, as they stand now (see {@link #tellsOfRows}). They are not
+     * the rows the refresh read, and a statement that asked them would be one that read those tables: another
+     * session's write to one of them would make it run again. Its CTEs are planned and not computed, so the plan is
+     * not one to run. A thread that refreshes a dynamic table plans its
+     * query as the refresh does.
+     *
+     * @param dynamicTable the dynamic table
+     * @param refresh      the refresh whose rows are read, or null where none is kept and the query is run instead
+     * @param database     the database the table lives in
+     * @param schema       the schema the table lives in
+     * @return the planned query, of which only the shape is read where there is a refresh
+     */
+    private PlannedQuery plannedRefreshShape(final DynamicTable dynamicTable, final DynamicTableRefresh refresh,
+                                             final String database, final String schema) {
+        if (refresh == null || Boolean.TRUE.equals(planningRefreshShape.get())
+                || Boolean.TRUE.equals(refreshingDynamicTable.get())) {
+            return plannedDynamicTableBody(dynamicTable, database, schema);
+        }
+        planningRefreshShape.set(Boolean.TRUE);
+        try {
+            return plannedDynamicTableBody(dynamicTable, database, schema);
+        } finally {
+            planningRefreshShape.remove();
+        }
+    }
+
+    /**
+     * Plans a dynamic table's query. One that is planned for its columns alone and is refused that way is planned
+     * again with what the tables' rows tell: some correlated subqueries are answered only where they do.
+     */
+    private PlannedQuery planDynamicTableQuery(final String query) {
+        if (!Boolean.TRUE.equals(planningRefreshShape.get())) {
+            return planDetachedBody(query);
+        }
+        try {
+            return planDetachedBody(query);
+        } catch (final RuntimeException withoutTheRows) {
+            planningRefreshShape.remove();
+            try {
+                return planDetachedBody(query);
+            } finally {
+                planningRefreshShape.set(Boolean.TRUE);
+            }
+        }
+    }
+
     private PlannedQuery plannedDynamicTableBody(final DynamicTable dynamicTable, final String database,
                                                  final String schema) {
         if (dynamicTable.getDefinitionDatabase() != null && !(dynamicTable.getDefinitionDatabase().equals(database)
@@ -24145,7 +27864,7 @@ public class QueryExecutor implements ImportLocalizer {
         catalog.restoreContext(database, schema);
         final PlannedQuery body;
         try {
-            body = planDetachedBody(dynamicTable.getQuery());
+            body = planDynamicTableQuery(dynamicTable.getQuery());
         } catch (final RuntimeException unplanned) {
             final PlannedQuery held = Boolean.TRUE.equals(refreshingDynamicTable.get()) ? null
                 : heldRows(dynamicTable);
@@ -24296,7 +28015,7 @@ public class QueryExecutor implements ImportLocalizer {
         if (stream == null) {
             return null;
         }
-        final boolean consuming = consumingStreamContext;
+        final boolean consuming = threadState().consumingStreamContext;
         holdStream(stream, name, consuming);
         if (stream.getSourceType() == StreamSourceType.VIEW) {
             final TableData data = buildViewStreamTableData(stream, alias);
@@ -24315,14 +28034,16 @@ public class QueryExecutor implements ImportLocalizer {
             columns = StageQueryExecutor.directoryColumns();
         } else if (stream.getSourceType() == StreamSourceType.DYNAMIC_TABLE) {
             final DynamicTable dynamicTable = resolveDynamicTable(stream.getSourceTableName());
+            // A refresh records its changes in the stream as it is published: they are read whole with it.
+            dynamicTable.noteRead();
             if (dynamicTable.getLastRefreshedTime() == null) {
                 throw new RuntimeException("Dynamic Table '" + stream.getSourceTableName()
                     + "' is not initialized. Please run a manual refresh or wait for a scheduled refresh before "
                     + "querying.");
             }
             final String[] home = viewScope(stream.getSourceTableName());
-            columns = unbounded(resultSetToTable(plannedDynamicTableBody(dynamicTable, home[0], home[1]).shape,
-                stream.getName()).getColumns());
+            columns = unbounded(resultSetToTable(plannedRefreshShape(dynamicTable, dynamicTable.lastRefresh(),
+                home[0], home[1]).shape, stream.getName()).getColumns());
         } else {
             columns = typedCopies(streamSourceTable(stream, reference).getColumns());
         }
@@ -24335,9 +28056,18 @@ public class QueryExecutor implements ImportLocalizer {
                 && stream.getStreamType() == StreamType.STANDARD);
         }
         final Table virtual = new Table(alias != null ? alias : stream.getName(), columns, false);
+        if (dynamicStream) {
+            final DynamicTable read = resolveDynamicTable(stream.getSourceTableName());
+            if (read.getResolvedColumns() != null) {
+                stampPolicies(read, read.getName(), stream.getSourceTableName(), read.getResolvedColumns(), virtual);
+            }
+        }
         // A table stream's columns are its table's own, policies and all, so its rows are masked as the table's are.
         final Table owner = stageStream || stream.getSourceType() == StreamSourceType.DYNAMIC_TABLE ? virtual
             : streamSourceTable(stream, reference);
+        if (owner != virtual) {
+            virtual.setCarriedFloors(aggregationFloors(owner));
+        }
         return new TableData(virtual, maskedRows(virtual, owner, new RowsProvider() {
             @Override
             public List<Row> rows() {
@@ -24387,9 +28117,18 @@ public class QueryExecutor implements ImportLocalizer {
         final String resource = QualifiedName.key(home.getDatabaseName(), home.getName(), stream.getName());
         final Long session = securityManager != null && securityManager.getSessionContext() != null
             ? Long.valueOf(securityManager.getSessionContext().getSessionNumber()) : null;
-        TableLockGate.requireStreamFree(transactionManager, session, stream, resource, stream.getName());
-        if (explicit) {
-            transactionManager.getCurrentTransaction().lockStream(stream, resource);
+        // Found free and taken in one step: another transaction's read, computed beside this one, takes it before
+        // or after.
+        synchronized (transactionManager.streamLocking()) {
+            TableLockGate.requireStreamFree(transactionManager, session, stream, resource, stream.getName());
+            if (explicit) {
+                transactionManager.getCurrentTransaction().lockStream(stream, resource);
+            }
+        }
+        if (!explicit && OptimisticWrite.gate() != null) {
+            // A statement that takes no lock and computes beside other sessions' looks again once it holds the
+            // data (see claimWrittenTables): a transaction may take the stream while it computes.
+            threadState().requiredStreams.add(new RequiredStream(stream, resource, session));
         }
     }
 
@@ -24402,18 +28141,19 @@ public class QueryExecutor implements ImportLocalizer {
         if (!consuming) {
             return;
         }
+        SecondaryDatabaseWrites.requireNoStreamConsumption(stream, catalog);
         if (transactionManager.hasActiveTransaction()) {
             final Transaction transaction = transactionManager.getCurrentTransaction();
             transaction.registerStreamConsumption(stream,
                 new StreamReadScope(streamCut(stream), transaction.getStartSequence()));
-        } else if (!ctasStreamsRead.contains(stream)) {
+        } else if (!threadState().ctasStreamsRead.contains(stream)) {
             // Once a statement: a stream registered when the statement resolves it and again when it reads its
             // rows is consumed once, or a SHOW_INITIAL_ROWS stream's second consumption would move it past changes
             // made after its start.
-            ctasStreamsRead.add(stream);
-            if (endedTransactionStart != null) {
-                ctasStreamScopes.put(stream, new StreamReadScope(streamCut(stream),
-                    endedTransactionStart.longValue()));
+            threadState().ctasStreamsRead.add(stream);
+            if (threadState().endedTransactionStart != null) {
+                threadState().ctasStreamScopes.put(stream, new StreamReadScope(streamCut(stream),
+                    threadState().endedTransactionStart.longValue()));
             }
         }
     }
@@ -24426,13 +28166,13 @@ public class QueryExecutor implements ImportLocalizer {
      * @param transactionStart the ended transaction's start, in the order stream offsets are kept
      */
     public void beginEndedTransactionWindow(final long transactionStart) {
-        endedTransactionStart = Long.valueOf(transactionStart);
+        threadState().endedTransactionStart = Long.valueOf(transactionStart);
     }
 
     /** Ends the window {@link #beginEndedTransactionWindow} kept. */
     public void endEndedTransactionWindow() {
-        endedTransactionStart = null;
-        ctasStreamScopes.clear();
+        threadState().endedTransactionStart = null;
+        threadState().ctasStreamScopes.clear();
     }
 
     /**
@@ -24440,10 +28180,14 @@ public class QueryExecutor implements ImportLocalizer {
      * every statement of it lists the same changes and none of its own (live-verified); outside one, at the latest.
      */
     private long streamCut(final Stream stream) {
+        final long[] alertReadsTo = NewDataReads.readTo(stream);
+        if (alertReadsTo != null) {
+            return alertReadsTo[0];
+        }
         if (transactionManager.hasActiveTransaction()) {
             return stream.recordsBefore(transactionManager.getCurrentTransaction().getStartSequence());
         }
-        return endedTransactionStart != null ? stream.recordsBefore(endedTransactionStart.longValue())
+        return threadState().endedTransactionStart != null ? stream.recordsBefore(threadState().endedTransactionStart.longValue())
             : stream.recordCount();
     }
 
@@ -24480,6 +28224,15 @@ public class QueryExecutor implements ImportLocalizer {
             throw new RuntimeException(reference == null ? SqlCompilationError.of(sentence + ".")
                 : sentence + " in line " + reference.getLine() + " position "
                     + reference.getCharPositionInLine() + ".");
+        }
+        if (source.getQualifiedName() == null) {
+            // A table no query has read by name yet is named where it is held: the tags of its schema and
+            // database reach its columns through that name.
+            final Schema holder = StreamSources.holderOf(catalog, source);
+            if (holder != null && holder.getDatabaseName() != null) {
+                source.setQualifiedName(QualifiedName.key(holder.getDatabaseName(), holder.getName(),
+                    source.getName()));
+            }
         }
         return source;
     }
@@ -24534,7 +28287,12 @@ public class QueryExecutor implements ImportLocalizer {
         } finally {
             // Binding a stream by its recorded names the first time it is used changes nothing a snapshot holds.
             if ((boundBefore != null && stream.getBaseTables() != boundBefore) || stream.getShownTables() != shownBefore) {
-                CheckpointDebt.oweUnlogged();
+                final Schema home = StreamSources.homeOf(catalog, stream);
+                if (home == null || home.getDatabaseName() == null) {
+                    CheckpointDebt.oweUnlogged();
+                } else {
+                    CheckpointDebt.oweRebind(home.getDatabaseName(), home.getName(), stream.getName());
+                }
             }
         }
     }
@@ -25744,6 +29502,9 @@ public class QueryExecutor implements ImportLocalizer {
             snap != null ? snap.rowIds : null);
     }
 
+    /** The most seconds an OFFSET counts back, past every time there is: their milliseconds still fit a LONG. */
+    private static final long FARTHEST_OFFSET_SECONDS = 1_000_000_000_000L;
+
     /** A day, in milliseconds: DATA_RETENTION_TIME_IN_DAYS counts whole days. */
     private static final long MILLIS_PER_DAY = 86_400_000L;
 
@@ -25763,7 +29524,7 @@ public class QueryExecutor implements ImportLocalizer {
         final Schema holder = StreamSources.holderOf(catalog, table);
         final Database database = holder != null ? catalog.findDatabase(holder.getDatabaseName()) : null;
         final long oldest = StatementClock.instant().toEpochMilli()
-            - RetentionChain.effectiveDays(database, holder, table) * MILLIS_PER_DAY;
+            - RetentionChain.effectiveDays(catalog, database, holder, table) * MILLIS_PER_DAY;
         return isBefore ? targetMillis <= oldest : targetMillis < oldest;
     }
 
@@ -25829,6 +29590,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return the rows
      */
     public List<Row> dynamicTableRows(final Schema home, final DynamicTable dynamicTable) {
+        dynamicTable.noteQueryRead();
         return plannedDynamicTableBody(dynamicTable, home.getDatabaseName(), home.getName()).run().getRows();
     }
 
@@ -25857,102 +29619,8 @@ public class QueryExecutor implements ImportLocalizer {
      */
     public long[] recordDynamicTableRefresh(final DynamicTable dynamicTable, final List<Row> rows,
                                             final List<JoinedViewRow> identified) {
-        // What the refresh left is kept for a read or a stream at a point after it (see DynamicTable#refreshAt), by
-        // each row's identity where the rows are known by one; the rows compared with the next refresh's are the
-        // rows kept.
-        final boolean known = identified != null && identified.size() == rows.size();
-        final List<List<Object>> image = new ArrayList<>();
-        final List<List<Object>> values = new ArrayList<>();
-        if (!known) {
-            for (final Row row : rows) {
-                image.add(normalizedRowKey(row));
-                values.add(new ArrayList<>(row.getValues()));
-            }
-        }
-        final List<List<Object>> identifiedValues = new ArrayList<>();
-        final List<String> ids = new ArrayList<>();
-        if (known) {
-            for (final JoinedViewRow row : identified) {
-                image.add(normalizedRowKey(row.row));
-                identifiedValues.add(new ArrayList<>(row.row.getValues()));
-                ids.add(row.id);
-            }
-        }
-        dynamicTable.keepRefresh(new DynamicTableRefresh(SnapshotSequence.mark(), System.currentTimeMillis(),
-            known ? identifiedValues : values, known ? ids : null));
-        final List<List<Object>> before = dynamicTable.getRefreshImage() == null
-            ? new ArrayList<List<Object>>() : dynamicTable.getRefreshImage();
-        // The micro-partition each held row lies in; an image kept without them is one partition.
-        dynamicTable.partitions();
-        final List<Long> beforePartitions = before.isEmpty() ? new ArrayList<Long>()
-            : dynamicTable.getImagePartitions();
-        dynamicTable.setRefreshImage(image);
-        dynamicTable.setRefreshedRows(image.size());
-        // Each row read is matched with a row held, in order: a matched row stays where it lay, a row matching none
-        // is inserted, and a held row nothing matched is deleted.
-        final Map<List<Object>, List<Integer>> held = new HashMap<>();
-        for (int i = 0; i < before.size(); i++) {
-            List<Integer> places = held.get(before.get(i));
-            if (places == null) {
-                places = new ArrayList<>();
-                held.put(before.get(i), places);
-            }
-            places.add(i);
-        }
-        final Map<List<Object>, Integer> taken = new HashMap<>();
-        final int[] matched = new int[image.size()];
-        final boolean[] kept = new boolean[before.size()];
-        long inserted = 0;
-        for (int r = 0; r < image.size(); r++) {
-            final List<Integer> places = held.get(image.get(r));
-            final Integer next = taken.get(image.get(r));
-            final int at = next == null ? 0 : next.intValue();
-            if (places != null && at < places.size()) {
-                matched[r] = places.get(at).intValue();
-                kept[matched[r]] = true;
-                taken.put(image.get(r), at + 1);
-            } else {
-                matched[r] = -1;
-                inserted++;
-            }
-        }
-        final Set<Long> touched = new LinkedHashSet<>();
-        long deleted = 0;
-        for (int i = 0; i < before.size(); i++) {
-            if (!kept[i]) {
-                deleted++;
-                touched.add(beforePartitions.get(i));
-            }
-        }
-        final List<Long> laid = new ArrayList<>();
-        if (inserted == 0 && deleted == 0) {
-            for (int r = 0; r < image.size(); r++) {
-                laid.add(beforePartitions.get(matched[r]));
-            }
-            dynamicTable.setImagePartitions(laid);
-            return null;
-        }
-        final Long fresh = Long.valueOf(SnapshotSequence.mark());
-        if (dynamicTable.refreshesFull()) {
-            for (int r = 0; r < image.size(); r++) {
-                laid.add(fresh);
-            }
-            dynamicTable.setImagePartitions(laid);
-            return new long[] {image.size(), 0, before.size(), image.isEmpty() ? 0 : 1,
-                new LinkedHashSet<Long>(beforePartitions).size()};
-        }
-        long copied = 0;
-        for (int r = 0; r < image.size(); r++) {
-            final Long was = matched[r] < 0 ? null : beforePartitions.get(matched[r]);
-            if (was != null && !touched.contains(was)) {
-                laid.add(was);
-            } else {
-                copied += was == null ? 0 : 1;
-                laid.add(fresh);
-            }
-        }
-        dynamicTable.setImagePartitions(laid);
-        return new long[] {inserted, copied, deleted, inserted + copied > 0 ? 1 : 0, touched.size()};
+        return DynamicTableSharedCells.publish(engineConfig, dynamicTable,
+            DynamicTableRefreshRecorder.diff(dynamicTable, rows, identified));
     }
 
     /**
@@ -26160,6 +29828,23 @@ public class QueryExecutor implements ImportLocalizer {
             tables.add(chain.tableName);
         }
         return tables;
+    }
+
+    /**
+     * The tables whose new rows may be new rows of a view: the base tables a stream on it would follow, or, for a view
+     * no stream follows, every table its expanded query reads. An alert on new data over such a view is evaluated when
+     * one of them takes rows, and its condition then fails as a stream on the view is refused.
+     *
+     * @param view the view
+     * @param home the schema the view lives in
+     * @return the tables' names
+     */
+    public List<String> viewNewDataTables(final View view, final Schema home) {
+        try {
+            return resolveViewStreamBaseTables(view, home);
+        } catch (final RuntimeException unfollowed) {
+            return wholeViewReads(view, home).tables();
+        }
     }
 
     /**
@@ -26739,14 +30424,14 @@ public class QueryExecutor implements ImportLocalizer {
      * around every DML dispatch (top-level, procedural body, task body). Returns the previous window state.
      */
     boolean enterDmlStreamWindow() {
-        final boolean prev = consumingStreamContext;
-        consumingStreamContext = true;
+        final boolean prev = threadState().consumingStreamContext;
+        threadState().consumingStreamContext = true;
         return prev;
     }
 
     /** Close the stream-consuming DML window, restoring the state {@link #enterDmlStreamWindow} returned. */
     void restoreDmlStreamWindow(final boolean prev) {
-        consumingStreamContext = prev;
+        threadState().consumingStreamContext = prev;
     }
 
     /**
@@ -26754,16 +30439,16 @@ public class QueryExecutor implements ImportLocalizer {
      * no transaction to register on) and consumed by {@link #consumeCtasStreams()} once the table is created.
      */
     public ResultSet executeCtasSourceSelect(final FrostlakeParser.SelectStatementContext ctx) {
-        final boolean prev = consumingStreamContext;
-        final boolean declaring = declaresTableColumns;
-        consumingStreamContext = true;
-        declaresTableColumns = true;
-        ctasStreamsRead.clear();
+        final boolean prev = threadState().consumingStreamContext;
+        final boolean declaring = threadState().declaresTableColumns;
+        threadState().consumingStreamContext = true;
+        threadState().declaresTableColumns = true;
+        threadState().ctasStreamsRead.clear();
         try {
             return executeSelectFromContext(ctx);
         } finally {
-            consumingStreamContext = prev;
-            declaresTableColumns = declaring;
+            threadState().consumingStreamContext = prev;
+            threadState().declaresTableColumns = declaring;
         }
     }
 
@@ -26776,34 +30461,29 @@ public class QueryExecutor implements ImportLocalizer {
      * @return its rows
      */
     public ResultSet executeConsumingSelect(final FrostlakeParser.SelectStatementContext ctx) {
-        final boolean prev = consumingStreamContext;
-        consumingStreamContext = true;
-        ctasStreamsRead.clear();
+        final boolean prev = threadState().consumingStreamContext;
+        threadState().consumingStreamContext = true;
+        threadState().ctasStreamsRead.clear();
         try {
             return executeSelectFromContext(ctx);
         } finally {
-            consumingStreamContext = prev;
+            threadState().consumingStreamContext = prev;
         }
     }
 
-    /**
-     * Whether the query executing declares a table's columns — a CTAS's source — so that each item keeps its declared
-     * type where the plan would report another width for it.
-     */
-    private boolean declaresTableColumns;
 
     /** Advance the offset of streams read by the last CTAS source SELECT. Call only after the CTAS succeeds. */
     public void consumeCtasStreams() {
-        for (final Stream stream : ctasStreamsRead) {
-            final StreamReadScope scope = ctasStreamScopes.get(stream);
+        for (final Stream stream : threadState().ctasStreamsRead) {
+            final StreamReadScope scope = threadState().ctasStreamScopes.get(stream);
             if (scope != null) {
                 stream.consumeTo(scope.getCut(), scope.getSequence());
             } else {
                 stream.consume();
             }
         }
-        ctasStreamsRead.clear();
-        ctasStreamScopes.clear();
+        threadState().ctasStreamsRead.clear();
+        threadState().ctasStreamScopes.clear();
     }
 
     /**
@@ -27068,7 +30748,10 @@ public class QueryExecutor implements ImportLocalizer {
                 throw new RuntimeException(SqlCompilationError.of("Invalid data type [" + echoed + "] in " + keyword
                     + "(OFFSET => " + echoed + ")"));
             }
-            final long offsetSeconds = ((Number) value).longValue();
+            // More seconds than a time counts reach as far back as any time does.
+            final long offsetSeconds = value instanceof BigDecimal
+                && ((BigDecimal) value).compareTo(BigDecimal.valueOf(-FARTHEST_OFFSET_SECONDS)) < 0
+                ? -FARTHEST_OFFSET_SECONDS : Math.max(((Number) value).longValue(), -FARTHEST_OFFSET_SECONDS);
             if (offsetSeconds > 0) {
                 // A positive offset is refused at compile time with the value echoed twice,
                 // live-verified shape and spelling.
@@ -27280,31 +30963,102 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
-     * CHANGES … AT (STREAM =&gt; '&lt;name&gt;') — the change set the named stream currently reports, as
-     * data columns plus METADATA$ACTION / METADATA$ISUPDATE / METADATA$ROW_ID. Reading it here does
-     * NOT advance the stream. A stream over a different table simply contributes nothing, matching a
-     * real account, which answers no rows rather than an error.
+     * The changes a CHANGES … AT (STREAM =&gt; '&lt;name&gt;') clause reads over a table: those made from the stream's
+     * offset on, up to the clause's END or to now, as data columns plus METADATA$ACTION / METADATA$ISUPDATE /
+     * METADATA$ROW_ID. Reading them does NOT advance the stream. What the stream itself keeps answers a clause with
+     * no END that asks for no more than the stream records; any other reads the table's versions. A stream over a
+     * different table simply contributes nothing, matching a real account, which answers no rows rather than an error.
+     *
+     * @param ctx     the clause
+     * @param stream  the stream its point names
+     * @param storage the table's rows
+     * @param table   the table
+     * @return the changes
      */
     private List<StreamRecord> changesFromStreamOffset(final FrostlakeParser.ChangesClauseContext ctx,
+                                                       final Stream stream, final TableStorage storage,
                                                        final Table table) {
-        final Stream stream = offsetStream(ctx, table.getName());
         final boolean appendOnly = changesAppendOnly(ctx);
         final String targetBareName = table.getName().toUpperCase(Locale.ROOT);
+        final FrostlakeParser.TimeTravelPointContext endPoint = ctx.END() != null && ctx.timeTravelPoint().size() > 1
+            ? ctx.timeTravelPoint(ctx.timeTravelPoint().size() - 1) : null;
+        if (endPoint != null || !appendOnly && stream.getStreamType() != StreamType.STANDARD) {
+            if (!readsTableNamed(stream, targetBareName)) {
+                return new ArrayList<>();
+            }
+            return changesBetween(storage, snapshotAtOffset(stream, storage, table), endPoint == null
+                ? storage.snapshotUpTo(streamReadsUpTo())
+                : changesSnapshot(storage, endPoint, false, resolveTimeTravelPoint(endPoint)), appendOnly);
+        }
         final List<StreamRecord> records = new ArrayList<>();
         final List<StreamRecord> changes = appendOnly
             ? unconsumedAppendRecords(stream) : unconsumedNetRecords(stream);
         for (final StreamRecord record : changes) {
-            if (streamRecordTargets(record, stream, targetBareName)) {
+            // A view stream's record is routed as its own reads route it, an untagged one kept; a table stream's
+            // record belongs to its table.
+            if (stream.getSourceType() == StreamSourceType.VIEW && record.getSourceTable() == null
+                    && readsTableNamed(stream, targetBareName)
+                    || streamRecordTargets(record, stream, targetBareName)) {
                 records.add(record);
             }
         }
         return records;
     }
 
+    /**
+     * A table as it stood at a stream's offset. The offset of a stream cloned with its table lies before the clone's
+     * own history, which the clone's first version stands for: a cloned stream lists no change made before the clone.
+     * An offset before a table the stream does not track, one made anew under the name, is a time before the table.
+     */
+    private TableSnapshot snapshotAtOffset(final Stream stream, final TableStorage storage, final Table table) {
+        final long offset = stream.getOffsetSequence();
+        final boolean beforeTable = offset < storage.getCreatedSequence();
+        if (storage.historyEvictedUpTo(offset) || beforeTable && !tracksTable(stream, table)) {
+            throw new RuntimeException("Time travel data is not available for table " + table.getName()
+                + ". The requested time is either beyond the allowed time travel period or before the object"
+                + " creation time.");
+        }
+        return beforeTable && !storage.getSnapshots().isEmpty() ? storage.getSnapshots().get(0)
+            : storage.snapshotUpTo(offset);
+    }
+
+    /** Whether a stream reads the very table, itself or through its view. */
+    private boolean tracksTable(final Stream stream, final Table table) {
+        if (stream.getSourceType() != StreamSourceType.VIEW) {
+            return StreamSources.sourceOf(catalog, StreamSources.homeOf(catalog, stream), stream) == table;
+        }
+        final List<Table> bases = StreamSources.baseTablesOf(catalog, stream);
+        return bases != null && bases.contains(table);
+    }
+
+    /** The place in the order of snapshots a read of a stream ends at (see {@link #streamCut}). */
+    private long streamReadsUpTo() {
+        if (transactionManager.hasActiveTransaction()) {
+            return transactionManager.getCurrentTransaction().getStartSequence() - 1;
+        }
+        final Long ended = threadState().endedTransactionStart;
+        return ended != null ? ended.longValue() - 1 : Long.MAX_VALUE;
+    }
+
+    /** Whether a stream reads a table of a name: its own, or one of its view's. */
+    private static boolean readsTableNamed(final Stream stream, final String bareName) {
+        if (stream.getSourceType() == StreamSourceType.VIEW) {
+            for (final String base : stream.getBaseTableNames()) {
+                if (QualifiedName.parse(base).last().equalsIgnoreCase(bareName)) {
+                    return true;
+                }
+            }
+            return false;
+        }
+        return stream.getSourceTableName() != null
+            && QualifiedName.parse(stream.getSourceTableName()).last().equalsIgnoreCase(bareName);
+    }
+
     /** The stream a {@code STREAM => '<name>'} point names, refused when no stream has the name, echoed as written. */
     private Stream pointStream(final FrostlakeParser.TimeTravelPointContext point) {
         final String streamName = SqlStringLiterals.decode(getOriginalText(point.expression()).trim());
-        final Stream stream = findStream(streamName, false);
+        final Stream arrivals = NewDataReads.named(streamName);
+        final Stream stream = arrivals != null ? arrivals : findStream(streamName, false);
         if (stream == null) {
             throw new RuntimeException("Stream '" + streamName + "' not found.");
         }
@@ -27370,7 +31124,10 @@ public class QueryExecutor implements ImportLocalizer {
                 ? new ViewTimePoint(0L, stream.getOffsetSequence(), false, getOriginalText(ctx.timeTravelPoint(0)))
                 : changesPoint(ctx.timeTravelPoint(0), ctx.BEFORE() != null);
             final ViewTimePoint end = ctx.END() != null && ctx.timeTravelPoint().size() > 1
-                ? changesPoint(ctx.timeTravelPoint(ctx.timeTravelPoint().size() - 1), false) : null;
+                ? changesPoint(ctx.timeTravelPoint(ctx.timeTravelPoint().size() - 1), false)
+                : stream != null && NewDataReads.readTo(stream) != null
+                ? new ViewTimePoint(0L, NewDataReads.readTo(stream)[1], false, getOriginalText(ctx.timeTravelPoint(0)))
+                : null;
             if (stream == null) {
                 requireTablesBornBy(home, branch, start);
             }
@@ -27391,29 +31148,14 @@ public class QueryExecutor implements ImportLocalizer {
         final ViewStreamChain first = chains.get(0);
         final Table virtual = new Table(alias != null ? alias : view.getName(),
             viewChangeColumns(view, first.levels.get(0).clause, levelSource(first, 0)), false);
-        final List<StreamRecord> streamRecords = stream == null ? null
-            : appendOnly ? unconsumedAppendRecords(stream) : unconsumedNetRecords(stream);
         final List<Row> rows = new ArrayList<>();
         for (int chainIndex = 0; chainIndex < chains.size(); chainIndex++) {
             final ViewStreamChain chain = chains.get(chainIndex);
             final Table baseTable = chain.table;
-            final List<StreamRecord> records = new ArrayList<>();
-            if (stream == null) {
-                records.addAll(changeRecords(ctx, storageEngine.getTableStorage(
-                    StreamSources.holderOf(catalog, baseTable).qualifiedName(baseTable.getName())), baseTable));
-            } else {
-                final String baseBare = baseTable.getName().toUpperCase(Locale.ROOT);
-                for (final StreamRecord record : streamRecords) {
-                    // A view stream's record is routed as its own reads route it, an untagged one kept; a table
-                    // stream's record belongs to its table.
-                    final boolean kept = stream.getSourceType() == StreamSourceType.VIEW
-                        ? record.getSourceTable() == null || record.getSourceTable().equalsIgnoreCase(baseBare)
-                        : streamRecordTargets(record, stream, baseBare);
-                    if (kept) {
-                        records.add(record);
-                    }
-                }
-            }
+            final TableStorage storage = storageEngine.getTableStorage(
+                StreamSources.holderOf(catalog, baseTable).qualifiedName(baseTable.getName()));
+            final List<StreamRecord> records = stream == null ? changeRecords(ctx, storage, baseTable)
+                : changesFromStreamOffset(ctx, stream, storage, baseTable);
             rows.addAll(climbedRows(chain, policedRecords(baseTable, records, tableReader(chain).getOwner()),
                 chains.size() > 1 ? chainIndex : -1));
         }
@@ -27504,35 +31246,74 @@ public class QueryExecutor implements ImportLocalizer {
             stampViewRowAccessPolicy(view, virtual);
             kept = applyRowAccessPolicy(kept, virtual);
         }
-        if (stampViewColumnPolicies(view, virtual)) {
+        if (stampViewColumnPolicies(view, placedName(view), virtual)) {
             kept = maskingApplier.maskRows(kept, virtual, virtual);
         }
         return withoutUnchangedUpdates(kept);
     }
 
+    /** A view's name in full, for the tags that reach it from where it is held; its own name where no tag masks. */
+    private String placedName(final View view) {
+        if (catalog.isTagMaskingInUse()) {
+            for (final Database database : catalog.getAllDatabases()) {
+                for (final Schema schema : database.getAllSchemas()) {
+                    if (schema.hasViewExact(view.getName()) && schema.getView(view.getName()) == view) {
+                        return QualifiedName.join(schema.getDatabaseName(), schema.getName(), view.getName());
+                    }
+                }
+            }
+        }
+        return SqlIdentifiers.spellCanonical(view.getName());
+    }
+
     /**
      * View change rows without the updates that change nothing a reader sees: a DELETE and an INSERT of one row id,
-     * both an update's, whose values are the same once the view projected and masked them (live-verified). The rows
-     * end in the view-stream metadata values, the row id, the action and the update flag.
+     * both an update's, whose values are the same once the view projected and masked them (live-verified). The two
+     * need not follow each other: an update of one row a join repeats lists its DELETEs together. The rows end in
+     * the view-stream metadata values, the row id, the action and the update flag.
      */
     private static List<Row> withoutUnchangedUpdates(final List<Row> rows) {
-        final List<Row> kept = new ArrayList<>(rows.size());
-        for (int i = 0; i < rows.size(); i++) {
-            final List<Object> deleted = rows.get(i).getValues();
-            final List<Object> inserted = i + 1 < rows.size() ? rows.get(i + 1).getValues() : null;
-            final int width = deleted.size() - 3;
-            if (inserted != null && width >= 0 && inserted.size() == deleted.size()
-                    && ChangeType.DELETE.name().equals(deleted.get(width + 1))
-                    && ChangeType.INSERT.name().equals(inserted.get(width + 1))
-                    && Boolean.TRUE.equals(deleted.get(width + 2)) && Boolean.TRUE.equals(inserted.get(width + 2))
-                    && Objects.equals(deleted.get(width), inserted.get(width))
-                    && deleted.subList(0, width).equals(inserted.subList(0, width))) {
-                i++;
-                continue;
+        final Map<Object, Row> deletes = new HashMap<>();
+        for (final Row row : rows) {
+            if (isUpdateHalf(row, ChangeType.DELETE)) {
+                deletes.put(rowIdOf(row), row);
             }
-            kept.add(rows.get(i));
+        }
+        final Set<Object> unchanged = new HashSet<>();
+        for (final Row row : rows) {
+            final Row deleted = deletes.isEmpty() || !isUpdateHalf(row, ChangeType.INSERT) ? null
+                : deletes.get(rowIdOf(row));
+            final int width = row.getValues().size() - 3;
+            if (deleted != null && deleted.getValues().size() == row.getValues().size()
+                    && deleted.getValues().subList(0, width).equals(row.getValues().subList(0, width))) {
+                unchanged.add(rowIdOf(row));
+            }
+        }
+        if (unchanged.isEmpty()) {
+            return rows;
+        }
+        final List<Row> kept = new ArrayList<>(rows.size());
+        for (final Row row : rows) {
+            if (!unchanged.contains(rowIdOf(row))
+                    || !isUpdateHalf(row, ChangeType.DELETE) && !isUpdateHalf(row, ChangeType.INSERT)) {
+                kept.add(row);
+            }
         }
         return kept;
+    }
+
+    /** The row id of a view change row, or null for a row too narrow to have one. */
+    private static Object rowIdOf(final Row row) {
+        final int width = row.getValues().size() - 3;
+        return width < 0 ? null : row.getValues().get(width);
+    }
+
+    /** Whether a view change row is the given half of an update. */
+    private static boolean isUpdateHalf(final Row row, final ChangeType half) {
+        final List<Object> values = row.getValues();
+        final int width = values.size() - 3;
+        return width >= 0 && values.get(width) != null && half.name().equals(values.get(width + 1))
+            && Boolean.TRUE.equals(values.get(width + 2));
     }
 
     /** {@code table} widened with METADATA$ACTION / METADATA$ISUPDATE / METADATA$ROW_ID. */
@@ -27580,12 +31361,10 @@ public class QueryExecutor implements ImportLocalizer {
      */
     private List<StreamRecord> changeRecords(final FrostlakeParser.ChangesClauseContext ctx,
                                              final TableStorage storage, final Table table) {
-        // AT (STREAM => '<name>') starts from a stream's own offset. That change set is what the
-        // stream itself reports, so it is taken from the stream rather than re-derived by diffing
-        // snapshots — CHANGES only READS it, leaving the stream's offset where it was.
+        // AT (STREAM => '<name>') starts from a stream's own offset, which the reading leaves where it was.
         if (ctx.AT_KEYWORD() != null && ctx.timeTravelPoint(0) != null
                 && ctx.timeTravelPoint(0).STREAM() != null) {
-            return changesFromStreamOffset(ctx, table);
+            return changesFromStreamOffset(ctx, offsetStream(ctx, table.getName()), storage, table);
         }
 
         // Either point may be any expression that answers the same each time: one reading a function whose value
@@ -27737,7 +31516,7 @@ public class QueryExecutor implements ImportLocalizer {
             for (final Row rightRow : rightRows) {
                 final List<Object> combinedValues = new ArrayList<>(leftRow.getValues());
                 combinedValues.addAll(rightRow.getValues());
-                resultRows.add(new Row(combinedValues));
+                resultRows.add(QueryMemory.chargeShared(new Row(combinedValues)));
             }
         }
         return resultRows;
@@ -28005,6 +31784,30 @@ public class QueryExecutor implements ImportLocalizer {
         return new ResultSet(renamed, converted);
     }
 
+    /**
+     * What the CALL a TO_QUERY text holds answers. Under a statement that writes, the procedure runs in that
+     * statement's transaction: what it changes is kept or undone with the statement, which goes on writing into the
+     * transaction it opened - or, where the procedure ended that one, into one of its own.
+     */
+    private ResultSet calledFromQuery(final String call) {
+        final boolean writing = transactionManager.hasActiveTransaction();
+        final List<ResultSet> called;
+        if (writing) {
+            transactionManager.beginAtomicSection();
+        }
+        try {
+            called = executeUnrecorded(call);
+        } finally {
+            if (writing) {
+                transactionManager.endAtomicSection();
+            }
+        }
+        if (writing && !transactionManager.hasActiveTransaction()) {
+            transactionManager.beginTransaction();
+        }
+        return called.isEmpty() ? null : called.get(called.size() - 1);
+    }
+
     /** A number as its digits, with no exponent. */
     private static String plainNumber(final Number value) {
         return value instanceof BigDecimal ? ((BigDecimal) value).toPlainString() : String.valueOf(value);
@@ -28242,6 +32045,7 @@ public class QueryExecutor implements ImportLocalizer {
                     || planningUnreadQuery();
                 if (!peek) {
                     ReadOnlyRequest.requireNoSequenceMove();
+                    SecondaryDatabaseWrites.requireNoSequenceMove(sequence, catalog);
                 }
                 final Map<String, Object> arguments = new HashMap<>();
                 arguments.put(Getnextval.SEQUENCE, sequence);
@@ -28496,11 +32300,22 @@ public class QueryExecutor implements ImportLocalizer {
         return String.valueOf(value);
     }
 
-    /** Whether a call's name reaches no function of any kind and no procedure. */
+    /** Whether a call's name reaches a user-defined function the session knows to be there. */
+    private boolean reachesSeenFunction(final FrostlakeParser.FunctionNameContext called) {
+        final Schema home = functionHome(called);
+        for (final Function overload : functionOverloads(called)) {
+            if (!isHidden(functionGrant(home, overload))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether a call's name reaches no function of any kind and no procedure the session knows. */
     private boolean namesNoRoutine(final FrostlakeParser.FunctionNameContext called) {
         final String name = functionSimpleName(called);
         if (functionRegistry.hasFunction(name) || functionRegistry.hasAggregateFunction(name)
-                || !functionOverloads(called).isEmpty()) {
+                || reachesSeenFunction(called)) {
             return false;
         }
         try {
@@ -28610,8 +32425,10 @@ public class QueryExecutor implements ImportLocalizer {
                 argumentTexts.add(namedArgumentText(arg));
             }
         }
-        TableFunctionArguments.validateNames(functionName, nameToken, namesInOrder);
-        TableFunctionArguments.validateRequiredArguments(functionName, nameToken, namesInOrder, argumentTexts);
+        final boolean qualified = writtenName != null && writtenName.length > 1;
+        TableFunctionArguments.validateNames(functionName, nameToken, qualified, namesInOrder);
+        TableFunctionArguments.validateRequiredArguments(functionName, nameToken, qualified, namesInOrder,
+            argumentTexts);
         if (InferSchemaArguments.FUNCTION.equals(functionName)) {
             new InferSchemaArguments(this, new ExpressionEvaluator(null, functionRegistry, catalog, this))
                 .validate(nameToken, positional, named);
@@ -28624,7 +32441,7 @@ public class QueryExecutor implements ImportLocalizer {
         // FLATTEN's count is judged over the arguments as written: a bare subquery is one of them.
         if ((named == null || named.isEmpty())
                 && !("FLATTEN".equals(functionName) && writtenCount != argumentTexts.size())) {
-            TableFunctionArguments.validateArity(functionName, nameToken, argumentTexts);
+            TableFunctionArguments.validateArity(functionName, nameToken, qualified, argumentTexts);
         }
         final int positionalCount = positional == null ? 0 : positional.size();
         Set<String> correlated = null;
@@ -28634,6 +32451,7 @@ public class QueryExecutor implements ImportLocalizer {
             correlated = GeneratorBounds.correlatedQualifiers(lateralArgumentTypes.aliases(), named.get(0));
             values = rowFreeValues(lateralArgumentTypes.aliases(), correlated);
         }
+        GeneratorBounds.requirePositionalConstants(functionName, positional, rowFreeValues(null, null));
         for (final Integer judged : TableFunctionArguments.judgingOrder(functionName, namesInOrder)) {
             final int i = judged.intValue();
             final String written = namesInOrder.get(i);
@@ -28642,12 +32460,49 @@ public class QueryExecutor implements ImportLocalizer {
                 GeneratorBounds.requireConstant(functionName, named, i - positionalCount,
                     lateralArgumentTypes.aliases(), lateralArgumentTypes.tables(), correlated, values);
             }
-            validateTableFunctionArgumentType(
-                written == null ? TableFunctionArguments.kindOfPositional(functionName, i)
-                    : TableFunctionArguments.kindOfNamed(functionName, written),
-                written == null ? TableFunctionArguments.nameOfPositional(functionName, i) : spelledNames.get(i),
-                argumentTexts.get(i));
+            try {
+                validateTableFunctionArgumentType(
+                    written == null ? TableFunctionArguments.kindOfPositional(functionName, i)
+                        : TableFunctionArguments.kindOfNamed(functionName, written),
+                    written == null ? TableFunctionArguments.nameOfPositional(functionName, i) : spelledNames.get(i),
+                    argumentTexts.get(i));
+            } catch (final MultiColumnScalarSubqueryException severalColumns) {
+                throw placedMultiColumnRefusal(severalColumns,
+                    i < positionalCount ? positional.get(i) : named.get(i - positionalCount).expression(),
+                    argumentTexts.size());
+            }
         }
+    }
+
+    /**
+     * A table function's argument that is a scalar subquery of several columns, refused where the account places
+     * it: at the argument's first parenthesis when it is the call's only argument, as
+     * {@code GENERATOR(ROWCOUNT => (SELECT 1, 2))}, and at the subquery's SELECT beside other arguments
+     * (live-verified). The argument is typed from its own text, which knows no place in the statement, so the
+     * place is read from the call's parse tree; a subquery nested deeper in the argument keeps the refusal as it is.
+     *
+     * @param refused       the refusal as the typing pass raised it
+     * @param argument      the argument's expression, or null for one written otherwise
+     * @param argumentCount how many arguments the call writes
+     * @return the placed refusal
+     */
+    private static MultiColumnScalarSubqueryException placedMultiColumnRefusal(
+            final MultiColumnScalarSubqueryException refused, final FrostlakeParser.ExpressionContext argument,
+            final int argumentCount) {
+        ParserRuleContext inner = argument;
+        while (inner instanceof FrostlakeParser.ParenExprContext
+                && ((FrostlakeParser.ParenExprContext) inner).booleanExpr() instanceof FrostlakeParser.ValueExprContext) {
+            inner = ((FrostlakeParser.ValueExprContext) ((FrostlakeParser.ParenExprContext) inner).booleanExpr())
+                .expression();
+        }
+        if (!(inner instanceof FrostlakeParser.ScalarSubqueryExprContext)) {
+            return refused;
+        }
+        final Token anchor = argumentCount == 1 ? argument.getStart()
+            : ((FrostlakeParser.ScalarSubqueryExprContext) inner).selectStatement().getStart();
+        final SourcePosition at = ExpressionSource.place(anchor.getLine(), anchor.getCharPositionInLine());
+        return new MultiColumnScalarSubqueryException(
+            SqlCompilationError.at(at.getLine(), at.getCharPositionInLine(), MultiColumnScalarSubqueryException.DETAIL));
     }
 
     /**
@@ -28664,6 +32519,18 @@ public class QueryExecutor implements ImportLocalizer {
             @Override
             public Object valueOf(final ParserRuleContext expression) {
                 return evaluateTableFunctionArgument(expression, getOriginalText(expression), null);
+            }
+
+            @Override
+            public DataType typeOf(final ParserRuleContext expression) {
+                try {
+                    final ExpressionEvaluator typer =
+                        new ExpressionEvaluator(null, functionRegistry, catalog, QueryExecutor.this);
+                    lateralArgumentTypes.typeArgumentsOf(typer);
+                    return typer.inferStaticType(ExpressionEvaluator.parse(getOriginalText(expression)));
+                } catch (final RuntimeException untyped) {
+                    return null;
+                }
             }
 
             @Override
@@ -28852,6 +32719,17 @@ public class QueryExecutor implements ImportLocalizer {
             if (!namedUdtfs.isEmpty()) {
                 return plannedUdtf(namedUdtfs, funcCtx.functionName(), functionName, callText,
                     writtenArguments(funcCtx), lateralContext);
+            }
+            // The rows a streaming client sent, where the streaming endpoint runs this statement for them.
+            final ResultSet streamed = tableFunc == null
+                ? StreamedBatch.read(functionName, funcCtx.namedArgumentList()) : null;
+            if (streamed != null) {
+                return new PlannedTableFunction(functionName, callText, new MemoizedResultSet(new ResultSetProvider() {
+                    @Override
+                    public ResultSet getResultSet() {
+                        return streamed;
+                    }
+                }), streamed.getColumns());
             }
             if (tableFunc == null) {
                 final Procedure mixed = StrayArguments.of(funcCtx) == null ? null
@@ -29159,8 +33037,14 @@ public class QueryExecutor implements ImportLocalizer {
                 if (udtf.getUdfLanguage() == UdfLanguage.PYTHON) {
                     DeferredHandlerCheck.require(udtf);
                     oweForHandler(udtf);
-                    return UdfRuntimes.require(UdfLanguage.PYTHON)
-                        .executeTableFunction(udtf, declaredHandlerArguments(udtf, callArgs));
+                    // The handler's imports are found on their stages (see ImportDirectory).
+                    final Object[] outerImports = ImportDirectory.enter(catalog, getS3PathResolver());
+                    try {
+                        return UdfRuntimes.require(UdfLanguage.PYTHON)
+                            .executeTableFunction(udtf, declaredHandlerArguments(udtf, callArgs));
+                    } finally {
+                        ImportDirectory.exit(outerImports);
+                    }
                 }
                 // A body that closes its own frame before a semicolon runs what the frame holds.
                 final String sql = substituteSqlParams(SqlUdfBodyFrame.executableBody(udtf.getBody()),
@@ -29265,9 +33149,11 @@ public class QueryExecutor implements ImportLocalizer {
             }
             // Each call as written keeps a module of its own (see StatementHandlerStates).
             final Object outerSite = StatementHandlerStates.enterReference(site);
+            final Object[] outerImports = ImportDirectory.enter(catalog, getS3PathResolver());
             try {
                 return UdfRuntimes.require(UdfLanguage.PYTHON).executeTablePartition(udtf, declared);
             } finally {
+                ImportDirectory.exit(outerImports);
                 StatementHandlerStates.exitSite(outerSite);
             }
         }
@@ -29420,13 +33306,13 @@ public class QueryExecutor implements ImportLocalizer {
                         for (final Row row : out.writtenFor(i)) {
                             final List<Object> values = new ArrayList<>(partition.get(i).leftRow().getValues());
                             values.addAll(row.getValues());
-                            joined.add(new Row(values));
+                            joined.add(QueryMemory.charge(new Row(values), partition.get(i).leftRow()));
                         }
                     }
                     for (final Row row : out.atEnd()) {
                         final List<Object> values = partitioning.endRow(partition.get(0).leftRow());
                         values.addAll(row.getValues());
-                        joined.add(new Row(values));
+                        joined.add(QueryMemory.charge(new Row(values), partition.get(0).leftRow()));
                     }
                 }
                 return joined;
@@ -29695,6 +33581,7 @@ public class QueryExecutor implements ImportLocalizer {
             return null;
         }
         final Token nameToken = nameCtx.getStart();
+        final boolean qualified = ParseTreeText.functionNameParts(nameCtx).length > 1;
         final List<String> namesInOrder = new ArrayList<>();
         for (final WrittenArgument argument : written) {
             namesInOrder.add(argument.getName() == null ? null : argument.getName().toUpperCase(Locale.ROOT));
@@ -29714,7 +33601,7 @@ public class QueryExecutor implements ImportLocalizer {
             return plannedCall(functionName, callText, tableFunc, bound, null, lateralContext);
         }
         if (!"FLATTEN".equals(functionName)) {
-            TableFunctionArguments.validateNames(functionName, nameToken, namesInOrder);
+            TableFunctionArguments.validateNames(functionName, nameToken, qualified, namesInOrder);
             return null;
         }
         if (written.size() > TableFunctionArguments.flattenParameterCount()) {
@@ -29726,10 +33613,11 @@ public class QueryExecutor implements ImportLocalizer {
         for (int i = 0; i < written.size(); i++) {
             placed.add(namesInOrder.get(i) != null ? null : TableFunctionArguments.flattenParameterAt(i));
         }
-        TableFunctionArguments.validateNames(functionName, nameToken, namesInOrder);
+        TableFunctionArguments.validateNames(functionName, nameToken, qualified, namesInOrder);
         if (!namesInOrder.contains("INPUT") && !"INPUT".equals(placed.get(0))) {
             throw new RuntimeException(SqlCompilationError.at(nameToken.getLine(), nameToken.getCharPositionInLine(),
-                "missing required argument [INPUT] for function [FLATTEN]"));
+                "missing required argument [INPUT] for function [" + (qualified ? "FLATTEN" : nameToken.getText())
+                    + "]"));
         }
         String inputText = null;
         for (int i = 0; i < written.size(); i++) {
@@ -30152,7 +34040,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @return true where it is
      */
     boolean isCountedThroughBody(final FrostlakeParser.SelectStatementContext statement) {
-        return countedThroughBodies.contains(statement);
+        return threadState().countedThroughBodies.contains(statement);
     }
 
     boolean keepsEveryRow(final FrostlakeParser.WhereClauseContext where) {
@@ -30340,9 +34228,13 @@ public class QueryExecutor implements ImportLocalizer {
      */
     private void compileTableFunctionArguments(final FrostlakeParser.TableSourceContext source, final Table table,
                                                final Map<String, Table> aliasToTable, final List<Table> allTables) {
-        if (source == null) {
-            return;
+        if (source != null) {
+            compileSubqueriesIn(tableFunctionArguments(source), table, aliasToTable, allTables, null);
         }
+    }
+
+    /** The expressions a table-function source passes, positional and named; none for any other source. */
+    private static List<ParserRuleContext> tableFunctionArguments(final FrostlakeParser.TableSourceContext source) {
         final List<ParserRuleContext> arguments = new ArrayList<>();
         if (source.FLATTEN() != null && source.flattenArgList() != null) {
             final FrostlakeParser.FlattenArgListContext fal = source.flattenArgList();
@@ -30357,7 +34249,97 @@ public class QueryExecutor implements ImportLocalizer {
         } else if (source.TABLE() != null && source.expression() != null) {
             arguments.add(source.expression());
         }
-        compileSubqueriesIn(arguments, table, aliasToTable, allTables, null);
+        return arguments;
+    }
+
+    /**
+     * Refuses a table function's argument that reads a bare name two relations to its left carry, ahead of the
+     * argument's type: {@code FROM p, q, LATERAL FLATTEN(INPUT => id)} is {@code ambiguous column name 'ID'} whatever
+     * type the two columns have. So is a name both sides of a USING or NATURAL join carry, its merged keys aside: an
+     * argument reads the relations to its left and not the relation the join makes of them.
+     */
+    private void rejectAmbiguousArgumentNames(final List<ParserRuleContext> arguments, final Table table,
+                                              final List<Table> allTables) {
+        if (allTables.size() < 2) {
+            return;
+        }
+        final RelationScopes scopes = new RelationScopes(table, allTables);
+        for (final ParserRuleContext argument : arguments) {
+            final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
+            ExpressionEvaluator.parse(getOriginalText(argument)).accept(names);
+            for (final ColumnReferenceExpression name : names.references()) {
+                if (!name.isQualified() && name.getPositionalOrdinal() <= 0
+                        && (scopes.scopesCarrying(name.getColumnName()) > 1
+                            || sharedBesideKeys(name.getColumnName(), table, allTables))) {
+                    throw new AmbiguousColumnException(name.getColumnName());
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses a table function's argument that reads a column through a qualifier none of the relations to its left
+     * answers to: over {@code t x}, {@code FLATTEN(INPUT => t.a)} is {@code invalid identifier 'T.A'}, the alias
+     * having replaced the table's name. A call mixing named and positional arguments is left to the refusal of that.
+     */
+    private void rejectUnheldArgumentQualifiers(final List<ParserRuleContext> arguments, final Table table,
+                                                final Map<String, Table> scope, final List<Table> allTables) {
+        for (final ParserRuleContext argument : arguments) {
+            if (mixesArguments(argument)) {
+                continue;
+            }
+            final ColumnReferenceCollectWalk names = new ColumnReferenceCollectWalk();
+            ExpressionEvaluator.parse(getOriginalText(argument)).accept(names);
+            for (final ColumnReferenceExpression name : names.references()) {
+                if (name.isQualified() && name.getPosition() != null) {
+                    final ExpressionEvaluator left = new ExpressionEvaluator(table, functionRegistry, catalog, this);
+                    left.setMultiTableContext(scope, allTables);
+                    final SourcePosition displaced = ExpressionSource.beginNested(new SourcePosition(
+                        argument.getStart().getLine(), argument.getStart().getCharPositionInLine()));
+                    try {
+                        left.validateColumnScope(name);
+                    } finally {
+                        ExpressionSource.end(displaced);
+                    }
+                }
+            }
+        }
+    }
+
+    /** Whether a table function's argument names a sequence and reads no column: a GETNEXTVAL's, in either spelling. */
+    private boolean namesASequence(final FrostlakeParser.TableReferenceContext ref) {
+        return drawsSequence(ref) || ref.tableSource().tableFunctionExpr() != null
+            && namesGetnextval(ref.tableSource().tableFunctionExpr().functionName());
+    }
+
+    /** Whether an argument holds a call writing a positional argument after a named one. */
+    private static boolean mixesArguments(final ParseTree node) {
+        if (node instanceof FrostlakeParser.StrayArgumentsContext) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (mixesArguments(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /** Whether two relations carry a name that is no USING or NATURAL key of the relation joined of them. */
+    private static boolean sharedBesideKeys(final String name, final Table joined, final List<Table> relations) {
+        if (joined.getJoinKeyNames() != null && joined.getJoinKeyNames().contains(name)) {
+            return false;
+        }
+        int carriers = 0;
+        for (final Table relation : relations) {
+            for (int i = 0; i < relation.columnCount(); i++) {
+                if (relation.columnAt(i).getName().equals(name)) {
+                    carriers++;
+                    break;
+                }
+            }
+        }
+        return carriers > 1;
     }
 
     /** The values written after each named argument's arrow, where a value is an expression. */
@@ -30423,10 +34405,9 @@ public class QueryExecutor implements ImportLocalizer {
         for (final Map.Entry<String, Table> entry : scope.entrySet()) {
             final String alias = entry.getKey();
             final Table t = entry.getValue();
-            for (int i = 0; i < t.getColumns().size(); i++) {
-                final String colName = t.getColumns().get(i).getName();
+            for (int i = 0; i < t.columnCount(); i++) {
+                final String colName = t.columnsView().get(i).getName();
                 nullContext.put(colName.toUpperCase(Locale.ROOT), null);
-                nullContext.put((t.getName() + "." + colName).toUpperCase(Locale.ROOT), null);
                 nullContext.put((alias + "." + colName).toUpperCase(Locale.ROOT), null);
             }
         }
@@ -30438,6 +34419,13 @@ public class QueryExecutor implements ImportLocalizer {
         // The row around the query is in scope beneath the relations to the left: a table function after a
         // relation reads it as the first item of a FROM does.
         nullContext.underlay(enclosingRow);
+        if (isImplicitlyLateral(rightTableRef)) {
+            final List<ParserRuleContext> arguments = tableFunctionArguments(rightTableRef.tableSource());
+            if (enclosingRow == null && !namesASequence(rightTableRef)) {
+                rejectUnheldArgumentQualifiers(arguments, leftTable, scope, scopeTables);
+            }
+            rejectAmbiguousArgumentNames(arguments, leftTable, scopeTables);
+        }
         // A table function written as this item's source has its ARGUMENT TYPES judged here, before the
         // shape pass, with the relations to the left in scope. The shape pass runs with NULL inputs and
         // answers a 0-column relation for anything it cannot read, which would swallow this refusal and
@@ -30498,9 +34486,9 @@ public class QueryExecutor implements ImportLocalizer {
         if (readPolicy != null) {
             rightTable = withProjectionPolicy(rightTable, readPolicy);
         }
-        // Only a LEFT join written WITH an ON clause null-extends a left row the lateral side leaves unpaired:
-        // live answers LEFT JOIN LATERAL without ON, and FULL or RIGHT JOIN LATERAL, as the inner join
-        // (live-verified), so an empty lateral side drops its left row there.
+        // A LEFT join null-extends a left row the lateral side leaves unpaired by its ON. Without one it answers as
+        // the inner join, as RIGHT and FULL JOIN LATERAL do, so an empty lateral side drops its left row there -
+        // unless every correlated shape is answered: then a LEFT or FULL JOIN of a subquery without an ON keeps it.
         final FrostlakeParser.BooleanExprContext onCondition = joinCtx != null && joinCtx.ON() != null
             ? joinCtx.booleanExpr() : null;
         final boolean nullExtends = onCondition != null && joinCtx.joinType() != null
@@ -30517,6 +34505,7 @@ public class QueryExecutor implements ImportLocalizer {
                 || windowEvaluator.hasWindowFunctionInTree(onCondition));
         final Table lateralShape = rightTable;
         final String lateralAlias = rightAlias;
+        final boolean keepsUnpaired = outerLateralSubqueryWithoutOn(joinCtx);
         // A table function computed from the rows to its left numbers them as its input records; one that
         // reads none of their columns is computed alike for every row and numbers nothing.
         final boolean numbersInputRecords = isImplicitlyLateral(rightTableRef) && namesAColumn(rightTableRef);
@@ -30528,6 +34517,14 @@ public class QueryExecutor implements ImportLocalizer {
         // is called for, and so which rows it numbers.
         final LateralInputFilter inputFilter = !isImplicitlyLateral(rightTableRef) ? null
             : LateralInputFilter.of(this, selectCtx, leftTable, scope, scopeTables, rightTable);
+        // The WHERE that follows reads the conditions tested here as settled (see LeftSettledConjuncts).
+        if (inputFilter != null && aliasToTable instanceof FromClauseRelations) {
+            ((FromClauseRelations) aliasToTable).noteLeftFilter(inputFilter);
+        }
+        // A FLATTEN that reads the left row plainly is planned for the first row it is called for and answered
+        // for the others from what that plan settled (see LateralFlatten).
+        final LateralFlatten plainFlatten = !isImplicitlyLateral(rightTableRef) || onCondition != null
+            || keepsUnpaired || callsNone ? null : LateralFlatten.of(this, rightTableRef);
         final Operator stage = new StageOperator("LATERAL[" + (rightAlias != null ? rightAlias : rightTable.getName())
                 + "]") {
             /** The ON condition, compiled when the stage first runs — by then the plan has accepted it. */
@@ -30541,8 +34538,19 @@ public class QueryExecutor implements ImportLocalizer {
                 }
                 final List<Row> resultRows = new ArrayList<>();
                 long inputRecord = 0;
+                // The aliases whose name no left row answers are tried for one row, not for each.
+                final UnansweredAliases unanswered = new UnansweredAliases(selectAliases.keySet());
+                // Where the rows' names stand in a row is worked out once for the rows of one width, and the names
+                // of a row that nothing was added to and nothing reads any more hold the next row's values.
+                LeftRowLayout layout = null;
+                LeftRowNames spare = null;
+                final LateralFlattenRun flattened = plainFlatten == null ? null : new LateralFlattenRun(plainFlatten,
+                    QueryExecutor.this, scope, scopeTables, selectAliases.keySet(), enclosingRow, resultRows);
                 if (callRanges != null) {
                     callRanges.begin();
+                }
+                if (inputFilter != null && !callsNone) {
+                    inputFilter.runs();
                 }
                 for (final Row leftRow : callsNone ? new ArrayList<Row>() : leftRows) {
                     if (inputFilter != null && !inputFilter.accepts(leftRow)) {
@@ -30550,8 +34558,14 @@ public class QueryExecutor implements ImportLocalizer {
                     }
                     inputRecord++;
                     // Create context with left row values accessible by column name
-                    final LeftRowNames lateralContext = lateralContextOf(leftRow, scope, scopeTables,
+                    if (layout == null || !layout.fits(leftRow)) {
+                        layout = LeftRowLayout.of(scope, scopeTables, leftRow.getValues().size());
+                        spare = null;
+                    }
+                    final LeftRowNames lateralContext = lateralContextOf(leftRow, layout, spare, scopeTables,
                         leftTable.getJoinKeyNames());
+                    spare = null;
+                    final int ownNames = lateralContext.size();
                     lateralContext.underlay(enclosingRow);
                     // A real column of the same name always wins, so the aliases go in only where nothing is
                     // bound. Aliases chain (an alias defined over another alias), so resolve iteratively: each
@@ -30560,7 +34574,7 @@ public class QueryExecutor implements ImportLocalizer {
                     // is simply skipped — the reference then fails as it did before.
                     final Map<String, String> pendingAliases = new LinkedHashMap<>();
                     for (final Map.Entry<String, String> alias : selectAliases.entrySet()) {
-                        if (!lateralContext.containsKey(alias.getKey())) {
+                        if (!lateralContext.containsKey(alias.getKey()) && !unanswered.holds(alias.getKey(), leftRow)) {
                             pendingAliases.put(alias.getKey(), alias.getValue());
                         }
                     }
@@ -30570,6 +34584,7 @@ public class QueryExecutor implements ImportLocalizer {
                         final Iterator<Map.Entry<String, String>> pendingIt = pendingAliases.entrySet().iterator();
                         while (pendingIt.hasNext()) {
                             final Map.Entry<String, String> alias = pendingIt.next();
+                            unanswered.trying();
                             try {
                                 lateralContext.put(alias.getKey(),
                                     evaluateExpressionWithAliases(alias.getValue(), leftRow, leftTable, scope,
@@ -30578,11 +34593,25 @@ public class QueryExecutor implements ImportLocalizer {
                                 progressed = true;
                             } catch (final RuntimeException notComputableYet) {
                                 // retry next pass once more aliases are bound
+                                unanswered.note(alias.getKey(), alias.getValue(), leftRow);
                             }
                         }
                     }
+                    if (flattened != null && flattened.settled(layout)) {
+                        flattened.answer(leftRow, lateralContext, numbersInputRecords ? inputRecord : 1L);
+                        if (callRanges != null) {
+                            callRanges.add(flattened.answered(), flattened.holdsValue());
+                        }
+                        if (pendingAliases.isEmpty() && lateralContext.size() == ownNames) {
+                            spare = lateralContext;
+                        }
+                        continue;
+                    }
                     // Execute right side with lateral context
                     final TableData rightData;
+                    final MemoryMark memory = QueryMemory.mark();
+                    final long flattenedBefore = FlattenCall.inputsAnswered();
+                    LateralFlatten.notePlanned();
                     lateralArgumentTypes.begin(scope, scopeTables);
                     final Long displacedRecord = InputRecordSequence.begin(numbersInputRecords ? inputRecord : 1L);
                     final Map<String, Object> namesAround = SubqueryCompilation.begin(null);
@@ -30598,6 +34627,11 @@ public class QueryExecutor implements ImportLocalizer {
                         SubqueryCompilation.end(namesAround);
                         InputRecordSequence.end(displacedRecord);
                     }
+                    if (flattened != null) {
+                        flattened.settle(rightData.table, layout, lateralContext, flattenedBefore);
+                    }
+                    // The joined rows hold its values, and let its rows go.
+                    QueryMemory.joined(memory, rightData.rows);
                     if (callRanges != null) {
                         callRanges.add(rightData.table, rightData.rows);
                     }
@@ -30605,15 +34639,27 @@ public class QueryExecutor implements ImportLocalizer {
                     // null-extended over the lateral's columns — LEFT JOIN LATERAL (...) ON TRUE must never drop
                     // left rows (12-month trend queries rely on zero-count rows surviving).
                     if (condition != null) {
-                        final int rightWidth = rightData.table != null ? rightData.table.getColumns().size() : 0;
-                        resultRows.addAll(condition.rowsFor(leftRow, rightData.rows, rightWidth, lateralContext));
+                        final int rightWidth = rightData.table != null ? rightData.table.columnCount() : 0;
+                        for (final Row paired
+                                : condition.rowsFor(leftRow, rightData.rows, rightWidth, lateralContext)) {
+                            resultRows.add(QueryMemory.chargeShared(paired));
+                        }
+                        continue;
+                    }
+                    if (keepsUnpaired && rightData.rows.isEmpty()) {
+                        final List<Object> extended = new ArrayList<>(leftRow.getValues());
+                        final int rightWidth = rightData.table != null ? rightData.table.columnCount() : 0;
+                        for (int i = 0; i < rightWidth; i++) {
+                            extended.add(null);
+                        }
+                        resultRows.add(QueryMemory.chargeShared(new Row(extended)));
                         continue;
                     }
                     // Combine left row with each right row
                     for (final Row rightRow : rightData.rows) {
                         final List<Object> combinedValues = new ArrayList<>(leftRow.getValues());
                         combinedValues.addAll(rightRow.getValues());
-                        resultRows.add(QueryMemory.charged(new Row(combinedValues)));
+                        resultRows.add(QueryMemory.chargeShared(new Row(combinedValues)));
                     }
                 }
                 if (callRanges != null) {
@@ -30681,7 +34727,18 @@ public class QueryExecutor implements ImportLocalizer {
      *
      * @param mergedKeys the left relation's USING or NATURAL keys, or null for none
      */
-    private static LeftRowNames lateralContextOf(final Row leftRow, final Map<String, Table> scope,
+    static LeftRowNames lateralContextOf(final Row leftRow, final LeftRowLayout layout,
+                                         final LeftRowNames spare, final List<Table> scopeTables,
+                                         final List<String> mergedKeys) {
+        final LeftRowNames lateralContext = layout.bind(leftRow, spare);
+        if (mergedKeys != null || scopeTables.size() > 1) {
+            bindJoinedNames(lateralContext, leftRow, scopeTables, mergedKeys);
+        }
+        return lateralContext;
+    }
+
+    /** The same names, worked out for this one row. */
+    static LeftRowNames lateralContextOf(final Row leftRow, final Map<String, Table> scope,
                                                         final List<Table> scopeTables,
                                                         final List<String> mergedKeys) {
         final LeftRowNames lateralContext = new LeftRowNames();
@@ -30689,15 +34746,13 @@ public class QueryExecutor implements ImportLocalizer {
         for (int pass = 0; pass < 2; pass++) {
             int offset = 0;
             for (final Table t : scopeTables) {
-                for (int i = 0; i < t.getColumns().size() && offset + i < leftRow.getValues().size(); i++) {
-                    final TableColumn column = t.getColumns().get(i);
+                for (int i = 0; i < t.columnCount() && offset + i < leftRow.getValues().size(); i++) {
+                    final TableColumn column = t.columnsView().get(i);
                     final String colName = column.getName();
                     final Object value = leftRow.getValue(offset + i);
                     bindLateral(lateralContext, colName, value, pass);
-                    // Also add with table prefix and every alias prefix that names this table
-                    bindLateral(lateralContext, t.getName() + "." + colName, value, pass);
+                    // Also add every prefix the FROM clause names this table by: an alias replaces the table's name
                     noteLateralCollation(collated, colName, column, pass);
-                    noteLateralCollation(collated, t.getName() + "." + colName, column, pass);
                     for (final Map.Entry<String, Table> entry : scope.entrySet()) {
                         if (entry.getValue() == t) {
                             bindLateral(lateralContext, entry.getKey() + "." + colName, value, pass);
@@ -30705,7 +34760,7 @@ public class QueryExecutor implements ImportLocalizer {
                         }
                     }
                 }
-                offset += t.getColumns().size();
+                offset += t.columnCount();
             }
         }
         OuterNameBindings.recordCollations(lateralContext, collated, null);
@@ -30723,8 +34778,8 @@ public class QueryExecutor implements ImportLocalizer {
         int offset = 0;
         for (final Table t : scopeTables) {
             final Set<String> own = new HashSet<>();
-            for (int i = 0; i < t.getColumns().size(); i++) {
-                final String colName = t.getColumns().get(i).getName();
+            for (int i = 0; i < t.columnCount(); i++) {
+                final String colName = t.columnsView().get(i).getName();
                 if (own.add(colName)) {
                     final Integer before = carriers.get(colName);
                     carriers.put(colName, Integer.valueOf(before == null ? 1 : before.intValue() + 1));
@@ -30733,7 +34788,7 @@ public class QueryExecutor implements ImportLocalizer {
                     merged.put(colName, leftRow.getValue(offset + i));
                 }
             }
-            offset += t.getColumns().size();
+            offset += t.columnCount();
         }
         for (final Map.Entry<String, Integer> carried : carriers.entrySet()) {
             final String colName = carried.getKey();
@@ -30801,8 +34856,8 @@ public class QueryExecutor implements ImportLocalizer {
         }
 
         // Search in left table first
-        for (int i = 0; i < leftTable.getColumns().size(); i++) {
-            final TableColumn col = leftTable.getColumns().get(i);
+        for (int i = 0; i < leftTable.columnCount(); i++) {
+            final TableColumn col = leftTable.columnsView().get(i);
             if (col.getName().toUpperCase(Locale.ROOT).equals(columnName)) {
                 if (tableName == null || leftTable.getName().toUpperCase(Locale.ROOT).contains(tableName)) {
                     return combinedRow.getValue(i);
@@ -30811,9 +34866,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
 
         // Search in right table
-        final int offset = leftTable.getColumns().size();
-        for (int i = 0; i < rightTable.getColumns().size(); i++) {
-            final TableColumn col = rightTable.getColumns().get(i);
+        final int offset = leftTable.columnCount();
+        for (int i = 0; i < rightTable.columnCount(); i++) {
+            final TableColumn col = rightTable.columnsView().get(i);
             if (col.getName().toUpperCase(Locale.ROOT).equals(columnName)) {
                 if (tableName == null || rightTable.getName().toUpperCase(Locale.ROOT).contains(tableName)) {
                     return combinedRow.getValue(offset + i);
@@ -30842,6 +34897,84 @@ public class QueryExecutor implements ImportLocalizer {
      */
     Table mergeTableMetadata(final Table left, final Table right, final Set<String> mergedNames) {
         return mergeTableMetadata(left, right, mergedNames, JoinType.INNER);
+    }
+
+    /** The relation a comma makes of what stands before it and an item joined on its own (see keepMergedKeys). */
+    Table besideItem(final Table left, final Table item) {
+        return keepMergedKeys(mergeTableMetadata(left, item), left, item, Collections.<String>emptySet());
+    }
+
+    /**
+     * Records on a join's relation the USING and NATURAL keys its right side merged in joins of its own: they stay
+     * merged columns, which {@code SELECT *} shows first, ahead of the left side's columns and of the keys merged
+     * there (live-verified: {@code (1 AS k) a, (2 AS k) b RIGHT JOIN (3 AS k) c USING (k)} projects 3, 1). A key whose
+     * name the left side carries too is no name a query can read, and is kept by its place alone.
+     *
+     * @param joined the join's relation
+     * @param left   its left side
+     * @param right  its right side
+     * @param own    the keys the join itself merges, which hold the right side's of the same name already
+     * @return {@code joined}
+     */
+    private Table keepMergedKeys(final Table joined, final Table left, final Table right, final Set<String> own) {
+        final int offset = left.columnCount();
+        final List<String> names = new ArrayList<>();
+        final List<MergedKeyPlaces> places = new ArrayList<>();
+        for (final MergedKeyPlaces key : right.getMergedKeyPlaces()) {
+            places.add(key.shifted(offset));
+        }
+        if (right.getJoinKeyNames() != null) {
+            for (final String key : right.getJoinKeyNames()) {
+                if (own.contains(key)) {
+                    continue;
+                }
+                if (!carriesColumnNamed(left, key)) {
+                    names.add(key);
+                    continue;
+                }
+                final List<Integer> copies = new ArrayList<>();
+                int shown = -1;
+                for (int i = 0; i < right.columnCount(); i++) {
+                    final TableColumn column = right.columnsView().get(i);
+                    if (column.getName().equals(key)) {
+                        shown = shown < 0 && !column.isHiddenFromStar() ? offset + i : shown;
+                        copies.add(Integer.valueOf(offset + i));
+                    }
+                }
+                places.add(new MergedKeyPlaces(shown, copies));
+            }
+        }
+        places.addAll(joined.getMergedKeyPlaces());
+        joined.setMergedKeyPlaces(places);
+        if (joined.getJoinKeyNames() != null) {
+            for (final String earlier : joined.getJoinKeyNames()) {
+                if (!names.contains(earlier)) {
+                    names.add(earlier);
+                }
+            }
+        }
+        if (!names.isEmpty()) {
+            joined.setJoinKeyNames(names);
+        }
+        return joined;
+    }
+
+    /**
+     * The relation whose record of name scopes and merged keys a condition between two sides reads: the left side's,
+     * unless the right one is a join group that merged keys of its own.
+     */
+    private Table namesOfJoin(final Table left, final Table right) {
+        return right.getJoinKeyNames() == null && right.getMergedKeyPlaces().isEmpty() ? left : besideItem(left, right);
+    }
+
+    /** Whether a relation has a column of exactly this name. */
+    private static boolean carriesColumnNamed(final Table relation, final String name) {
+        for (final TableColumn column : relation.columnsView()) {
+            if (column.getName().equals(name)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -30910,6 +35043,7 @@ public class QueryExecutor implements ImportLocalizer {
         if (!keyNames.isEmpty()) {
             joined.setJoinKeyNames(keyNames);
         }
+        joined.setMergedKeyPlaces(left.getMergedKeyPlaces());
         return joined;
     }
 
@@ -30943,7 +35077,7 @@ public class QueryExecutor implements ImportLocalizer {
      * @param joins the explicit joins
      * @return the items after the first and the joins, in written order
      */
-    private static List<ParserRuleContext> fromStepsInWrittenOrder(
+    static List<ParserRuleContext> fromStepsInWrittenOrder(
             final List<FrostlakeParser.TableReferenceContext> items,
             final List<FrostlakeParser.JoinClauseContext> joins, final boolean firstIsAStep) {
         final List<ParserRuleContext> steps = new ArrayList<>();
@@ -31021,12 +35155,27 @@ public class QueryExecutor implements ImportLocalizer {
 
     /** The join type a clause declares — INNER when it names none. */
     /**
-     * The kind a LATERAL join is EVALUATED as, which is not always the kind it is written as: only a
-     * LEFT JOIN LATERAL carrying an ON null-extends the left row when the lateral side is empty. Written
-     * without one — and written FULL or RIGHT either way — it drops that row, as an inner join does.
+     * The kind a LATERAL join is EVALUATED as, which is not always the kind it is written as: only a LEFT JOIN
+     * LATERAL carrying an ON null-extends the left row when the lateral side is empty; written without one, RIGHT or
+     * FULL it drops that row, as an inner join does (but see {@link #outerLateralSubqueryWithoutOn}).
      */
     private JoinType lateralJoinKind(final FrostlakeParser.JoinClauseContext joinCtx) {
-        return joinTypeOf(joinCtx) == JoinType.LEFT && joinCtx.ON() != null ? JoinType.LEFT : JoinType.INNER;
+        return (joinTypeOf(joinCtx) == JoinType.LEFT && joinCtx.ON() != null) || outerLateralSubqueryWithoutOn(joinCtx)
+            ? JoinType.LEFT : JoinType.INNER;
+    }
+
+    /**
+     * Whether a join is a LEFT or a FULL JOIN of a lateral subquery written with no condition of any kind, on an
+     * engine that answers every correlated shape: the row to its left is kept, null-extended, where the subquery
+     * answers none — whether its body reads a table or not.
+     */
+    private boolean outerLateralSubqueryWithoutOn(final FrostlakeParser.JoinClauseContext joinCtx) {
+        return joinCtx != null && joinCtx.ON() == null && joinCtx.USING() == null && joinCtx.NATURAL() == null
+            && joinCtx.ASOF() == null && joinCtx.joinType() != null
+            && (joinCtx.joinType().LEFT() != null || joinCtx.joinType().FULL() != null)
+            && joinCtx.tableReference().tableSource() != null
+            && joinCtx.tableReference().tableSource().selectStatement() != null
+            && !restrictsCorrelatedSubqueries();
     }
 
     private JoinType joinTypeOf(final FrostlakeParser.JoinClauseContext joinCtx) {
@@ -31075,12 +35224,12 @@ public class QueryExecutor implements ImportLocalizer {
      * segment. The returned copy carries the same columns, so {@code alias.column} still resolves,
      * but its distinct identity lets each alias map to its own side of the combined row.
      */
-    private Table distinctJoinTable(final Table rightTable, final List<Table> existingTables) {
+    Table distinctJoinTable(final Table rightTable, final List<Table> existingTables) {
         for (final Table existing : existingTables) {
             if (existing == rightTable) {
                 // Columns of its own too, each a copy with every attribute: a star finds a name held twice by its
                 // column's identity (see bareStarSlots), and shared instances read the first alias's twice.
-                final List<TableColumn> columns = new ArrayList<>(rightTable.getColumns().size());
+                final List<TableColumn> columns = new ArrayList<>(rightTable.columnCount());
                 for (final TableColumn column : rightTable.getColumns()) {
                     columns.add(column.copy());
                 }
@@ -31088,6 +35237,7 @@ public class QueryExecutor implements ImportLocalizer {
                     rightTable.isTemporary(), rightTable.isTransient());
                 // Still the same table's columns: typed and tagged as the first instance's are.
                 copy.markCopiedFrom(rightTable);
+                copy.setCarriedFloors(aggregationFloors(rightTable));
                 return copy;
             }
         }
@@ -31189,10 +35339,14 @@ public class QueryExecutor implements ImportLocalizer {
             }
             return settled;
         } catch (final RuntimeException undetermined) {
-            // A call only a policy's body may make is refused with the statement that stores it, and so is a field a
-            // structured OBJECT does not declare.
-            if (SqlCompilationError.isCompilationError(undetermined.getMessage())
+            // A call only a policy's body may make is refused with the statement that stores it, and so are a field a
+            // structured OBJECT does not declare, a relation the session may not read and one whose columns are not
+            // here to be read. A cancel or a timeout ends that statement.
+            if (StatementCanceledException.endsStatement(undetermined)
+                    || undetermined instanceof ExternalIcebergTableRefusal
+                    || SqlCompilationError.isCompilationError(undetermined.getMessage())
                     || undetermined instanceof PolicyOnlyCallRefusal
+                    || undetermined instanceof PrivilegeRefusal
                     || undetermined instanceof StructuredFieldRefusal) {
                 throw undetermined;
             }
@@ -31241,6 +35395,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final Table derived = new Table(tableName, columns, false);
         derived.setRelationStatistics(rs.getRelationStatistics());
+        derived.setCarriedFloors(rs.getCarriedFloors());
         return derived;
     }
 
@@ -31251,6 +35406,8 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final Table derived = new Table(tableName, columns, false);
         derived.setRelationStatistics(rs.getRelationStatistics());
+        derived.setFromlessItems(rs.getFromlessItems());
+        derived.setCarriedFloors(rs.getCarriedFloors());
         return derived;
     }
 
@@ -31268,6 +35425,9 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final Table derived = new Table(tableName, columns, false);
         derived.setRelationStatistics(rs.getRelationStatistics());
+        derived.setFromlessItems(rs.getFromlessItems());
+        derived.setCarriedFloors(renamedFloors(rs.getCarriedFloors(), GroupFloors.namesOfResult(rsColumns),
+            columnNames));
         return derived;
     }
 
@@ -31612,6 +35772,66 @@ public class QueryExecutor implements ImportLocalizer {
         return perBranch;
     }
 
+    /**
+     * Refuses, while the statement compiles, a set operation's string literal arm in a column beside an exact or an
+     * approximate number arm when the number it spells has more than 38 digits after its point: the arms meet at an
+     * intermediate NUMBER no NUMBER takes, so {@code SELECT '1e-400' UNION ALL SELECT 1.5::FLOAT} is "Invalid
+     * intermediate datatype: NUMBER(401,400)." and {@code SELECT 1 INTERSECT SELECT '1e-39'} NUMBER(40,39), while
+     * beside a DECFLOAT or a text it is read (live-verified; see ImpliedTextNumber#overScaledRefusal).
+     */
+    private static void rejectOverScaledTextArms(final List<FrostlakeParser.SelectOperandContext> operands,
+                                                 final List<List<ResultSetColumn>> branchColumns) {
+        final int columns = branchColumns.isEmpty() ? 0 : branchColumns.get(0).size();
+        for (int i = 0; i < columns; i++) {
+            if (!anyArmNumber(branchColumns, i)) {
+                continue;
+            }
+            for (final FrostlakeParser.SelectOperandContext operand : operands) {
+                if (operand.selectClause() == null || operand.selectClause().selectList() == null
+                        || i >= operand.selectClause().selectList().selectItem().size()) {
+                    continue;
+                }
+                final String written = stringLiteralText(operand.selectClause().selectList().selectItem(i));
+                final String refusal = written == null ? null : ImpliedTextNumber.overScaledRefusal(written);
+                if (refusal != null) {
+                    throw new RuntimeException(refusal);
+                }
+            }
+        }
+    }
+
+    /** Whether any arm's column {@code i} is declared an exact or an approximate number, a DECFLOAT not. */
+    private static boolean anyArmNumber(final List<List<ResultSetColumn>> branchColumns, final int i) {
+        for (final List<ResultSetColumn> branch : branchColumns) {
+            if (i < branch.size()) {
+                final DataType type = branch.get(i).getStaticType();
+                if (type instanceof NumericType && !NumericType.isDecfloat(type)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** The text of a select item that is a bare string literal, else null. */
+    private static String stringLiteralText(final FrostlakeParser.SelectItemContext item) {
+        if (!SelectItemAccessors.isExprItem(item)) {
+            return null;
+        }
+        final FrostlakeParser.ExpressionContext valueExpr = SelectItemAccessors.getItemValueExpr(item);
+        if (valueExpr == null) {
+            return null;
+        }
+        try {
+            final Expression parsed = ExpressionEvaluator.parse(ParseTreeText.getOriginalText(valueExpr));
+            return parsed instanceof LiteralExpression && ((LiteralExpression) parsed).getType() == LiteralType.STRING
+                && ((LiteralExpression) parsed).getValue() != null
+                ? String.valueOf(((LiteralExpression) parsed).getValue()) : null;
+        } catch (final RuntimeException notALiteral) {
+            return null;
+        }
+    }
+
     /** The numeric measurement of one select item when it is a bare string literal spelling a
      *  number, else null. */
     /**
@@ -31820,8 +36040,8 @@ public class QueryExecutor implements ImportLocalizer {
                     || ((LiteralExpression) parsed).getType() != LiteralType.STRING) {
                 return null;
             }
-            return NumericLiteralTypes.forDecimal(
-                DecimalText.parse(String.valueOf(((LiteralExpression) parsed).getValue()).trim()));
+            final BigDecimal spelled = DecimalText.spelled(String.valueOf(((LiteralExpression) parsed).getValue()).trim());
+            return spelled == null ? null : NumericLiteralTypes.forDecimal(spelled);
         } catch (final RuntimeException notANumericLiteral) {
             return null;
         }
@@ -31848,7 +36068,7 @@ public class QueryExecutor implements ImportLocalizer {
         }
         final List<FrostlakeParser.SelectItemContext> items =
             body.selectOperand(0).selectClause().selectList().selectItem();
-        if (items.size() != derived.getColumns().size()) {
+        if (items.size() != derived.columnCount()) {
             return;
         }
         for (int i = 0; i < items.size(); i++) {
@@ -31861,7 +36081,7 @@ public class QueryExecutor implements ImportLocalizer {
                 final Expression item = ExpressionEvaluator.parse(
                     ParseTreeText.getOriginalText(SelectItemAccessors.getItemExpression(items.get(i))));
                 if (VolatileCalls.writes(item)) {
-                    derived.getColumns().get(i).setVolatileDraw(true);
+                    derived.columnsView().get(i).setVolatileDraw(true);
                 }
             } catch (final RuntimeException unparsed) {
                 // An item the expression parser does not take draws nothing it can tell.
@@ -31983,7 +36203,7 @@ public class QueryExecutor implements ImportLocalizer {
         // The result's own column carries the width the plan computes the item at; what a CTAS, a view or an
         // enclosing query declares from it stays the item's declared type.
         final DataType plannedType = staticType == null || projectionTypes == null || expressionText == null
-            || declaresTableColumns ? staticType
+            || threadState().declaresTableColumns ? staticType
             : planReportedProjectionType(expressionText, projectionTypes, staticType);
         final ResultSetColumn column = new ResultSetColumn(name,
             staticType == null && (isBareNullLiteral(expressionText)
@@ -32016,14 +36236,18 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
-    /** Whether a select item is a reference to a column holding nothing but an untyped NULL. */
+    /**
+     * Whether a select item is a reference to a column holding nothing but an untyped NULL, or an aggregate or
+     * window function answering one of its values over such a column or the bare word.
+     */
     private static boolean projectsUntypedNullColumn(final String expressionText,
                                                      final ExpressionEvaluator projectionTypes) {
         if (expressionText == null || projectionTypes == null || expressionText.trim().isEmpty()) {
             return false;
         }
         try {
-            return projectionTypes.readsUntypedNull(ExpressionEvaluator.parse(expressionText));
+            final Expression parsed = ExpressionEvaluator.parse(expressionText);
+            return projectionTypes.readsUntypedNull(parsed) || projectionTypes.picksUntypedNull(parsed);
         } catch (final RuntimeException notAnExpression) {
             return false;
         }
@@ -32180,6 +36404,91 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
+    /**
+     * Refuses a FROM-clause VALUES column a row's type cannot fold into, judging the rows' static types alone (see
+     * ValuesColumnFold); a column with a row the channel cannot read or type is left to the rows' computation.
+     */
+    private void rejectUnfoldedValuesColumns(final List<FrostlakeParser.ValueTupleContext> tuples,
+                                             final ExpressionEvaluator valuesTyper) {
+        final int width = tuples.get(0).valueList().booleanExpr().size();
+        for (int column = 0; column < width; column++) {
+            final List<Expression> cells = new ArrayList<>();
+            final List<DataType> cellTypes = new ArrayList<>();
+            final List<DataType> typed = new ArrayList<>();
+            boolean readable = true;
+            for (final FrostlakeParser.ValueTupleContext tuple : tuples) {
+                final String exprText = getOriginalText(tuple.valueList().booleanExpr(column));
+                final Expression cell = parsedValuesItem(exprText);
+                DataType type = null;
+                if (cell != null && !isBareNullLiteral(exprText)) {
+                    try {
+                        type = valuesTyper.inferStaticType(cell);
+                    } catch (final RuntimeException untyped) {
+                        readable = false;
+                    }
+                    if (type == null) {
+                        readable = false;
+                    }
+                }
+                readable &= cell != null;
+                cells.add(cell);
+                cellTypes.add(type);
+                if (type != null) {
+                    typed.add(type);
+                }
+            }
+            if (readable && !typed.isEmpty()) {
+                untypeNullTextCells(cells, cellTypes, typed);
+                if (!typed.isEmpty()) {
+                    ValuesColumnFold.fold(cells, cellTypes);
+                }
+            }
+        }
+    }
+
+    /**
+     * Refuses a LATERAL VALUES clause whose item reads a relation before it, while the statement compiles and so
+     * whatever rows that relation holds: {@code FROM fy, LATERAL (VALUES (fy.id))} is
+     * {@code Invalid expression [FY.ID] in VALUES clause}. A clause naming a column found nowhere is left to its
+     * rows, which refuse that name.
+     */
+    private void rejectLateralValuesReads(final FrostlakeParser.TableReferenceContext ref, final Table left,
+                                          final Map<String, Table> relations) {
+        final FrostlakeParser.TableSourceContext source = ref.tableSource();
+        if (source == null || source.VALUES() == null || ValueTuples.of(source) == null) {
+            return;
+        }
+        final Set<String> leftNames = ValuesOuterNames.namesOf(relations);
+        final List<Expression> items = new ArrayList<>();
+        for (final FrostlakeParser.ValueTupleContext tuple : ValueTuples.of(source)) {
+            for (final FrostlakeParser.BooleanExprContext expr : tuple.valueList().booleanExpr()) {
+                final Expression item = parsedValuesItem(getOriginalText(expr));
+                if (item == null || ValuesOuterNames.readsUnknown(item, leftNames)) {
+                    return;
+                }
+                items.add(item);
+            }
+        }
+        for (final Expression item : items) {
+            if (ValuesOuterNames.readsOnlyOuter(item, leftNames, null)) {
+                final RuntimeException echoed = ValuesFoldFault.refusalEchoing(item,
+                    new ExpressionEvaluator(left, functionRegistry, catalog, this), false);
+                if (echoed != null) {
+                    throw new ValuesOuterReadRefusal(echoed);
+                }
+            }
+        }
+    }
+
+    /** A VALUES item's text, parsed, or null when it is no expression. */
+    private static Expression parsedValuesItem(final String exprText) {
+        try {
+            return ExpressionEvaluator.parse(exprText);
+        } catch (final RuntimeException notAnExpression) {
+            return null;
+        }
+    }
+
     /** The static type of one VALUES cell's expression, or null when the channel cannot type it. */
     private static DataType valuesItemStaticType(final String exprText, final ExpressionEvaluator evaluator) {
         try {
@@ -32309,6 +36618,8 @@ public class QueryExecutor implements ImportLocalizer {
         renamed.setPlanColumnNames(table.getPlanColumnNames());
         renamed.setRelationStatistics(table.isCatalogResident()
             ? new DerivedStatistics(this, null, table, null) : table.getRelationStatistics());
+        renamed.setCarriedFloors(renamedFloors(aggregationFloors(table), GroupFloors.namesOf(originalColumns),
+            GroupFloors.namesOf(newColumns)));
         return renamed;
     }
 
@@ -32333,6 +36644,25 @@ public class QueryExecutor implements ImportLocalizer {
     }
 
     /**
+     * As {@link #whereEquiJoinKeys(FrostlakeParser.SelectClauseContext, Table, Table, Map, List, String)}, for a
+     * comma-separated item joined on its own, whose relations {@code aliasToTable} and {@code allTables} hold already.
+     */
+    private EquiJoinKeys whereKeysOfItem(final FrostlakeParser.SelectClauseContext ctx, final Table leftTable,
+                                         final Table item, final Map<String, Table> aliasToTable,
+                                         final List<Table> allTables) {
+        final FrostlakeParser.WhereClauseContext where = getWhereClause(ctx);
+        if (where == null || where.booleanExpr() == null) {
+            return null;
+        }
+        try {
+            return extractEquiJoinKeys(ExpressionEvaluator.parse(getOriginalText(where.booleanExpr())), leftTable, item,
+                aliasToTable, allTables, true);
+        } catch (final RuntimeException notLiftable) {
+            return null;
+        }
+    }
+
+    /**
      * As {@link #whereEquiJoinKeys(FrostlakeParser.SelectClauseContext, Table, Table, Map, List, String)}, over a
      * WHERE given as text — a legacy outer join's conjuncts without a marker — or none when it is null.
      */
@@ -32347,7 +36677,8 @@ public class QueryExecutor implements ImportLocalizer {
         final List<Table> tables = new ArrayList<>(allTables);
         tables.add(rightTable);
         try {
-            return extractEquiJoinKeys(ExpressionEvaluator.parse(whereText), leftTable, rightTable, scoped, tables);
+            return extractEquiJoinKeys(ExpressionEvaluator.parse(whereText), leftTable, rightTable, scoped, tables,
+                true);
         } catch (final RuntimeException notLiftable) {
             // A WHERE the expression grammar will not parse on its own is simply not pushed down.
             return null;
@@ -32365,17 +36696,25 @@ public class QueryExecutor implements ImportLocalizer {
      * reading one side's columns alone, as {@code COALESCE(a.k, -1) = COALESCE(b.k, -1)} or
      * {@code a.k::VARCHAR = b.k::VARCHAR}; such an expression is computed once per row, see {@link JoinSideKey}.
      *
-     * @param tables the relations of the combined row, in its order, as the condition's evaluator reads them
+     * <p>With {@code mixedKinds}, {@code =} between two columns of different kinds keys too where each side can be
+     * read as the comparison compares it — a text beside a VARIANT, a number beside a VARIANT, a text beside a
+     * number (see {@link HashJoinKeyTypes#readingsOfMixedKinds}) — as the condition's own evaluator compares them.
+     *
+     * @param tables     the relations of the combined row, in its order, as the condition's evaluator reads them
+     * @param mixedKinds whether the condition is judged by an evaluator of its own text over the combined row
      */
     private EquiJoinKeys extractEquiJoinKeys(final Expression condition, final Table leftTable,
                                              final Table rightTable, final Map<String, Table> aliasToTable,
-                                             final List<Table> tables) {
+                                             final List<Table> tables, final boolean mixedKinds) {
         final List<Integer> leftIdx = new ArrayList<>();
         final List<Integer> rightIdx = new ArrayList<>();
         final List<Expression> leftExpr = new ArrayList<>();
         final List<Expression> rightExpr = new ArrayList<>();
-        if (!collectEquiKeys(condition, leftTable, rightTable, aliasToTable, tables, leftIdx, rightIdx,
-                leftExpr, rightExpr)) {
+        final List<JoinKeyReading[]> readings = mixedKinds ? new ArrayList<JoinKeyReading[]>() : null;
+        final Expression settled = mixedKinds
+            ? VariantJoinEqualities.standing(condition, leftTable, rightTable, aliasToTable, tables, this) : condition;
+        if (!collectEquiKeys(settled, leftTable, rightTable, aliasToTable, tables, leftIdx, rightIdx,
+                leftExpr, rightExpr, readings)) {
             return null;
         }
         if (leftIdx.isEmpty()) {
@@ -32384,23 +36723,169 @@ public class QueryExecutor implements ImportLocalizer {
         final int[] l = new int[leftIdx.size()];
         final int[] r = new int[rightIdx.size()];
         boolean computed = false;
+        boolean mixed = false;
         for (int i = 0; i < l.length; i++) {
             l[i] = leftIdx.get(i);
             r[i] = rightIdx.get(i);
             computed = computed || leftExpr.get(i) != null || rightExpr.get(i) != null;
+            mixed = mixed || readings != null && readings.get(i) != null;
         }
+        final EquiJoinKeys keys;
         if (!computed) {
-            return new EquiJoinKeys(l, r, null, null);
+            keys = new EquiJoinKeys(l, r, null, null);
+        } else {
+            final ExpressionEvaluator keyEval = new ExpressionEvaluator(namesOfJoin(leftTable, rightTable),
+                functionRegistry, catalog, this);
+            keyEval.setMultiTableContext(aliasToTable, tables);
+            final JoinSideKey[] leftReaders = new JoinSideKey[l.length];
+            final JoinSideKey[] rightReaders = new JoinSideKey[l.length];
+            for (int i = 0; i < l.length; i++) {
+                leftReaders[i] = sideKeyReader(keyEval, leftExpr.get(i), 0, rightTable.columnCount());
+                rightReaders[i] = sideKeyReader(keyEval, rightExpr.get(i), leftTable.columnCount(), 0);
+            }
+            keys = new EquiJoinKeys(l, r, leftReaders, rightReaders);
         }
-        final ExpressionEvaluator keyEval = new ExpressionEvaluator(leftTable, functionRegistry, catalog, this);
+        if (mixed) {
+            final JoinKeyReading[] leftReadings = new JoinKeyReading[l.length];
+            final JoinKeyReading[] rightReadings = new JoinKeyReading[l.length];
+            for (int i = 0; i < l.length; i++) {
+                final JoinKeyReading[] pair = readings.get(i);
+                leftReadings[i] = pair == null ? JoinKeyReading.AS_CARRIED : pair[0];
+                rightReadings[i] = pair == null ? JoinKeyReading.AS_CARRIED : pair[1];
+            }
+            keys.readAs(leftReadings, rightReadings);
+        }
+        return keys;
+    }
+
+    /**
+     * The key of an ON condition that {@code ARRAY_CONTAINS(<value>::VARIANT, <array>)} opens, the value reading one
+     * side's columns alone and the array the other's; null where it opens otherwise. Only the first conjunct keys: a
+     * FALSE there is the condition's answer, where a conjunct ahead of it is evaluated for every pair.
+     */
+    private ArrayMemberKey arrayMemberKey(final Expression condition, final Table leftTable, final Table rightTable,
+                                          final Map<String, Table> aliasToTable, final List<Table> tables) {
+        Expression leading = condition;
+        while (leading instanceof BinaryOperationExpression
+                && ((BinaryOperationExpression) leading).getOperator() == BinaryOperator.AND) {
+            leading = ((BinaryOperationExpression) leading).getLeft();
+        }
+        if (leading.getClass() != FunctionCallExpression.class || !isPlainBuiltInCall((FunctionCallExpression) leading)
+                || !"ARRAY_CONTAINS".equalsIgnoreCase(((FunctionCallExpression) leading).getFunctionName())
+                || ((FunctionCallExpression) leading).getArguments().size() != 2) {
+            return null;
+        }
+        final Expression value = ((FunctionCallExpression) leading).getArguments().get(0);
+        final Expression array = ((FunctionCallExpression) leading).getArguments().get(1);
+        final int valueSide = keyExpressionSide(rootOf(value), leftTable, rightTable, aliasToTable, tables);
+        final int arraySide = keyExpressionSide(rootOf(array), leftTable, rightTable, aliasToTable, tables);
+        if (valueSide < 0 || arraySide < 0 || valueSide == arraySide) {
+            return null;
+        }
+        final ExpressionEvaluator keyEval = new ExpressionEvaluator(namesOfJoin(leftTable, rightTable), functionRegistry,
+            catalog, this);
         keyEval.setMultiTableContext(aliasToTable, tables);
-        final JoinSideKey[] leftReaders = new JoinSideKey[l.length];
-        final JoinSideKey[] rightReaders = new JoinSideKey[l.length];
-        for (int i = 0; i < l.length; i++) {
-            leftReaders[i] = sideKeyReader(keyEval, leftExpr.get(i), 0, rightTable.columnCount());
-            rightReaders[i] = sideKeyReader(keyEval, rightExpr.get(i), leftTable.columnCount(), 0);
+        try {
+            final DataType arrayType = keyEval.inferStaticType(array);
+            if (!(keyEval.inferStaticType(value) instanceof VariantType) || arrayType == null
+                    || arrayType.getClass() != ArrayType.class && arrayType.getClass() != VariantType.class) {
+                return null;
+            }
+        } catch (final RuntimeException untyped) {
+            return null;
         }
-        return new EquiJoinKeys(l, r, leftReaders, rightReaders);
+        final int leftWidth = leftTable.columnCount();
+        final int rightWidth = rightTable.columnCount();
+        return new ArrayMemberKey(
+            sideKeyReader(keyEval, value, valueSide == 0 ? 0 : leftWidth, valueSide == 0 ? rightWidth : 0),
+            sideKeyReader(keyEval, array, arraySide == 0 ? 0 : leftWidth, arraySide == 0 ? rightWidth : 0),
+            valueSide == 0, leading == condition);
+    }
+
+    /** What the paths and casts written around an operand are read from: {@code b.v} for {@code b.v:tags::ARRAY}. */
+    private static Expression rootOf(final Expression operand) {
+        Expression root = operand;
+        while (root.getClass() == ObjectAccessExpression.class || root.getClass() == CastExpression.class) {
+            root = root.getClass() == CastExpression.class ? ((CastExpression) root).getExpression()
+                : ((ObjectAccessExpression) root).getBase();
+        }
+        return root;
+    }
+
+    /**
+     * {@link #arrayMemberKey} for a comma join, whose condition is the WHERE applied to the rows it answers; null where
+     * the WHERE reads the place of a row among them, which the pairs left out would move.
+     */
+    private ArrayMemberKey whereMemberKey(final FrostlakeParser.SelectClauseContext ctx, final Table leftTable,
+                                          final Table rightTable, final Map<String, Table> aliasToTable,
+                                          final List<Table> allTables, final String rightAlias) {
+        final Map<String, Table> scoped = new HashMap<>(aliasToTable);
+        scoped.put(rightAlias, rightTable);
+        final List<Table> tables = new ArrayList<>(allTables);
+        tables.add(rightTable);
+        return whereMemberKey(ctx, leftTable, rightTable, scoped, tables);
+    }
+
+    /** As above, over names and relations that hold the right side's already. */
+    private ArrayMemberKey whereMemberKey(final FrostlakeParser.SelectClauseContext ctx, final Table leftTable,
+                                          final Table rightTable, final Map<String, Table> scoped,
+                                          final List<Table> tables) {
+        final FrostlakeParser.WhereClauseContext where = getWhereClause(ctx);
+        if (where == null || where.booleanExpr() == null) {
+            return null;
+        }
+        try {
+            final Expression condition = ExpressionEvaluator.parse(getOriginalText(where.booleanExpr()));
+            return VolatileCalls.readsRowPlace(condition) ? null
+                : arrayMemberKey(condition, leftTable, rightTable, scoped, tables);
+        } catch (final RuntimeException notLiftable) {
+            return null;
+        }
+    }
+
+    /**
+     * The columns a DML join's condition keys its two sides by, for bucketing one side (see KeyBuckets): per
+     * position a column of {@code leftTable} and one of {@code rightTable}, which an equality between them compares
+     * by value. Null when the condition keys no column pair, or keys one only through a computed expression.
+     *
+     * @param condition    the condition
+     * @param leftTable    the first relation of the combined row
+     * @param rightTable   the rest of the combined row, as one relation
+     * @param aliasToTable the names the condition reads the relations by
+     * @param tables       the relations of the combined row, in its order
+     * @return the left columns and the right columns, or null
+     */
+    int[][] dmlJoinKeyColumns(final Expression condition, final Table leftTable, final Table rightTable,
+                              final Map<String, Table> aliasToTable, final List<Table> tables) {
+        final List<Integer> leftIdx = new ArrayList<>();
+        final List<Integer> rightIdx = new ArrayList<>();
+        final List<Expression> leftExpr = new ArrayList<>();
+        final List<Expression> rightExpr = new ArrayList<>();
+        try {
+            if (!collectEquiKeys(condition, leftTable, rightTable, aliasToTable, tables, leftIdx, rightIdx,
+                    leftExpr, rightExpr, null)) {
+                return null;
+            }
+        } catch (final RuntimeException notKeyed) {
+            return null;
+        }
+        final List<Integer> left = new ArrayList<>();
+        final List<Integer> right = new ArrayList<>();
+        for (int i = 0; i < leftIdx.size(); i++) {
+            if (leftExpr.get(i) == null && rightExpr.get(i) == null && leftIdx.get(i) >= 0 && rightIdx.get(i) >= 0) {
+                left.add(leftIdx.get(i));
+                right.add(rightIdx.get(i));
+            }
+        }
+        if (left.isEmpty()) {
+            return null;
+        }
+        final int[][] keys = new int[2][left.size()];
+        for (int i = 0; i < left.size(); i++) {
+            keys[0][i] = left.get(i).intValue();
+            keys[1][i] = right.get(i).intValue();
+        }
+        return keys;
     }
 
     /**
@@ -32429,13 +36914,21 @@ public class QueryExecutor implements ImportLocalizer {
         };
     }
 
+    /**
+     * Gathers a condition's keys, one entry per key in each list.
+     *
+     * @param kr per key how its two columns are read where they are of different kinds — the left reading, then the
+     *           right — or null for a key that buckets as carried; a null list keys no such pair
+     */
     private boolean collectEquiKeys(final Expression e, final Table lt, final Table rt,
                                     final Map<String, Table> alias, final List<Table> tables,
                                     final List<Integer> li, final List<Integer> ri,
-                                    final List<Expression> le, final List<Expression> re) {
+                                    final List<Expression> le, final List<Expression> re,
+                                    final List<JoinKeyReading[]> kr) {
         if (isNullSafeEquality(e)) {
+            // The null-safe equality compares its arguments as they are, so only columns of one kind key it.
             final List<Expression> args = ((FunctionCallExpression) e).getArguments();
-            addEquiKey(args.get(0), args.get(1), lt, rt, alias, tables, li, ri, le, re);
+            addEquiKey(args.get(0), args.get(1), lt, rt, alias, tables, li, ri, le, re, kr, false);
             return true;
         }
         if (!(e instanceof BinaryOperationExpression)) {
@@ -32444,14 +36937,14 @@ public class QueryExecutor implements ImportLocalizer {
         final BinaryOperationExpression b = (BinaryOperationExpression) e;
         final BinaryOperator op = b.getOperator();
         if (op == BinaryOperator.AND) {
-            return collectEquiKeys(b.getLeft(), lt, rt, alias, tables, li, ri, le, re)
-                && collectEquiKeys(b.getRight(), lt, rt, alias, tables, li, ri, le, re);
+            return collectEquiKeys(b.getLeft(), lt, rt, alias, tables, li, ri, le, re, kr)
+                && collectEquiKeys(b.getRight(), lt, rt, alias, tables, li, ri, le, re, kr);
         }
         if (op == BinaryOperator.OR) {
             return false;  // OR breaks conjunction-based partitioning
         }
         if (op == BinaryOperator.EQUAL) {
-            addEquiKey(b.getLeft(), b.getRight(), lt, rt, alias, tables, li, ri, le, re);
+            addEquiKey(b.getLeft(), b.getRight(), lt, rt, alias, tables, li, ri, le, re, kr, kr != null);
         }
         // Other comparisons (>, <, LIKE, …): valid conjuncts, not hash keys; re-confirmed per candidate.
         return true;
@@ -32475,27 +36968,37 @@ public class QueryExecutor implements ImportLocalizer {
             && (call.getNameParts() == null || call.getNameParts().size() <= 1);
     }
 
-    /** Records the key an equality between {@code first} and {@code second} gives, if it gives one. */
+    /**
+     * Records the key an equality between {@code first} and {@code second} gives, if it gives one.
+     *
+     * @param kr         the readings gathered beside the keys, or null (see {@link #collectEquiKeys})
+     * @param mixedKinds whether two columns of different kinds may key, each read as the comparison compares it
+     */
     private void addEquiKey(final Expression first, final Expression second, final Table lt, final Table rt,
                             final Map<String, Table> alias, final List<Table> tables,
                             final List<Integer> li, final List<Integer> ri,
-                            final List<Expression> le, final List<Expression> re) {
+                            final List<Expression> le, final List<Expression> re,
+                            final List<JoinKeyReading[]> kr, final boolean mixedKinds) {
         final int[] lc = classifyJoinColumn(first, lt, rt, alias, tables);
         final int[] rc = classifyJoinColumn(second, lt, rt, alias, tables);
         if (lc != null && rc != null) {
-            if (HashJoinKeyTypes.keysByValue(lc, rc, lt, rt)) {
-                if (lc[0] == 0 && rc[0] == 1) {
-                    li.add(lc[1]);
-                    ri.add(rc[1]);
-                    le.add(null);
-                    re.add(null);
-                } else if (lc[0] == 1 && rc[0] == 0) {
-                    li.add(rc[1]);
-                    ri.add(lc[1]);
-                    le.add(null);
-                    re.add(null);
-                }
+            if (lc[0] == rc[0]) {
                 // same-table equality: a valid conjunct but not a join key (re-confirmed later)
+                return;
+            }
+            final boolean alike = HashJoinKeyTypes.keysByValue(lc, rc, lt, rt);
+            final JoinKeyReading[] readings = alike || !mixedKinds ? null
+                : mixedKindReadings(first, second, lc, rc, lt, rt, alias, tables);
+            if (alike || readings != null) {
+                final boolean firstIsLeft = lc[0] == 0;
+                li.add(firstIsLeft ? lc[1] : rc[1]);
+                ri.add(firstIsLeft ? rc[1] : lc[1]);
+                le.add(null);
+                re.add(null);
+                if (kr != null) {
+                    kr.add(readings == null || firstIsLeft ? readings
+                        : new JoinKeyReading[] {readings[1], readings[0]});
+                }
             }
             return;
         }
@@ -32512,8 +37015,31 @@ public class QueryExecutor implements ImportLocalizer {
         final int[] rightColumn = firstSide == 0 ? rc : lc;
         li.add(leftColumn != null ? leftColumn[1] : -1);
         ri.add(rightColumn != null ? rightColumn[1] : -1);
-        le.add(leftColumn != null ? null : leftSide);
-        re.add(rightColumn != null ? null : rightSide);
+        le.add(leftColumn != null ? null
+            : VariantJoinEqualities.keyBeside(leftSide, rt, rightColumn, tables, alias, this));
+        re.add(rightColumn != null ? null
+            : VariantJoinEqualities.keyBeside(rightSide, lt, leftColumn, tables, alias, this));
+        if (kr != null) {
+            kr.add(null);
+        }
+    }
+
+    /**
+     * How the two columns of an equality between different kinds are read into their buckets — the first's reading,
+     * then the second's — or null when the pair does not key: the types the condition's evaluator compares the two
+     * columns as must be the kinds their relations declare.
+     */
+    private JoinKeyReading[] mixedKindReadings(final Expression first, final Expression second, final int[] fc,
+                                               final int[] sc, final Table lt, final Table rt,
+                                               final Map<String, Table> alias, final List<Table> tables) {
+        try {
+            final ExpressionEvaluator typing = new ExpressionEvaluator(lt, functionRegistry, catalog, this);
+            typing.setMultiTableContext(alias, tables);
+            return HashJoinKeyTypes.readingsOfMixedKinds(fc, sc, lt, rt, typing.inferStaticType(first),
+                typing.inferStaticType(second));
+        } catch (final RuntimeException untyped) {
+            return null;
+        }
     }
 
     private static final int NO_SIDE = -2;
@@ -32540,9 +37066,9 @@ public class QueryExecutor implements ImportLocalizer {
         if (kind == ColumnReferenceExpression.class) {
             final int[] column = classifyJoinColumn(e, lt, rt, alias, tables);
             if (column == null) {
-                return -1;
+                return mergedKeySide((ColumnReferenceExpression) e, lt, rt);
             }
-            final TableColumn read = (column[0] == 0 ? lt : rt).getColumns().get(column[1]);
+            final TableColumn read = (column[0] == 0 ? lt : rt).columnsView().get(column[1]);
             return read.getCollation() != null && !read.getCollation().isEmpty() ? -1 : column[0];
         }
         if (kind == LiteralExpression.class) {
@@ -32581,6 +37107,30 @@ public class QueryExecutor implements ImportLocalizer {
         return -1;
     }
 
+    /**
+     * The side whose joins merged the USING or NATURAL key a bare name reads - the key is the first of its copies that
+     * is not NULL, computed from a row of that side alone - or -1 for any other name, one both sides carry among them,
+     * and for a key under a collation.
+     */
+    private static int mergedKeySide(final ColumnReferenceExpression reference, final Table lt, final Table rt) {
+        final String column = reference.getColumnName();
+        final String name = column.length() > 1 && column.startsWith("\"") && column.endsWith("\"")
+            ? column.substring(1, column.length() - 1) : column;
+        if (reference.isQualified() || reference.getPositionalOrdinal() > 0 || lt.hasColumn(name) == rt.hasColumn(name)) {
+            return -1;
+        }
+        final Table side = lt.hasColumn(name) ? lt : rt;
+        if (side.getJoinKeyNames() == null || !namesJoinKey(side.getJoinKeyNames(), name)) {
+            return -1;
+        }
+        for (final TableColumn copy : side.columnsView()) {
+            if (copy.getName().equals(name) && copy.getCollation() != null && !copy.getCollation().isEmpty()) {
+                return -1;
+            }
+        }
+        return side == lt ? 0 : 1;
+    }
+
     /** The side two parts of an expression read together; -1 when they read different sides. */
     private static int combinedSide(final int a, final int b) {
         if (a == -1 || b == -1) {
@@ -32601,7 +37151,7 @@ public class QueryExecutor implements ImportLocalizer {
      * joined-column resolver is asked where the reference sits in the combined row, so a qualifier finds its
      * relation by the FROM clause's key for it — each side of a self-join by its own alias, and every relation an
      * earlier join merged into the left side. A bare name keys only when one side alone carries it and it is no
-     * USING or NATURAL key of the left side, which reads the first non-NULL of its copies rather than one place.
+     * USING or NATURAL key, which reads the first non-NULL of its copies rather than one place (see mergedKeySide).
      */
     private int[] classifyJoinColumn(final Expression e, final Table lt, final Table rt,
                                      final Map<String, Table> alias, final List<Table> tables) {
@@ -32617,7 +37167,9 @@ public class QueryExecutor implements ImportLocalizer {
             return null;
         }
         if (!c.isQualified() && (lt.hasColumn(col) == rt.hasColumn(col)
-                || lt.getJoinKeyNames() != null && namesJoinKey(lt.getJoinKeyNames(), col))) {
+                || lt.getJoinKeyNames() != null && namesJoinKey(lt.getJoinKeyNames(), col)
+                || rt.getJoinKeyNames() != null && namesJoinKey(rt.getJoinKeyNames(), col)
+                && !rt.getJoinedRelations().keepsLeftCopy(col))) {
             return null;
         }
         final int place = joinedColumnPlace(c, col, alias, tables);
@@ -32989,6 +37541,13 @@ public class QueryExecutor implements ImportLocalizer {
      * Parse a SELECT statement from a string
      */
     FrostlakeParser.SelectStatementContext parseSelectStatement(final String sql) {
+        // Two stages, as a script's parse: a query the quick prediction reads cleanly is read exactly as the full
+        // parse reads it, and only one it gives up on is parsed again, for its faults.
+        final FrostlakeParser.SelectStatementContext quick = QuickSelectParse.of(sql);
+        if (quick != null) {
+            NamedCallRewrite.apply(quick);
+            return quick;
+        }
         final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sql));
         final SyntaxErrorListener errorListener = new SyntaxErrorListener(sql);
         lexer.removeErrorListeners();
@@ -33105,20 +37664,20 @@ public class QueryExecutor implements ImportLocalizer {
         final String upperExpr = expr.toUpperCase(Locale.ROOT);
         if (lateralContext.containsKey(upperExpr)) {
             noteEnclosingRead(lateralContext, upperExpr);
-            return lateralContext.get(upperExpr);
+            return OuterNameBindings.read(lateralContext.get(upperExpr), upperExpr);
         }
 
         // Try qualified name lookup (e.g., "n.n" or "N.N")
         if (lateralContext.containsKey(expr)) {
             noteEnclosingRead(lateralContext, expr);
-            return lateralContext.get(expr);
+            return OuterNameBindings.read(lateralContext.get(expr), expr);
         }
 
         // Check all keys in lateral context for case-insensitive match
         for (final Map.Entry<String, Object> entry : lateralContext.entrySet()) {
             if (entry.getKey().equalsIgnoreCase(expr)) {
                 noteEnclosingRead(lateralContext, entry.getKey());
-                return entry.getValue();
+                return OuterNameBindings.read(entry.getValue(), entry.getKey());
             }
         }
 
@@ -33141,11 +37700,29 @@ public class QueryExecutor implements ImportLocalizer {
         }
     }
 
-    /** Whether a call is an operator's sign, as {@code 1 & 2} calls one: its name opens with no letter. */
-    private static boolean namesASign(final FunctionCallExpression call) {
-        final String name = call.getFunctionName();
-        return name != null && !name.isEmpty() && !Character.isLetter(name.charAt(0)) && name.charAt(0) != '_'
-            && name.charAt(0) != '"';
+    /**
+     * Whether the statement this thread runs is the session's own, outermost one: not one a block, a procedure or an
+     * EXECUTE IMMEDIATE runs.
+     *
+     * @return whether the running statement is outermost
+     */
+    public boolean runsOutermostStatement() {
+        return executeReentryDepth.get()[0] == 1 && !visitor.getProceduralExecutor().isExecutingBlockOnThisThread();
+    }
+
+    /** Whether a clause holds a call that writes ALL or DISTINCT before its arguments. */
+    private static boolean writesAQuantifier(final ParseTree node) {
+        if (node instanceof FrostlakeParser.FunctionCallExprContext
+                && (((FrostlakeParser.FunctionCallExprContext) node).ALL() != null
+                    || ((FrostlakeParser.FunctionCallExprContext) node).DISTINCT() != null)) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (writesAQuantifier(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** Whether a clause reads a name that may be a column's, or a bind, outside the queries nested in it. */
@@ -33179,17 +37756,17 @@ public class QueryExecutor implements ImportLocalizer {
      * The unknown-name sentence for a FROM-less projection, which returns before the walk that raises it
      * for every other query. Live names EVERY unresolvable call in one sentence there too - {@code
      * SELECT r1(), r2(), r3()} is {@code Unknown functions R2, R3.} - where evaluating the items one by
-     * one stops at the first name it cannot resolve. A single name reports itself that way, in the same
-     * words, when the items are evaluated, so it is raised here only for an operator's sign, whose call a known
-     * call's argument count would otherwise be judged before, and where no column name or bind read anywhere could
-     * outrank it: {@code SELECT 1 & ABS(1, 2)} is {@code Unknown function "&".} (live-verified). With no FROM there
+     * one stops at the first name it cannot resolve. A single name is raised here too, before any item's call is
+     * judged for its arguments, where no column name or bind read anywhere could outrank it: {@code SELECT 1 & ABS(1,
+     * 2)} is {@code Unknown function "&".} and {@code SELECT LOG(1), NOSUCHFN(1)} is {@code Unknown function
+     * NOSUCHFN.} (live-verified). A call that writes ALL or DISTINCT leaves a single name to the items, where
+     * {@code NOSUCHFN(ALL)} is the invalid function it is first. With no FROM there
      * are no columns to scope, which is what the fuller walk spends its time on.
      */
     private void rejectUnresolvableNamesWithoutFrom(final FrostlakeParser.SelectStatementContext stmtCtx,
                                                     final FrostlakeParser.SelectClauseContext ctx) {
         final List<FunctionCallExpression> unresolvable = collectUnresolvableCalls(stmtCtx, ctx);
-        if (unresolvable.isEmpty() || unresolvable.size() < 2 && (!namesASign(unresolvable.get(0))
-                || readsAColumnName(ctx))) {
+        if (unresolvable.isEmpty() || unresolvable.size() < 2 && (readsAColumnName(ctx) || writesAQuantifier(ctx))) {
             return;
         }
         if (unresolvable.size() < 2 && ctx.selectList() != null) {

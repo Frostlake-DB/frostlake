@@ -1,0 +1,123 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Frostlake Workbench</title>
+<link rel="stylesheet" href="app.css">
+</head>
+<body>
+<div id="signin" class="signin" hidden>
+  <form id="signin-form" class="signin-card" autocomplete="off">
+    <h1><span class="mark"></span>Frostlake Workbench</h1>
+    <p id="signin-note" class="muted">Connect to a Frostlake server.</p>
+    <label id="signin-url-row">Server URL
+      <input id="signin-url" type="text" placeholder="http://localhost:18082" spellcheck="false">
+    </label>
+    <label>User
+      <input id="signin-user" type="text" spellcheck="false" autocomplete="username">
+    </label>
+    <label>Password
+      <input id="signin-password" type="password" autocomplete="current-password">
+    </label>
+    <p id="signin-error" class="error" hidden></p>
+    <button type="submit" class="primary">Connect</button>
+  </form>
+</div>
+
+<div id="app" class="app" hidden>
+  <header class="top">
+    <div class="brand"><span class="mark"></span>Frostlake<span class="brand-sub">Workbench</span></div>
+    <div class="context">
+      <label>Role <select id="ctx-role" title="Current role"></select></label>
+      <label>Warehouse <select id="ctx-warehouse" title="Current warehouse"></select></label>
+      <label>Database <select id="ctx-database" title="Current database"></select></label>
+      <label>Schema <select id="ctx-schema" title="Current schema"></select></label>
+    </div>
+    <div class="who">
+      <span id="conn-state" class="pill ok" title="Connection">connected</span>
+      <span id="conn-user" class="muted"></span>
+      <button id="signout" type="button" class="quiet">Sign out</button>
+    </div>
+  </header>
+
+  <div id="banner" class="banner" hidden>
+    <span id="banner-text"></span>
+    <button id="banner-action" type="button" class="primary">Reconnect</button>
+  </div>
+
+  <div class="body">
+    <aside class="side">
+      <nav class="side-tabs" role="tablist">
+        <button type="button" data-side="objects" class="on">Objects</button>
+        <button type="button" data-side="history">History</button>
+        <button type="button" data-side="server">Server</button>
+      </nav>
+      <section id="side-objects" class="side-pane">
+        <div class="side-tools">
+          <input id="tree-filter" type="search" placeholder="Filter loaded names" spellcheck="false">
+          <button id="tree-refresh" type="button" class="quiet" title="Reload databases">&#8635;</button>
+        </div>
+        <label class="check"><input id="tree-dropped" type="checkbox"> Show dropped</label>
+        <div id="tree" class="tree" role="tree"></div>
+      </section>
+      <section id="side-history" class="side-pane" hidden>
+        <div class="side-tools">
+          <input id="hist-text" type="search" placeholder="Text contains" spellcheck="false">
+          <button id="hist-refresh" type="button" class="quiet" title="Reload">&#8635;</button>
+        </div>
+        <div class="side-tools">
+          <select id="hist-status" title="Status">
+            <option value="">Any status</option>
+            <option value="SUCCESS">Succeeded</option>
+            <option value="FAILED">Failed</option>
+            <option value="RUNNING">Running</option>
+          </select>
+          <select id="hist-scope" title="Whose statements">
+            <option value="all">All sessions</option>
+            <option value="mine">My worksheets</option>
+          </select>
+        </div>
+        <div class="side-tools">
+          <input id="hist-user" type="search" placeholder="User" spellcheck="false">
+          <select id="hist-range" title="Time range">
+            <option value="">Any time</option>
+            <option value="15">Last 15 min</option>
+            <option value="60">Last hour</option>
+            <option value="1440">Last day</option>
+          </select>
+        </div>
+        <div id="hist-list" class="hist-list"></div>
+      </section>
+      <section id="side-server" class="side-pane" hidden>
+        <div id="server-info" class="server-info"></div>
+        <button id="server-refresh" type="button" class="quiet">Refresh</button>
+      </section>
+    </aside>
+
+    <main class="main">
+      <div class="tabs">
+        <div id="tab-strip" class="tab-strip" role="tablist"></div>
+        <button id="tab-new" type="button" class="quiet" title="New worksheet">+</button>
+        <button id="tab-import" type="button" class="quiet" title="Import a .sql file">Import</button>
+        <input id="tab-import-file" type="file" accept=".sql,.txt" hidden>
+      </div>
+      <div id="panes" class="panes"></div>
+    </main>
+  </div>
+</div>
+
+<div id="cell-view" class="cell-view" hidden>
+  <div class="cell-view-head">
+    <strong id="cell-view-title"></strong>
+    <span>
+      <button id="cell-view-copy" type="button" class="quiet">Copy</button>
+      <button id="cell-view-close" type="button" class="quiet">Close</button>
+    </span>
+  </div>
+  <pre id="cell-view-body"></pre>
+</div>
+<div id="toast" class="toast" hidden></div>
+
+<script src="app.js"></script>
+</body>
+</html>

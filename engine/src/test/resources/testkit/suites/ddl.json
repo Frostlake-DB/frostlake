@@ -103,7 +103,8 @@
       "name": "comment-on-table-succeeds",
       "steps": [
         {"sql": "CREATE TABLE ct (id INTEGER)"},
-        {"sql": "COMMENT ON TABLE ct IS 'a comment'"}
+        {"sql": "COMMENT ON TABLE ct IS 'a comment'"},
+        {"sql": "SELECT comment FROM information_schema.tables WHERE table_name = 'CT'", "expect": {"value": "a comment"}}
       ]
     }
   ]

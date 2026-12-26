@@ -35,164 +35,174 @@ public class OwnersRightsSessionStateTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anOwnersRightsBodyReadsAndChangesNothingOfTheSession() {
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE own_reads_dollar() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN $v; "
                 + "END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_dollar() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN $v; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_reads_getvar() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                 + "GETVARIABLE('V'); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_reads_getvar() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN GETVARIABLE('V'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE own_reads_both() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN $v || ' "
                 + "/ ' || GETVARIABLE('V'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_both() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN $v || ' / ' || GETVARIABLE('V'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 33 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE own_reads_query() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE r VARCHAR; "
                 + "BEGIN SELECT $v INTO :r; RETURN r; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 33 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_query() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE r VARCHAR; BEGIN SELECT $v INTO :r; RETURN r; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$NOSUCH_VAR_X9' does not "
+                + "exist",
             "CREATE OR REPLACE PROCEDURE own_reads_missing() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                 + "$nosuch_var_x9; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$NOSUCH_VAR_X9' does not "
+                + "exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_missing() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN $nosuch_var_x9; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN SET w = 1; RETURN "
                 + "'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ BEGIN "
                 + "SET w = 1; RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets_bare() RETURNS VARCHAR LANGUAGE SQL AS $$ SET w2 = 2; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets_bare() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ SET "
                 + "w2 = 2; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets_dynamic() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN EXECUTE "
                 + "IMMEDIATE 'SET w3 = 3'; RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets_dynamic() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN EXECUTE IMMEDIATE 'SET w3 = 3'; RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets_two() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN SET (w4, w5) = "
                 + "(4, 5); RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets_two() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN SET (w4, w5) = (4, 5); RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_unsets() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN UNSET v; RETURN "
                 + "'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_unsets() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ BEGIN "
                 + "UNSET v; RETURN 'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_unsets_missing() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN UNSET "
                 + "nosuch_var_x9; RETURN 'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_unsets_missing() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ BEGIN UNSET nosuch_var_x9; RETURN 'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_variables() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW VARIABLES; SELECT COUNT(*) INTO :c FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())); "
                 + "RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_variables() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ DECLARE c NUMBER; BEGIN SHOW VARIABLES; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_variables_like() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW VARIABLES LIKE 'V'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_variables_like() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS "
                 + "CALLER AS $$ DECLARE c NUMBER; BEGIN SHOW VARIABLES LIKE 'V'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_parameters() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_parameters() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_parameters_session() RETURNS VARCHAR LANGUAGE SQL AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_parameters_session() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS "
                 + "CALLER AS $$ DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION; SELECT COUNT(*) "
                 + "INTO :c FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_parameters_account() RETURNS VARCHAR LANGUAGE SQL AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN ACCOUNT; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_parameters_account() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS "
                 + "CALLER AS $$ DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN ACCOUNT; SELECT COUNT(*) "
                 + "INTO :c FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_locks() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c NUMBER; "
                 + "BEGIN SHOW LOCKS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_locks() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW LOCKS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_transactions() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW TRANSACTIONS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_transactions() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER "
                 + "AS $$ DECLARE c NUMBER; BEGIN SHOW TRANSACTIONS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_grants() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c NUMBER; "
                 + "BEGIN SHOW GRANTS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_grants() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW GRANTS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_tables() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c NUMBER; "
                 + "BEGIN SHOW TABLES; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_tables() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW TABLES; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_alters_session() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN ALTER "
                 + "SESSION SET QUERY_TAG = 'set-in-procedure'; RETURN 'altered'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_alters_session() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ BEGIN ALTER SESSION SET QUERY_TAG = 'set-in-procedure'; RETURN 'altered'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_uses_schema() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN USE SCHEMA "
                 + "test_schema; RETURN 'used'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_uses_schema() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN USE SCHEMA test_schema; RETURN 'used'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_reads_current() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                 + "CURRENT_SCHEMA() || ' / ' || CURRENT_USER() IS NOT NULL; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_reads_current() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN CURRENT_SCHEMA() || ' / ' || CURRENT_USER() IS NOT NULL; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_own_reads() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS $$ var rs = "
                 + "snowflake.execute({sqlText: \"SELECT $v\"}); rs.next(); return rs.getColumnValue(1); $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_own_sets() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS $$ "
                 + "snowflake.execute({sqlText: \"SET jsw = 9\"}); return \"set\"; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_clr_reads() RETURNS VARCHAR LANGUAGE JAVASCRIPT EXECUTE AS CALLER AS "
                 + "$$ var rs = snowflake.execute({sqlText: \"SELECT $v\"}); rs.next(); return rs.getColumnValue(1); "
                 + "$$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_clr_sets() RETURNS VARCHAR LANGUAGE JAVASCRIPT EXECUTE AS CALLER AS "
                 + "$$ snowflake.execute({sqlText: \"SET jsw = 9\"}); return \"set\"; $$");
         assertAnswer(
@@ -429,164 +439,174 @@ public class OwnersRightsSessionStateTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCallersRightsBodyReadsAndChangesTheSession() {
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE own_reads_dollar() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN $v; "
                 + "END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_dollar() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN $v; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_reads_getvar() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                 + "GETVARIABLE('V'); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_reads_getvar() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN GETVARIABLE('V'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE own_reads_both() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN $v || ' "
                 + "/ ' || GETVARIABLE('V'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_both() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN $v || ' / ' || GETVARIABLE('V'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 33 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE own_reads_query() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE r VARCHAR; "
                 + "BEGIN SELECT $v INTO :r; RETURN r; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 33 | Session variable '$V' does not exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_query() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE r VARCHAR; BEGIN SELECT $v INTO :r; RETURN r; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$NOSUCH_VAR_X9' does not "
+                + "exist",
             "CREATE OR REPLACE PROCEDURE own_reads_missing() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                 + "$nosuch_var_x9; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 14 | Session variable '$NOSUCH_VAR_X9' does not "
+                + "exist",
             "CREATE OR REPLACE PROCEDURE clr_reads_missing() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN $nosuch_var_x9; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN SET w = 1; RETURN "
                 + "'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ BEGIN "
                 + "SET w = 1; RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets_bare() RETURNS VARCHAR LANGUAGE SQL AS $$ SET w2 = 2; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets_bare() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ SET "
                 + "w2 = 2; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets_dynamic() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN EXECUTE "
                 + "IMMEDIATE 'SET w3 = 3'; RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets_dynamic() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN EXECUTE IMMEDIATE 'SET w3 = 3'; RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_sets_two() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN SET (w4, w5) = "
                 + "(4, 5); RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_sets_two() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN SET (w4, w5) = (4, 5); RETURN 'set'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_unsets() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN UNSET v; RETURN "
                 + "'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_unsets() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ BEGIN "
                 + "UNSET v; RETURN 'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_unsets_missing() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN UNSET "
                 + "nosuch_var_x9; RETURN 'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_unsets_missing() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ BEGIN UNSET nosuch_var_x9; RETURN 'unset'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_variables() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW VARIABLES; SELECT COUNT(*) INTO :c FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())); "
                 + "RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_variables() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ DECLARE c NUMBER; BEGIN SHOW VARIABLES; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_variables_like() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW VARIABLES LIKE 'V'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_variables_like() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS "
                 + "CALLER AS $$ DECLARE c NUMBER; BEGIN SHOW VARIABLES LIKE 'V'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_parameters() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_parameters() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG'; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_parameters_session() RETURNS VARCHAR LANGUAGE SQL AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_parameters_session() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS "
                 + "CALLER AS $$ DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION; SELECT COUNT(*) "
                 + "INTO :c FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_parameters_account() RETURNS VARCHAR LANGUAGE SQL AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN ACCOUNT; SELECT COUNT(*) INTO :c FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_parameters_account() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS "
                 + "CALLER AS $$ DECLARE c NUMBER; BEGIN SHOW PARAMETERS LIKE 'QUERY_TAG' IN ACCOUNT; SELECT COUNT(*) "
                 + "INTO :c FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())); RETURN c; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_locks() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c NUMBER; "
                 + "BEGIN SHOW LOCKS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_locks() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW LOCKS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_transactions() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c "
                 + "NUMBER; BEGIN SHOW TRANSACTIONS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_transactions() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER "
                 + "AS $$ DECLARE c NUMBER; BEGIN SHOW TRANSACTIONS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_grants() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c NUMBER; "
                 + "BEGIN SHOW GRANTS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_grants() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW GRANTS; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_shows_tables() RETURNS VARCHAR LANGUAGE SQL AS $$ DECLARE c NUMBER; "
                 + "BEGIN SHOW TABLES; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_shows_tables() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "DECLARE c NUMBER; BEGIN SHOW TABLES; RETURN 0; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_alters_session() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN ALTER "
                 + "SESSION SET QUERY_TAG = 'set-in-procedure'; RETURN 'altered'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_alters_session() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS "
                 + "$$ BEGIN ALTER SESSION SET QUERY_TAG = 'set-in-procedure'; RETURN 'altered'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_uses_schema() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN USE SCHEMA "
                 + "test_schema; RETURN 'used'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_uses_schema() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN USE SCHEMA test_schema; RETURN 'used'; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE own_reads_current() RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                 + "CURRENT_SCHEMA() || ' / ' || CURRENT_USER() IS NOT NULL; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE clr_reads_current() RETURNS VARCHAR LANGUAGE SQL EXECUTE AS CALLER AS $$ "
                 + "BEGIN RETURN CURRENT_SCHEMA() || ' / ' || CURRENT_USER() IS NOT NULL; END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_own_reads() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS $$ var rs = "
                 + "snowflake.execute({sqlText: \"SELECT $v\"}); rs.next(); return rs.getColumnValue(1); $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_own_sets() RETURNS VARCHAR LANGUAGE JAVASCRIPT AS $$ "
                 + "snowflake.execute({sqlText: \"SET jsw = 9\"}); return \"set\"; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_clr_reads() RETURNS VARCHAR LANGUAGE JAVASCRIPT EXECUTE AS CALLER AS "
                 + "$$ var rs = snowflake.execute({sqlText: \"SELECT $v\"}); rs.next(); return rs.getColumnValue(1); "
                 + "$$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE js_clr_sets() RETURNS VARCHAR LANGUAGE JAVASCRIPT EXECUTE AS CALLER AS "
                 + "$$ snowflake.execute({sqlText: \"SET jsw = 9\"}); return \"set\"; $$");
         assertAnswer(
@@ -834,7 +854,7 @@ public class OwnersRightsSessionStateTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aBodyCompilesAgainstTheSessionsVariables() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE sv_t (a INT)");
         assertAnswer(
             "Statement executed successfully.",

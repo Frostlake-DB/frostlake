@@ -26,15 +26,15 @@ public class GroupingEchoAndStarQuantifierTest extends MeasuredCellsTestSupport 
 
     @Test
     public void groupingIsNamedGroupingId() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT, g VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1, 'a'), (2, 'b')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tf1(x INT) RETURNS TABLE (v INT) AS 'SELECT x'");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 7 | not enough arguments for function "
@@ -120,15 +120,15 @@ public class GroupingEchoAndStarQuantifierTest extends MeasuredCellsTestSupport 
 
     @Test
     public void theDelimiterOfListagg() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT, g VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1, 'a'), (2, 'b')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tf1(x INT) RETURNS TABLE (v INT) AS 'SELECT x'");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 2 to function LISTAGG needs to be constant, found '(SELECT "
@@ -196,15 +196,15 @@ public class GroupingEchoAndStarQuantifierTest extends MeasuredCellsTestSupport 
 
     @Test
     public void aStarUnderAQuantifier() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT, g VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1, 'a'), (2, 'b')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tf1(x INT) RETURNS TABLE (v INT) AS 'SELECT x'");
         assertAnswer(
             "REFUSED Unsupported feature 'TOK_STAR'.",
@@ -264,15 +264,15 @@ public class GroupingEchoAndStarQuantifierTest extends MeasuredCellsTestSupport 
 
     @Test
     public void flattenAndQualifiedTableFunctions() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT, g VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO rt VALUES (1, 'a'), (2, 'b')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tf1(x INT) RETURNS TABLE (v INT) AS 'SELECT x'");
         assertAnswer(
             "2|1",

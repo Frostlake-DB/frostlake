@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar.vector;
 
+import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.values.VectorValue;
 
 import java.util.List;
@@ -55,13 +56,15 @@ public final class VectorFunctionHelper {
     /**
      * Both operands of a two-vector function must have the SAME element type and dimension — live,
      * {@code VECTOR_L2_DISTANCE(<VECTOR(FLOAT,3)>, <VECTOR(INT,3)>)} and a 2-vs-3 dimension pair are
-     * both "Invalid argument types for function 'VECTOR_L2_DISTANCE': (…)".
+     * both "Invalid argument types for function 'VECTOR_L2_DISTANCE': (…)", a compilation error. Operands whose types
+     * the statement's compilation knew are refused there, at the call; this refuses the ones only their values tell,
+     * as a compilation error that names no place.
      */
     public static void requireSameType(final String funcName, final List<Object> args,
                                        final VectorValue left, final VectorValue right) {
         if (!left.type().equals(right.type())) {
-            throw new RuntimeException("Invalid argument types for function '" + funcName + "': ("
-                + argumentTypeNames(args) + ")");
+            throw new RuntimeException(SqlCompilationError.of("Invalid argument types for function '" + funcName
+                + "': (" + argumentTypeNames(args) + ")"));
         }
     }
 

@@ -477,10 +477,18 @@ public class AuthenticationPolicyListsTest extends MeasuredCellsTestSupport {
             "DESCRIBE AUTHENTICATION POLICY ap743 ->> SELECT \"property\", \"value\", \"default\" FROM $1 WHERE "
                 + "\"property\" IN ('MFA_POLICY', 'PAT_POLICY', 'WORKLOAD_IDENTITY_POLICY', 'CLIENT_POLICY') ORDER "
                 + "BY 1");
-        answer("CREATE OR REPLACE AUTHENTICATION POLICY ap743 MFA_POLICY = (ALLOWED_METHODS = ('DUO'))");
-        answer("DESCRIBE AUTHENTICATION POLICY ap743 ->> SELECT \"property\", \"value\", \"default\" FROM $1 WHERE "
-            + "\"property\" IN ('MFA_POLICY', 'PAT_POLICY', 'WORKLOAD_IDENTITY_POLICY', 'CLIENT_POLICY') ORDER "
-            + "BY 1");
+        engine.execute("CREATE OR REPLACE AUTHENTICATION POLICY ap743 MFA_POLICY = (ALLOWED_METHODS = ('DUO'))");
+        assertEngineAnswer("CLIENT_POLICY|{}|null ;; MFA_POLICY|{ALLOWED_METHODS=[DUO], "
+                + "ENFORCE_MFA_ON_EXTERNAL_AUTHENTICATION=NONE}|{ALLOWED_METHODS=[ALL], "
+                + "ENFORCE_MFA_ON_EXTERNAL_AUTHENTICATION=NONE} ;; PAT_POLICY|{DEFAULT_EXPIRY_IN_DAYS=15, "
+                + "MAX_EXPIRY_IN_DAYS=365, NETWORK_POLICY_EVALUATION=ENFORCED_REQUIRED, "
+                + "REQUIRE_ROLE_RESTRICTION_FOR_SERVICE_USERS=true, REQUIRE_ROLE_RESTRICTION_FOR_PERSON_USERS=false, "
+                + "BLOCKED_ROLES_LIST=[]}|null ;; WORKLOAD_IDENTITY_POLICY|{ALLOWED_PROVIDERS=[ALL], "
+                + "ALLOWED_AWS_ACCOUNTS=[ALL], ALLOWED_AWS_PARTITIONS=[ALL], ALLOWED_AZURE_ISSUERS=[ALL], "
+                + "ALLOWED_OIDC_ISSUERS=[ALL]}|null",
+            "DESCRIBE AUTHENTICATION POLICY ap743 ->> SELECT \"property\", \"value\", \"default\" FROM $1 WHERE "
+                + "\"property\" IN ('MFA_POLICY', 'PAT_POLICY', 'WORKLOAD_IDENTITY_POLICY', 'CLIENT_POLICY') ORDER "
+                + "BY 1");
         assertAnswer("Authentication policy 'AP743' created successfully",
             "CREATE OR REPLACE AUTHENTICATION POLICY ap743 MFA_POLICY = (ALLOWED_METHODS = ('OTP'))");
         assertAnswer("Authentication policy 'AP743' created successfully",

@@ -25,13 +25,17 @@ import java.nio.file.DirectoryStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.StandardCopyOption;
+import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Map;
 import java.util.Set;
 import java.util.UUID;
 
 /**
  * The stage files a committed {@code COPY … PURGE = TRUE} took off the stage, kept beside the write-ahead log until a
- * checkpoint holds the rows they loaded. The log replays a load from its text, which reads the stage's files again; a
+ * checkpoint holds the rows they loaded, where the log could not take the rows with the load: it replays such a load from
+ * its text, which reads the stage's files again; a
  * purge removed them, and the checkpoint the load owes cannot be written while another session's transaction is open.
  * A crash in that window would lose the load, so the purge moves its files here instead of deleting them, and a
  * recovery puts them back where they were for the replayed load to read, which purges them again.
@@ -41,12 +45,13 @@ import java.util.UUID;
  * recovery from a checkpoint of a later generation drops it instead of putting it back. An entry is a pair of files, the
  * file's own content ({@code <id>.data}) and the path it was purged from ({@code <id>.origin}).
  */
-public final class PurgedFileHold {
+public class PurgedFileHold {
 
     private static final Logger logger = LoggerFactory.getLogger(PurgedFileHold.class);
 
     private static final String DATA = ".data";
     private static final String ORIGIN = ".origin";
+    private static final String DISPLACED = ".displaced";
 
     private final Path root;
 
@@ -55,6 +60,12 @@ public final class PurgedFileHold {
 
     /** The files a recovery put back on their stages that no replayed load has purged again yet. */
     private final Set<Path> restored = new HashSet<Path>();
+
+    /**
+     * The files staged since under the name of a held one, set aside while the replay reads the held one in their
+     * place, by that place: each goes back once the replayed load purged the held file, or when the replay ends.
+     */
+    private final Map<Path, Path> displaced = new HashMap<Path, Path>();
 
     /**
      * @param root the directory the held files are kept in, created when the first file is held
@@ -76,7 +87,7 @@ public final class PurgedFileHold {
      * Takes a purged file off its stage into the hold.
      *
      * @param file the staged file
-     * @throws IOException when the file cannot be moved; it stays on its stage then
+     * @throws IOException when the file cannot be held; it stays on its stage then, and the hold keeps nothing of it
      */
     public void hold(final Path file) throws IOException {
         if (!Files.exists(file)) {
@@ -85,19 +96,36 @@ public final class PurgedFileHold {
         final Path dir = Files.createDirectories(root.resolve(Long.toString(generation)));
         final String id = UUID.randomUUID().toString();
         final Path origin = dir.resolve(id + ORIGIN);
-        Files.write(origin, file.toAbsolutePath().toString().getBytes(StandardCharsets.UTF_8));
         try {
+            writeOrigin(origin, file.toAbsolutePath());
             Files.move(file, dir.resolve(id + DATA), StandardCopyOption.REPLACE_EXISTING);
-        } catch (final IOException e) {
-            Files.deleteIfExists(origin);
-            throw e;
+        } catch (final IOException | RuntimeException notHeld) {
+            // A write that failed part-way - a full disk - leaves the entry's first file behind, empty or cut short.
+            try {
+                Files.deleteIfExists(origin);
+            } catch (final IOException | RuntimeException left) {
+                notHeld.addSuppressed(left);
+            }
+            throw notHeld;
         }
     }
 
     /**
+     * Writes the file of an entry that says where its file was purged from.
+     *
+     * @param origin the file to write
+     * @param place  the staged file's path
+     * @throws IOException when the file cannot be written
+     */
+    void writeOrigin(final Path origin, final Path place) throws IOException {
+        Files.write(origin, place.toString().getBytes(StandardCharsets.UTF_8));
+    }
+
+    /**
      * Puts the held files a recovery's replay may read back on their stages, before the replay: those of a generation
-     * the checkpoint the recovery starts from does not hold. The others are dropped. A file whose place another file
-     * took since stays held only.
+     * the checkpoint the recovery starts from does not hold. The others are dropped. A file staged since under a held
+     * file's name is set aside beside it while the replay reads the held file (see {@link #purgedOnReplay}); one a
+     * recovery that did not end set aside is put back first.
      *
      * @param checkpoint the sequence of the checkpoint the recovery starts from, 0 for none
      * @return how many files were put back
@@ -127,17 +155,25 @@ public final class PurgedFileHold {
         try (DirectoryStream<Path> entries = Files.newDirectoryStream(dir, "*" + ORIGIN)) {
             for (final Path origin : entries) {
                 final String name = origin.getFileName().toString();
-                final Path data = dir.resolve(name.substring(0, name.length() - ORIGIN.length()) + DATA);
-                if (!Files.exists(data)) {
-                    continue;
-                }
+                final String id = name.substring(0, name.length() - ORIGIN.length());
+                final Path data = dir.resolve(id + DATA);
                 final Path place = Path.of(new String(Files.readAllBytes(origin), StandardCharsets.UTF_8));
-                if (Files.exists(place)) {
+                final Path aside = dir.resolve(id + DISPLACED);
+                if (Files.exists(aside)) {
+                    // A recovery that did not end set the file staged since aside: it goes back first.
+                    Files.move(aside, place, StandardCopyOption.REPLACE_EXISTING);
+                }
+                if (!Files.exists(data) || restored.contains(place) || displaced.containsKey(place)) {
                     continue;
                 }
                 try {
                     if (place.getParent() != null) {
                         Files.createDirectories(place.getParent());
+                    }
+                    if (Files.exists(place)) {
+                        // A file staged since under the name: the replayed load reads the held one in its place.
+                        Files.move(place, aside);
+                        displaced.put(place, aside);
                     }
                     Files.copy(data, place);
                     restored.add(place);
@@ -156,12 +192,27 @@ public final class PurgedFileHold {
      * @param file the staged file
      */
     public synchronized void purgedOnReplay(final Path file) {
-        if (restored.remove(file.toAbsolutePath())) {
+        final Path place = file.toAbsolutePath();
+        if (restored.remove(place)) {
             try {
                 Files.deleteIfExists(file);
             } catch (final IOException e) {
                 logger.warn("Could not purge the replayed load's file {}", file, e);
             }
+            putBack(place);
+        }
+    }
+
+    /** Puts a file staged since under a held file's name back in its place, if one was set aside for it. */
+    private void putBack(final Path place) {
+        final Path aside = displaced.remove(place);
+        if (aside == null) {
+            return;
+        }
+        try {
+            Files.move(aside, place, StandardCopyOption.REPLACE_EXISTING);
+        } catch (final IOException e) {
+            logger.warn("Could not put the file staged since back at {}", place, e);
         }
     }
 
@@ -171,6 +222,9 @@ public final class PurgedFileHold {
      */
     public synchronized void replayEnded() {
         restored.clear();
+        for (final Path place : new ArrayList<Path>(displaced.keySet())) {
+            putBack(place);
+        }
     }
 
     /**

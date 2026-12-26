@@ -18,6 +18,7 @@ package dev.frostlake.functions.aggregate;
 
 import dev.frostlake.executor.AggregateRangeRefusal;
 import dev.frostlake.executor.NumericRangeRefusal;
+import dev.frostlake.executor.VariantHeldNumbers;
 import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.types.DecimalText;
 import dev.frostlake.values.DayTimeInterval;
@@ -69,6 +70,8 @@ public class SumAccumulator implements AggregateFunction.Accumulator, Approximat
             return;
         }
         if (value != null) {
+            // A date, a time or a binary value reaches a sum only as a VARIANT's member, which is no number.
+            VariantHeldNumbers.requireNumber(value, "REAL");
             if (value instanceof VariantValue) {
                 anyVariant = true;
             }
@@ -119,33 +122,5 @@ public class SumAccumulator implements AggregateFunction.Accumulator, Approximat
             return DecfloatAggregates.held(sum);
         }
         return anyVariant || anyApproximate ? Double.valueOf(approximate.correctedValue()) : sum;
-    }
-
-    @Override
-    public void reset() {
-        intervals = null;
-        sum = BigDecimal.ZERO;
-        hasValue = false;
-        anyVariant = false;
-        anyApproximate = false;
-        approximate.reset();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final SumAccumulator o = (SumAccumulator) other;
-        if (o.intervals != null) {
-            intervals = intervals == null ? o.intervals : intervals.plus(o.intervals);
-        }
-        sum = sum.add(o.sum);
-        if (!decfloat) {
-            requireSumFits(sum);
-        }
-        if (o.approximate.isSeeded()) {
-            approximate.add(o.approximate.value());
-        }
-        hasValue = hasValue || o.hasValue;
-        anyVariant = anyVariant || o.anyVariant;
-        anyApproximate = anyApproximate || o.anyApproximate;
     }
 }

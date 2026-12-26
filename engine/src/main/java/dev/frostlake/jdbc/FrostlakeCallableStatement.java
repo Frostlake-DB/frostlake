@@ -60,7 +60,7 @@ interface FrostlakeCallableStatement extends CallableStatement {
     @Override
     default void registerOutParameter(final int parameterIndex, final int sqlType) throws SQLException {
         if (isClosed()) {
-            throw new SQLException("Statement is closed");
+            throw AbstractFrostlakeStatement.closedStatement();
         }
     }
 
@@ -97,6 +97,9 @@ interface FrostlakeCallableStatement extends CallableStatement {
 
     @Override
     default boolean wasNull() throws SQLException {
+        if (isClosed()) {
+            throw AbstractFrostlakeStatement.closedStatement();
+        }
         return callParameters().wasNull();
     }
 

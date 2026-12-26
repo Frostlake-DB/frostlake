@@ -19,17 +19,21 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 /**
- * An aggregate inside a grouped query's subquery that reads the subquery's own columns beside the enclosing query's
- * is the subquery's aggregate, so the enclosing names it reads are held to the enclosing query's grouping: in the
- * select list "'FZ.ID' in select clause is neither an aggregate nor in the group by clause." at the name, in HAVING
- * and under an implicit grouping "[FZ.ID] is not a valid group by expression". An aggregate over the enclosing names
- * alone stays the enclosing query's value, and a grouped name passes to the correlation rules (all live-verified).
+ * An aggregate inside a grouped query's subquery that reads the subquery's own columns beside the enclosing query's is
+ * the subquery's aggregate, so the enclosing names it reads are held to the enclosing query's grouping: in the select
+ * list "'FZ.ID' in select clause is neither an aggregate nor in the group by clause." at the name, in HAVING and under
+ * an implicit grouping "[FZ.ID] is not a valid group by expression". An aggregate over the enclosing names alone stays
+ * the enclosing query's value, refused beside the subquery's own, and over a grouped name the subquery is computed for
+ * each group. That last cell is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MixedAggregateOuterNameGroupingTest extends BaseDatabaseTest {
 
     private static final String UNGROUPED_ID = "'FZ.ID' in select clause is neither an aggregate nor in the group by clause.";
@@ -97,8 +101,8 @@ public class MixedAggregateOuterNameGroupingTest extends BaseDatabaseTest {
             refusal("SELECT b, (SELECT MAX(fz.id + g.v) FROM G g), 'x' + TRUE FROM FZ GROUP BY b"));
         assertEquals(at(79, "invalid identifier 'NOSUCH'"),
             refusal("SELECT b FROM FZ GROUP BY b HAVING (SELECT MAX(fz.id + g.v) FROM G g) > 55 AND nosuch = 1"));
-        assertEquals("SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position 12",
-            refusal("SELECT id, (SELECT MAX(fz.id + g.v) FROM G g) FROM FZ GROUP BY id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(fz.id + g.v) FROM G g) FROM FZ GROUP BY id");
         assertEquals("SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position 11",
             refusal("SELECT b, (SELECT MAX(fz.id * 2) FROM G g) FROM FZ GROUP BY b"));
         // In the select list an aggregate in the subquery's WHERE is the subquery's own refusal.

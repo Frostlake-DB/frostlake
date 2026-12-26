@@ -61,4 +61,8 @@ public class WarehouseSnapshot implements Serializable {
     public boolean enabled;
     public ArrayList<String> parametersSet;
     public HashMap<String, String> tags;
+    /** The tables attached to an interactive warehouse; null in older files and for a warehouse that has none. */
+    public ArrayList<String> attachedTables;
+    /** An interactive warehouse's fallback warehouse; null in older files and when none is set. */
+    public String fallbackWarehouse;
 }

@@ -37,6 +37,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class EncryptRawTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     // 32-byte key → AES-256; 12-byte IV → GCM.
     private static final String KEY = "000102030405060708090A0B0C0D0E0F101112131415161718191A1B1C1D1E1F";
     private static final String IV = "0102030405060708090A0B0C";
@@ -131,13 +142,9 @@ public class EncryptRawTest extends BaseDatabaseTest {
         final String ct = obj.get("ciphertext").asText();
         final String tag = obj.get("tag").asText();
         final String badTag = tag.substring(0, tag.length() - 1) + (tag.endsWith("0") ? "1" : "0");
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                q("SELECT DECRYPT_RAW(" + binary(ct) + "," + binary(KEY) + "," + binary(IV)
-                    + "," + binary("") + ",'AES-GCM'," + binary(badTag) + ")");
-            }
-        });
+        assertEquals("Decryption failed. Check encrypted data, key, AAD, or AEAD tag.",
+            refusal("SELECT DECRYPT_RAW(" + binary(ct) + "," + binary(KEY) + "," + binary(IV)
+                + "," + binary("") + ",'AES-GCM'," + binary(badTag) + ")"));
     }
 
     @Test
@@ -147,24 +154,24 @@ public class EncryptRawTest extends BaseDatabaseTest {
         final String ct = obj.get("ciphertext").asText();
         final String tag = obj.get("tag").asText();
         final String wrongKey = "FF" + KEY.substring(2);
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                q("SELECT DECRYPT_RAW(" + binary(ct) + "," + binary(wrongKey) + "," + binary(IV)
-                    + "," + binary("") + ",'AES-GCM'," + binary(tag) + ")");
-            }
-        });
+        assertEquals("Decryption failed. Check encrypted data, key, AAD, or AEAD tag.",
+            refusal("SELECT DECRYPT_RAW(" + binary(ct) + "," + binary(wrongKey) + "," + binary(IV)
+                + "," + binary("") + ",'AES-GCM'," + binary(tag) + ")"));
     }
 
+    /**
+     * CBC is a supported mode, so a CBC call is checked by CBC's own rules: the twelve-byte GCM nonce is
+     * refused as too short for it. Hex text in place of the BINARY arguments is refused by type first.
+     */
     @Test
-    public void nonGcmMethodIsRejected() {
+    public void aCbcCallIsCheckedByCbcRules() {
         final String value = q("SELECT TO_BINARY('data', 'UTF-8')").toString();
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                q("SELECT ENCRYPT_RAW('" + value + "','" + KEY + "','" + IV + "','','AES-CBC')");
-            }
-        });
+        assertEquals("IV/Nonce of size 96 bits needs to be of size of 128 bits for encryption mode CBC",
+            refusal("SELECT ENCRYPT_RAW(" + binary(value) + "," + binary(KEY) + "," + binary(IV) + ", NULL, 'AES-CBC')"));
+        assertEquals("""
+            SQL compilation error: error line 1 at position 7
+            Invalid argument types for function 'ENCRYPT_RAW': (VARCHAR(8), VARCHAR(64), VARCHAR(24), VARCHAR(1), VARCHAR(7))""",
+            refusal("SELECT ENCRYPT_RAW('" + value + "','" + KEY + "','" + IV + "','','AES-CBC')"));
     }
 
     @Test

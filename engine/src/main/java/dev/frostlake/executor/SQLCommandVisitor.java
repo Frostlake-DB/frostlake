@@ -18,8 +18,10 @@ package dev.frostlake.executor;
 
 import com.snowflake.snowpark_java.DataFrame;
 import dev.frostlake.DatabaseEngine;
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.executor.commands.AccessControlHandler;
+import dev.frostlake.executor.commands.AccountObjectCommands;
 import dev.frostlake.executor.commands.AlertCommandHandler;
 import dev.frostlake.executor.commands.AlterCommandHandler;
 import dev.frostlake.executor.commands.AppObjectCommandHandler;
@@ -42,6 +44,7 @@ import dev.frostlake.executor.commands.FailoverGroupCommandHandler;
 import dev.frostlake.executor.commands.GrantRevokeHandler;
 import dev.frostlake.executor.commands.InlineTags;
 import dev.frostlake.executor.commands.IntegrationCommandHandler;
+import dev.frostlake.executor.commands.InteractiveWarehouses;
 import dev.frostlake.executor.commands.LoopControlPlacement;
 import dev.frostlake.executor.commands.ManualRunPrivileges;
 import dev.frostlake.executor.commands.PropertyVariables;
@@ -53,8 +56,10 @@ import dev.frostlake.executor.commands.ShareCommandHandler;
 import dev.frostlake.executor.commands.ShowCommandHandler;
 import dev.frostlake.executor.commands.TagValues;
 import dev.frostlake.executor.commands.TaskRunProperties;
+import dev.frostlake.executor.commands.WrittenPropertyRepeats;
 import dev.frostlake.executor.expressions.CaretOperator;
 import dev.frostlake.executor.expressions.DoubledSigns;
+import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.InformationSchemaCalls;
 import dev.frostlake.executor.expressions.IntervalLiteralSyntax;
 import dev.frostlake.executor.expressions.NamedCallRewrite;
@@ -89,6 +94,8 @@ import dev.frostlake.metastore.HiddenDatabases;
 import dev.frostlake.metastore.NoCurrentDatabaseRefusal;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.metastore.StatementAnswers;
+import dev.frostlake.metastore.StatementDraws;
 import dev.frostlake.metastore.SystemDatabaseSight;
 import dev.frostlake.metastore.UnseenCurrentDatabase;
 import dev.frostlake.metastore.model.Database;
@@ -133,7 +140,12 @@ import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.stream.StreamManager;
 import dev.frostlake.task.TaskScheduler;
+import dev.frostlake.transaction.OptimisticRead;
+import dev.frostlake.transaction.OptimisticWrite;
+import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.ScriptedStep;
 import dev.frostlake.transaction.SetAsideTransaction;
+import dev.frostlake.transaction.StaleComputation;
 import dev.frostlake.transaction.TableLockWait;
 import dev.frostlake.transaction.Transaction;
 import dev.frostlake.transaction.TransactionAbortedMessages;
@@ -157,6 +169,7 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.math.BigDecimal;
+import java.math.BigInteger;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.LocalDate;
@@ -171,6 +184,7 @@ import java.util.Collections;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 import java.util.regex.Matcher;
 import java.util.regex.Pattern;
@@ -202,7 +216,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     private final QueryExecutor queryExecutor;
     private StreamManager streamManager;
     private TaskScheduler taskScheduler;
-    private ProceduralExecutor proceduralExecutor;
+    /** What each thread's blocks and procedures keep (see {@link ProceduralThreadState}). */
+    private final ThreadLocal<ProceduralThreadState> proceduralStates;
 
     // Command handlers
     private final DDLCommandHandler ddlHandler;
@@ -222,17 +237,19 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     private final ProceduralBlockBuilder proceduralBlockBuilder;
     private final VisitorExpressionBuilder expressionBuilder;
 
-    /**
-     * The statement the last EXECUTE IMMEDIATE answers for, reached through any EXECUTE IMMEDIATE its text
-     * ran in turn; null when the dynamic text held several statements. See {@link #describedStatement}.
-     */
-    private FrostlakeParser.StatementContext dynamicStatement;
+    private ProceduralThreadState procedural() {
+        return proceduralStates.get();
+    }
 
     public SQLCommandVisitor(final Catalog catalog, final QueryExecutor queryExecutor) {
         this.catalog = catalog;
         this.queryExecutor = queryExecutor;
-        this.proceduralExecutor = new ProceduralExecutor();
-        this.proceduralExecutor.setQueryExecutor(queryExecutor);
+        this.proceduralStates = new EngineThreadLocal<ProceduralThreadState>() {
+            @Override
+            protected ProceduralThreadState initialValue() {
+                return new ProceduralThreadState(queryExecutor);
+            }
+        };
 
         // Initialize command handlers
         this.ddlHandler = new DDLCommandHandler(catalog, queryExecutor);
@@ -271,16 +288,82 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
     @Override
     public Object visitStatement(final FrostlakeParser.StatementContext ctx) {
+        try {
+            final Object answer = runStatement(ctx, false);
+            if (EngineDemand.asked(ctx)) {
+                // The statement asked for the engine and went on: whatever caught the request must let it through.
+                throw new IllegalStateException("A statement that needs the engine alone ran on without it.");
+            }
+            return answer;
+        } catch (final RuntimeException failed) {
+            if (!EngineDemand.asked(ctx)) {
+                throw failed;
+            }
+            // It found that it needs the engine - a text one of its TO_QUERY calls was about to run, another
+            // database's objects it must change: the statement, which has changed nothing yet, runs again from its
+            // start holding it.
+            return runStatement(ctx, true);
+        }
+    }
+
+    private Object runStatement(final FrostlakeParser.StatementContext ctx, final boolean alone) {
+        // A statement that reads rows and changes nothing sleeps its SYSTEM$WAIT calls once it has ended, the
+        // engine given up then (see DeferredWaits).
+        final boolean gathersWaits = DeferredWaits.begin(ctx);
+        boolean ran = false;
+        // A wait inside the statement gives the engine up only where no running statement holds rows it read.
+        StatementsHoldingRows.enter(ctx);
+        try {
+            final Object answer = runEntered(ctx, alone);
+            ran = true;
+            return answer;
+        } finally {
+            StatementsHoldingRows.leave();
+            if (gathersWaits) {
+                DeferredWaits.end(ran);
+            }
+        }
+    }
+
+    /** {@link #runStatement}, the statement known as one this thread runs. */
+    private Object runEntered(final FrostlakeParser.StatementContext ctx, final boolean alone) {
         // Every statement is named for the refusal a session with no current database gets.
         final String enclosingKind = NoCurrentDatabaseRefusal.enter(StatementKindText.of(ctx));
         // A current database the statement's roles neither see nor hold anything in is none to it (see
         // UnseenCurrentDatabase).
         final String displacedUnseen = UnseenCurrentDatabase.begin(unseenCurrentDatabase());
+        // In a request that runs its statements beside other sessions' requests, the statement takes what it needs
+        // of the engine as it begins (see ScriptedRequest).
+        // A handler that let the engine go while it ran code of its own reads again before its statement is judged.
+        ScriptedRequest.resume();
+        final ScriptedStep judged = ScriptedRequest.active() ? ScriptedStatements.stepOf(ctx, queryExecutor) : null;
+        final ScriptedStep needs = judged != null && alone ? ScriptedStep.ALONE : judged;
+        final ScriptedStep step = needs == null ? null
+            : ScriptedRequest.enter(needs, needs == ScriptedStep.ALONE && !ScriptedRequest.runs()
+                && ScriptedStatements.keepsCatalog(ctx, queryExecutor),
+                needs == ScriptedStep.ALONE_IN_DATABASE && catalog != null
+                    ? DatabaseLocalStatements.changed(ctx, queryExecutor)
+                    : needs == ScriptedStep.HOLDS_DATA && catalog != null
+                        ? DatabaseLocalStatements.heldDataIn(ctx, ParseTreeText.getOriginalText(ctx), queryExecutor)
+                        : null,
+                needs == ScriptedStep.ENDS_TRANSACTION ? queryExecutor.getTransactionManager().rowsToHold(
+                    queryExecutor.getTransactionManager().getCurrentTransaction()) : null);
+        // On an engine that logs, such a request's statements go to the log where they ran, each for itself.
+        final ApartRecording recording = step == null ? null : queryExecutor.beginScriptedRecording(ctx, step);
+        // A statement that holds one database alone, or has a TO_QUERY text to run holding less than the engine,
+        // may find that it needs the engine (see EngineDemand).
+        // One that computes beside others runs the texts its TO_QUERY calls were judged by, and no other.
+        final boolean computes = step == ScriptedStep.COMPUTES || step == ScriptedStep.COMPUTES_IN_TRANSACTION;
+        final boolean runsTexts = (computes || needs == ScriptedStep.HOLDS_DATA)
+            && ScriptedStatements.runsQueryText(ctx);
+        final Object enclosingGuard = EngineDemand.begin(step == ScriptedStep.ALONE_IN_DATABASE || runsTexts
+            ? ctx : null, computes && runsTexts ? QueryTextCalls.texts(ctx, queryExecutor) : null);
+        boolean ended = false;
         try {
             DoubledSigns.rejectAheadOfCaret(ctx);
             CaretOperator.rejectInStatement(ctx);
             DoubledSigns.rejectInStatement(ctx);
-            FromClauseProcedureJobs.require(ctx, procedureDepth > 0, queryExecutor);
+            FromClauseProcedureJobs.require(ctx, procedural().procedureDepth > 0, queryExecutor);
             ReadOnlyRequest.require(ctx);
             RefusalsBeforeNames.rejectUnsupported(ctx);
             if (catalog != null && catalog.getCurrentDatabase() == null) {
@@ -289,10 +372,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (catalog != null) {
                 SharedDatabaseCreates.refuse(ctx, catalog);
                 SharedDatabaseCreates.refuseChange(ctx, catalog);
+                SecondaryDatabaseWrites.refuse(ctx, queryExecutor);
             }
             CreateNamespaceHandler.refuseOrAlterSchemaTags(ctx);
             TagValues.requireAll(ctx, queryExecutor);
             rejectUnknownTagReferences(ctx);
+            // A property a CREATE writes twice is refused ahead of a session variable that is not set.
+            WrittenPropertyRepeats.requireInStatement(ctx);
             rejectUnsetSessionVariables(ctx);
             final List<BoundPropertyVariable> boundVariables = PropertyVariables.bind(ctx, queryExecutor);
             try {
@@ -311,7 +397,16 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 try {
                     // A DIV call is refused once the statement has compiled, ahead of any row (see DivCalls).
                     DivCalls.requireNone(ctx, queryExecutor);
-                    return visitChildren(ctx);
+                    if (step == ScriptedStep.ALONE_IN_DATABASE && OutsideReferences.reached(ctx,
+                            DatabaseLocalStatements.changed(ctx, queryExecutor), catalog)) {
+                        // What it changes is named from another database, which queries there read meanwhile: it
+                        // takes the engine before it changes anything.
+                        EngineDemand.demand();
+                    }
+                    final Object answer = needs == ScriptedStep.HOLDS_DATA && ctx.dmlStatement() == null
+                        ? visitedUntilItStands(ctx) : visitChildren(ctx);
+                    ended = true;
+                    return answer;
                 } finally {
                     if (sights) {
                         SystemDatabaseSight.end(displacedSight);
@@ -321,7 +416,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     }
                     // A DDL statement may have dropped, replaced, moved or brought back a started task, or the schema
                     // or the database it is in: its timer follows (see TaskScheduler#reconcile).
-                    if (taskScheduler != null && ctx.ddlStatement() != null) {
+                    if (taskScheduler != null && ctx.ddlStatement() != null
+                            && !TimerChanges.leavesTimers(ctx.ddlStatement())) {
                         taskScheduler.reconcile();
                     }
                 }
@@ -329,9 +425,41 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 PropertyVariables.unbind(boundVariables);
             }
         } finally {
-            UnseenCurrentDatabase.end(displacedUnseen);
-            NoCurrentDatabaseRefusal.exit(enclosingKind);
+            boolean settled = false;
+            try {
+                if (recording != null) {
+                    // Logged while the statement still holds what it took: the log's order is the order of the
+                    // applies. The commit there may fail.
+                    queryExecutor.endScriptedRecording(recording, ctx, ended);
+                }
+                settled = ended;
+            } finally {
+                ScriptedRequest.leave(step, settled && !queryExecutor.getTransactionManager().hasActiveTransaction(),
+                    queryExecutor.getTransactionManager().isLastingTransaction());
+                EngineDemand.end(enclosingGuard);
+                UnseenCurrentDatabase.end(displacedUnseen);
+                NoCurrentDatabaseRefusal.exit(enclosingKind);
+            }
         }
+    }
+
+    /**
+     * Runs a statement other than DML that holds the data: one that held its database alone sharing the data and met
+     * something another request holds runs again, holding all of the data by then - whether the refusal failed it or
+     * a handler of its own took it for a failure and went on. Before it changes anything it reads only what it held,
+     * and what it changes is the same when it is changed again (see DatabaseLocalStatements#heldDataIn).
+     */
+    private Object visitedUntilItStands(final FrostlakeParser.StatementContext ctx) {
+        final Object answer;
+        try {
+            answer = visitChildren(ctx);
+        } catch (final RuntimeException failed) {
+            if (!ScriptedRequest.takeRefusal()) {
+                throw failed;
+            }
+            return visitChildren(ctx);
+        }
+        return ScriptedRequest.takeRefusal() ? visitChildren(ctx) : answer;
     }
 
     /**
@@ -358,6 +486,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * is what the engine composes for itself to evaluate an expression.
      */
     private void rejectWhileTransactionAborted(final FrostlakeParser.StatementContext ctx) {
+        // An abort another session carried out while this request held nothing of the engine - between two
+        // statements of its block, in a wait - is the session's from its next statement on.
+        queryExecutor.getTransactionManager().abortedWhileWaiting();
         if (queryExecutor.getTransactionManager().getAbortedTransaction() == null || queryExecutor.isUnrecorded()) {
             return;
         }
@@ -365,7 +496,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         if (transaction != null && (transaction.COMMIT() != null || transaction.ROLLBACK() != null)) {
             return;
         }
-        if (proceduralExecutor.isExecutingBlock() && isBlockControl(ctx.proceduralStatement())) {
+        if (procedural().executor.isExecutingBlock() && isBlockControl(ctx.proceduralStatement())) {
             return;
         }
         if (ctx.proceduralStatement() != null && ctx.proceduralStatement().callStatement() != null) {
@@ -568,12 +699,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         } else if (node instanceof FrostlakeParser.JoinPolicyClauseContext) {
             requireApplyAttachedPolicy("JOIN_POLICY", ((FrostlakeParser.JoinPolicyClauseContext) node).qualifiedName());
         }
-        // A CREATE STAGE judges its own clause once its name is (see InlineTags#isStageOwn), an external table's
-        // column once its stage is (see InlineTags#isExternalColumnOwn).
+        // A CREATE STAGE judges its own clause once its name is (see InlineTags#isStageOwn), an external table
+        // once its stage is (see InlineTags#isExternalTableOwn).
         // A CREATE CODE BUNDLE refuses any clause at all (see BackupAndBundleHandler).
         if (node instanceof FrostlakeParser.TagListContext && catalog != null
                 && !InlineTags.isStageOwn((FrostlakeParser.TagListContext) node)
-                && !InlineTags.isExternalColumnOwn((FrostlakeParser.TagListContext) node)
+                && !InlineTags.isExternalTableOwn((FrostlakeParser.TagListContext) node)
                 && !(node.getParent() instanceof FrostlakeParser.CodeBundleStatementContext)) {
             InlineTags.requireApplicable((FrostlakeParser.TagListContext) node, queryExecutor);
         }
@@ -666,12 +797,26 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             // (see TableLockGate#requireStreamFree): the query runs before the table is made.
             long waitingSince = 0L;
             while (true) {
+                // The query a table is created from is the statement's own; a view's body is read when the view is.
+                final QueryTextAnswers outerAnswers = ctx.TABLE() != null && ctx.selectStatement() != null
+                    ? QueryTextAnswers.begin() : QueryTextAnswers.beginBody();
                 try {
                     return ddlHandler.handleCreateStatement(ctx);
                 } catch (final TableLockWait held) {
                     // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
                     waitingSince = System.nanoTime();
                     queryExecutor.awaitTableLock(held, waitingSince);
+                } catch (final StaleComputation stale) {
+                    // A CTAS whose query read without holding the data found a table it read written since: nothing
+                    // was created yet, and it runs again holding the engine alone (see ScriptedRequest).
+                    waitingSince = 0L;
+                } catch (final RuntimeException failed) {
+                    // Rows that moved under such a query may have failed it: it is judged again, alone.
+                    if (!ScriptedRequest.failedOverMovedRows()) {
+                        throw failed;
+                    }
+                } finally {
+                    QueryTextAnswers.restore(outerAnswers);
                 }
             }
         } catch (final Exception e) {
@@ -695,7 +840,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     @Override
     public Object visitExternalVolumeStatement(final FrostlakeParser.ExternalVolumeStatementContext ctx) {
         try {
-            return new ExternalVolumeCommandHandler(catalog).handle(ctx);
+            return new ExternalVolumeCommandHandler(catalog).handle(ctx, queryExecutor);
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
             if (e instanceof ProceduralException) throw (ProceduralException) e;
@@ -706,20 +851,23 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     @Override
     public Object visitAccountObjectStatement(final FrostlakeParser.AccountObjectStatementContext ctx) {
         try {
+            if (ctx.listingWord != null || ctx.listingAction() != null) {
+                return new AccountObjectCommands(catalog, queryExecutor).listing(ctx);
+            }
             if (ctx.EXTERNAL() != null) {
                 return new ExternalTableCommandHandler(catalog, queryExecutor, this).create(ctx);
             }
             if (ctx.RESOURCE() != null) {
-                return new ResourceMonitorCommandHandler(catalog).handle(ctx);
+                return new ResourceMonitorCommandHandler(catalog).handle(ctx, queryExecutor);
             }
             final AccountIdentity identity = AccountIdentity.of(queryExecutor.getEngineConfig());
             if (ctx.SHARE() != null) {
-                return new ShareCommandHandler(catalog, identity).handle(ctx);
+                return new ShareCommandHandler(catalog, identity).handle(ctx, queryExecutor);
             }
-            if (ctx.connectionWord != null) {
-                return new ConnectionCommandHandler(catalog, identity).handle(ctx);
+            if (ctx.connectionWord != null || ctx.connectionAction() != null) {
+                return new ConnectionCommandHandler(catalog, identity).handle(ctx, queryExecutor);
             }
-            return new FailoverGroupCommandHandler(catalog, identity).handle(ctx);
+            return new FailoverGroupCommandHandler(catalog, identity).handle(ctx, queryExecutor);
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
             if (e instanceof ProceduralException) throw (ProceduralException) e;
@@ -730,7 +878,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     @Override
     public Object visitDropStatement(final FrostlakeParser.DropStatementContext ctx) {
         try {
-            return ddlHandler.handleDropStatement(ctx);
+            while (true) {
+                try {
+                    return ddlHandler.handleDropStatement(ctx);
+                } catch (final StaleComputation stale) {
+                    // A DROP TABLE found, once it held what it drops the table under, that the name no longer
+                    // stood for the table it had judged: nothing was dropped yet, and it runs again holding that.
+                    logger.trace("A DROP TABLE runs again: its table moved before it was held");
+                }
+            }
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
             if (e instanceof ProceduralException) throw (ProceduralException) e;
@@ -838,19 +994,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     ParseTreeText.qualifiedNameParts(ctx.objectName().qualifiedName()));
             }
 
-            // Execute truncate via query executor; one that meets a table another session's transaction holds
-            // waits for it and runs again (see TableLockGate).
-            long waitingSince = 0L;
-            while (true) {
-                try {
+            // It empties the table as a DELETE of every row does: computed beside other sessions' statements
+            // where it may be, and again where the table moved or another session's transaction holds it.
+            return computedUntilItStands(new ComputedStatement() {
+                @Override
+                public Object compute() {
                     queryExecutor.executeTruncate(tableName, ifExists);
                     return null;
-                } catch (final TableLockWait held) {
-                    // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
-                    waitingSince = System.nanoTime();
-                    queryExecutor.awaitTableLock(held, waitingSince);
                 }
-            }
+            });
 
         } catch (final Exception e) {
             if (e instanceof SecurityException) throw (SecurityException) e;
@@ -870,7 +1022,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             final Transaction openBefore = transactions.isExplicitTransaction()
                 ? transactions.getCurrentTransaction() : null;
             transactions.beginExplicitTransaction(transactionName(ctx));
-            if (transactions.getCurrentTransaction() != openBefore && proceduralExecutor.isExecutingBlock()) {
+            if (transactions.getCurrentTransaction() != openBefore && procedural().executor.isExecutingBlock()) {
                 // The block's own: see Transaction#isBegunInBlock.
                 transactions.getCurrentTransaction().setBegunInBlock(true);
             }
@@ -1037,10 +1189,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             transactions.requireOwnScope();
             // A CTAS reads its streams up to where the transaction began (see beginEndedTransactionWindow).
             queryExecutor.beginEndedTransactionWindow(transactions.getCurrentTransaction().getStartSequence());
-            transactions.commit();
         }
         final Object answer;
         try {
+            if (windowKept) {
+                // Inside, so that a commit that fails closes the window too: left open, it would end the stream
+                // reads of whichever session's statement the thread runs next.
+                transactions.commit();
+            }
             answer = visitChildren(ctx);
         } finally {
             if (windowKept) {
@@ -1138,39 +1294,151 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     // ==================== DML STATEMENTS ====================
 
     @Override
-    public Object visitDmlStatement(final FrostlakeParser.DmlStatementContext ctx) {
+    public Object visitDmlStatement(final FrostlakeParser.DmlStatementContext written) {
+        final FrostlakeParser.DmlStatementContext ctx = AliasListReferences.read(written, queryExecutor);
         // A DML statement consumes any stream it reads (the offset advances when its transaction
         // commits). Open the consuming window here — the one dispatch point every execution path
         // shares (top-level execute(), procedural BEGIN…END bodies, task bodies) — so a stream read
         // by DML inside a stored procedure registers too. A plain SELECT must NOT consume.
         final boolean prev = queryExecutor.enterDmlStreamWindow();
         try {
-            // A statement that meets a table another session's transaction holds waits for it and runs again over
-            // what the holder left (see TableLockGate).
-            long waitingSince = 0L;
-            while (true) {
-                // Inside an explicit transaction a DML statement that fails undoes itself and nothing else: what a
-                // block, a procedure or a handler ran before it stays in the transaction, each a statement of its
-                // own (live-verified).
-                final StatementSavepoint savepoint = StatementSavepoint.begin(queryExecutor);
-                boolean completed = false;
-                TableLockWait held = null;
-                try {
-                    final Object answer = visitChildren(ctx);
-                    completed = true;
-                    return answer;
-                } catch (final TableLockWait locked) {
-                    held = locked;
-                } finally {
-                    savepoint.end(completed);
+            return computedUntilItStands(new ComputedStatement() {
+                @Override
+                public Object compute() {
+                    return visitChildren(ctx);
                 }
-                // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
-                waitingSince = System.nanoTime();
-                queryExecutor.awaitTableLock(held, waitingSince);
-            }
+            });
         } finally {
             queryExecutor.restoreDmlStreamWindow(prev);
         }
+    }
+
+    /**
+     * Runs a statement that changes rows until what it computed stands: one that computed beside other sessions'
+     * statements over rows that moved meanwhile runs again holding the data, and one that meets a table another
+     * session's transaction holds waits for it and runs again over what the holder left.
+     */
+    private Object computedUntilItStands(final ComputedStatement statement) {
+        final TransactionManager transactions = queryExecutor.getTransactionManager();
+        // Asked once, before the statement first runs: the transaction it begins for itself is still open
+        // when it runs again, and what it computed there is dropped each time.
+        final boolean hadTransaction = transactions.hasActiveTransaction();
+        try {
+            return computedUntilItStands(statement, hadTransaction);
+        } catch (final RuntimeException failed) {
+            if (!hadTransaction && transactions.isLastingTransaction()) {
+                // With AUTOCOMMIT off the statement began the session's transaction. One that failed over its rows
+                // leaves it open, holding nothing; one refused while it compiled began none (live-verified).
+                transactions.restartEmpty(!refusedCompiling(failed));
+            }
+            throw failed;
+        }
+    }
+
+    private static boolean refusedCompiling(final RuntimeException failed) {
+        return failed instanceof SqlSyntaxException || SqlCompilationError.isCompilationError(failed.getMessage());
+    }
+
+    /** {@link #computedUntilItStands(ComputedStatement)}, knowing whether a transaction was open before it. */
+    private Object computedUntilItStands(final ComputedStatement statement, final boolean hadTransaction) {
+        // A statement that meets a table another session's transaction holds waits for it and runs again over
+        // what the holder left (see TableLockGate).
+        long waitingSince = 0L;
+        while (true) {
+            // Inside an explicit transaction a DML statement that fails undoes itself and nothing else: what a
+            // block, a procedure or a handler ran before it stays in the transaction, each a statement of its
+            // own (live-verified).
+            final StatementSavepoint savepoint = StatementSavepoint.begin(queryExecutor);
+            queryExecutor.forgetRequiredTables();
+            // The values a dropped computation drew from sequences are not the ones its rows hold in the end.
+            final int drawn = StatementDraws.drawnSoFar();
+            final Map<String, Integer> read = StatementAnswers.readsSoFar();
+            boolean completed = false;
+            TableLockWait held = null;
+            final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
+            try {
+                final Object answer = computedAlone(statement);
+                completed = true;
+                return answer;
+            } catch (final TableLockWait locked) {
+                // A wait for a lock gives the engine up, and the statement runs again holding the data.
+                OptimisticWrite.takeAll();
+                held = locked;
+            } catch (final StaleComputation stale) {
+                // The statement holds the data by now, and runs again at once.
+                held = null;
+            } finally {
+                QueryTextAnswers.restore(outerAnswers);
+                savepoint.end(completed);
+            }
+            queryExecutor.recordedReads().dropAfter(read);
+            // A statement that held its database sharing the data and met something held runs again holding all of
+            // it: what it changed is dropped first, as a stale computation's is.
+            final boolean refused = ScriptedRequest.takeRefusal();
+            if (OptimisticWrite.gate() != null || refused) {
+                // A statement that shares the engine may have computed its changes before it met the lock, or
+                // found them stale. They are dropped before it waits or runs again, with the values it drew: the
+                // transaction holds nothing of them meanwhile, or the holder it waits for would find it holding
+                // the table in turn.
+                queryExecutor.dropComputedChanges(hadTransaction);
+                StatementDraws.dropAfter(drawn);
+                queryExecutor.dropUnwrittenClaims();
+            }
+            if (held != null) {
+                // Each lock the statement meets is waited for LOCK_TIMEOUT on its own. The transaction the
+                // statement began waits with it: the wait is listed under it.
+                waitingSince = System.nanoTime();
+                queryExecutor.awaitTableLock(held, waitingSince);
+            }
+        }
+    }
+
+    /**
+     * Runs a DML statement to the point where it holds the engine's data alone. One that computes its changes beside
+     * other sessions' statements takes the data when it has computed them, or failed; where a table it read was
+     * written meanwhile, what it computed - its failure too, which rows moving under it may have caused - is stale,
+     * and the statement is run again holding the data (see OptimisticWrite). Holding the data, it looks once more for
+     * the tables it changed in other sessions' open transactions (see QueryExecutor#claimWrittenTables).
+     */
+    private Object computedAlone(final ComputedStatement statement) {
+        queryExecutor.beginComputingInTransaction();
+        final Object answer;
+        try {
+            answer = statement.compute();
+        } catch (final TableLockWait locked) {
+            throw locked;
+        } catch (final RuntimeException failed) {
+            if (refusedMeanwhile()) {
+                // It met something held: whatever failed it, it runs again holding all of the data.
+                throw new StaleComputation();
+            }
+            if (OptimisticWrite.settle()) {
+                throw failed;
+            }
+            throw new StaleComputation();
+        }
+        if (refusedMeanwhile()) {
+            // A handler of its own took the refusal for a failure and went on: it runs again all the same.
+            throw new StaleComputation();
+        }
+        if (!OptimisticWrite.settle(queryExecutor.rowsToHold())) {
+            throw new StaleComputation();
+        }
+        // Each table the statement changed is the transaction's from here on, or another's it waits for.
+        queryExecutor.claimWrittenTables();
+        return answer;
+    }
+
+    /**
+     * Whether the statement running met something held while it held its database sharing the data: asked, and
+     * kept for the statement's run again to drop what it changed (see computedUntilItStands).
+     */
+    private static boolean refusedMeanwhile() {
+        if (!ScriptedRequest.takeRefusal()) {
+            return false;
+        }
+        ScriptedRequest.keepRefusal();
+        return true;
     }
 
     @Override
@@ -1220,15 +1488,49 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // A query of an explicit transaction that meets a stream another session's transaction holds waits for it and
         // runs again (see TableLockGate#requireStreamFree).
         long waitingSince = 0L;
-        while (true) {
-            try {
-                return queryHandler.handleQueryStatement(ctx);
-            } catch (final TableLockWait held) {
-                // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
-                waitingSince = System.nanoTime();
-                queryExecutor.awaitTableLock(held, waitingSince);
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.beginQuery();
+        try {
+            while (true) {
+                try {
+                    return readHolding(ctx);
+                } catch (final TableLockWait held) {
+                    // What the reading's waits gathered before it met the lock is not slept twice.
+                    DeferredWaits.runsAgain();
+                    // Each lock the statement meets is waited for LOCK_TIMEOUT on its own.
+                    waitingSince = System.nanoTime();
+                    queryExecutor.awaitTableLock(held, waitingSince);
+                }
             }
+        } finally {
+            QueryTextAnswers.restore(outerAnswers);
         }
+    }
+
+    /**
+     * Runs a query to rows that hold. One that reads without holding the engine's data looks, once it has its rows
+     * or has failed, whether a table it read was written meanwhile; where one was, the rows - its failure too, which
+     * rows moving under it may have caused - are dropped and it runs again, holding the data (see OptimisticRead).
+     */
+    private Object readHolding(final FrostlakeParser.QueryStatementContext ctx) {
+        // A query another query runs inside itself - a function's body - is part of what the outer one reads.
+        final boolean judges = OptimisticRead.enterQuery();
+        try {
+            final Object answer = queryHandler.handleQueryStatement(ctx);
+            if (!judges || OptimisticRead.holds()) {
+                return answer;
+            }
+        } catch (final TableLockWait locked) {
+            throw locked;
+        } catch (final RuntimeException failed) {
+            if (!judges || OptimisticRead.holds()) {
+                throw failed;
+            }
+        } finally {
+            OptimisticRead.leaveQuery();
+        }
+        // What the first reading's waits gathered is not slept twice.
+        DeferredWaits.runsAgain();
+        return queryHandler.handleQueryStatement(ctx);
     }
 
     @Override
@@ -1311,7 +1613,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             || ctx.breakStatement() != null || ctx.continueStatement() != null
             || ctx.returnStatement() != null || ctx.raiseStatement() != null;
         if ((strayFlowStatement || ctx.nullStatement() != null)
-                && !proceduralExecutor.isExecutingBlock()) {
+                && !procedural().executor.isExecutingBlock()) {
             // Every one of the six is positioned at ITS OWN token, and the word is echoed as written:
             // `   BREAK` reads position 3, `\n  LET v := 1` reads line 2 position 2, `null` is echoed
             // in lower case. There is no second rule — an earlier reading had five of them pinned at
@@ -1330,7 +1632,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     /** A block's logging statement: its arguments are evaluated and the message goes to the engine's own log. */
     @Override
     public Object visitSystemCallStatement(final FrostlakeParser.SystemCallStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildLogging(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildLogging(ctx));
         return null;
     }
 
@@ -1345,24 +1647,24 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             long errorCode = -20000L;
             String message = null;
             if (ctx.INTEGER_LITERAL() != null) {
-                errorCode = Long.parseLong(ctx.INTEGER_LITERAL().getText());
-                if (ctx.MINUS() != null) {
-                    errorCode = -errorCode;
-                }
-                if (errorCode <= -20999L || errorCode >= -20000L) {
+                final BigInteger written = new BigInteger((ctx.MINUS() != null ? "-" : "")
+                    + ctx.INTEGER_LITERAL().getText());
+                if (written.compareTo(BigInteger.valueOf(-20999L)) <= 0
+                        || written.compareTo(BigInteger.valueOf(-20000L)) >= 0) {
                     final Token start = ctx.getStart();
                     throw new RuntimeException(SqlCompilationError.at(
                         start.getLine(), start.getCharPositionInLine(),
                         String.format(Locale.US,
                             " Invalid error code '%,d'. Must be between -20,999 and -20,000",
-                            errorCode)));
+                            written)));
                 }
+                errorCode = written.longValue();
                 message = extractStringLiteral(ctx.STRING_LITERAL());
             }
 
             final DeclareExceptionStatement stmt =
                 new DeclareExceptionStatement(exceptionName, (int) errorCode, message);
-            proceduralExecutor.executeStatement(stmt);
+            procedural().executor.executeStatement(stmt);
 
             logger.trace("Declared exception: {}", exceptionName);
         } else if (ctx.CURSOR() != null) {
@@ -1378,7 +1680,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 stmt.setResultSetAt(src.variableName().getStart().getLine(),
                     src.variableName().getStart().getCharPositionInLine());
             }
-            proceduralExecutor.executeStatement(stmt);
+            procedural().executor.executeStatement(stmt);
 
             logger.trace("Declared cursor: {}", cursorName);
         } else if (ctx.RESULTSET() != null) {
@@ -1393,7 +1695,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             final DeclareResultSetStatement stmt = new DeclareResultSetStatement(resultSetName, selectQuery);
             stmt.setAsync(ctx.asyncJob() != null);
             noteInitialiserQuery(stmt, source);
-            proceduralExecutor.executeStatement(stmt);
+            procedural().executor.executeStatement(stmt);
 
             logger.trace("Declared resultset: {}", resultSetName);
         } else if (ctx.anonymousCallValue() != null) {
@@ -1409,22 +1711,22 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (ctx.DEFAULT() != null || ctx.COLON_EQ() != null) {
                 if (ctx.dataTypeName() != null) {
                     // A typed default is compiled when it is reached; an untyped one while the block compiles.
-                    proceduralExecutor.judgeBlockExpression(ctx.booleanExpr(),
+                    procedural().executor.judgeBlockExpression(ctx.booleanExpr(),
                         parseDeclaredType(ctx.dataTypeName(), ctx.typeParameters()));
                 }
                 // A value that calls a user-defined function or reads a query is a query of its own, which takes a
                 // query ID (see ProceduralExecutor#beginExpressionQuery).
-                final QueryHistory asQuery = proceduralExecutor.beginExpressionQuery(ctx.booleanExpr());
+                final QueryHistory asQuery = procedural().executor.beginExpressionQuery(ctx.booleanExpr());
                 try {
                     defaultValue = ctx.dataTypeName() != null
                         ? declaredInitialValue(ctx.booleanExpr(), parseDeclaredType(ctx.dataTypeName(),
                             ctx.typeParameters()))
                         : evaluateExpression(ctx.booleanExpr());
                 } catch (final RuntimeException failed) {
-                    proceduralExecutor.failExpressionQuery(asQuery, ctx.booleanExpr(), failed);
+                    procedural().executor.failExpressionQuery(asQuery, ctx.booleanExpr(), failed);
                     throw failed;
                 }
-                proceduralExecutor.endExpressionQuery(asQuery, ctx.booleanExpr(), defaultValue);
+                procedural().executor.endExpressionQuery(asQuery, ctx.booleanExpr(), defaultValue);
             }
 
             final DeclareStatement stmt = new DeclareStatement(varName, defaultValue,
@@ -1437,7 +1739,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 stmt.setInitializerAt(ctx.booleanExpr().getStart().getLine(),
                     ctx.booleanExpr().getStart().getCharPositionInLine());
             }
-            proceduralExecutor.executeStatement(stmt);
+            procedural().executor.executeStatement(stmt);
 
             logger.trace("Declared variable: {}", varName);
         }
@@ -1460,7 +1762,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         stmt.setInitialiserType(initialiserOwnType(ctx.booleanExpr()));
         stmt.setInitializerAt(ctx.booleanExpr().getStart().getLine(),
             ctx.booleanExpr().getStart().getCharPositionInLine());
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
         logger.trace("Declared variable (untyped): {}", varName);
         return null;
     }
@@ -1484,7 +1786,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             stmt.setInitializerAt(ctx.booleanExpr().getStart().getLine(),
                 ctx.booleanExpr().getStart().getCharPositionInLine());
         }
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Declared variable: {}", varName);
         return null;
@@ -1496,7 +1798,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         final String selectQuery = getOriginalText(ctx.selectStatement());
 
         final DeclareCursorStatement stmt = new DeclareCursorStatement(cursorName, selectQuery);
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Declared cursor: {}", cursorName);
         return null;
@@ -1572,7 +1874,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
         final BaseExpression expr = buildExpression(ctx.expression());
         final SetStatement stmt = new SetStatement(varName, expr);
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Set variable: {}", varName);
         return null;
@@ -1587,7 +1889,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         final SecurityManager sm = queryExecutor.getSecurityManager();
         final List<String> names = SessionVariableNames.of(ctx.sessionVariable());
         // Inside a block a bind names the block's variable; outside one nothing holds it.
-        final boolean inBlock = proceduralExecutor != null && proceduralExecutor.isExecutingOwnBlock();
+        final boolean inBlock = procedural().executor != null && procedural().executor.isExecutingOwnBlock();
         if (ctx.LPAREN().isEmpty()) {
             // SET var = expr
             if (!inBlock) {
@@ -1741,7 +2043,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 stmt.setResultSetAt(src.variableName().getStart().getLine(),
                     src.variableName().getStart().getCharPositionInLine());
             }
-            proceduralExecutor.executeStatement(stmt);
+            procedural().executor.executeStatement(stmt);
             logger.trace("Let cursor: {}", varName);
             return null;
         }
@@ -1757,7 +2059,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 new DeclareResultSetStatement(varName, resultSetInitializerText(source));
             rsStmt.setAsync(ctx.asyncJob() != null);
             noteInitialiserQuery(rsStmt, source);
-            proceduralExecutor.executeStatement(rsStmt);
+            procedural().executor.executeStatement(rsStmt);
             logger.trace("Let resultset: {}", varName);
             return null;
         }
@@ -1773,7 +2075,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         if (ctx.booleanExpr() == null) {
             // A type and no value declares the variable NULL of its type, as a DECLARE section's item does
             // (live-verified).
-            proceduralExecutor.executeStatement(new DeclareStatement(varName, null,
+            procedural().executor.executeStatement(new DeclareStatement(varName, null,
                 parseDeclaredType(ctx.dataTypeName(), ctx.typeParameters())).writtenByLet());
             logger.trace("Let variable: {}", varName);
             return null;
@@ -1782,22 +2084,22 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // Regular LET with expression. A typed one's value is compiled when it is reached; an untyped one's
         // initialiser while the block compiles.
         if (ctx.dataTypeName() != null) {
-            proceduralExecutor.judgeBlockExpression(ctx.booleanExpr(),
+            procedural().executor.judgeBlockExpression(ctx.booleanExpr(),
                 parseDeclaredType(ctx.dataTypeName(), ctx.typeParameters()));
         }
         // A value that calls a user-defined function or reads a query is a query of its own, which takes a query ID
         // (see ProceduralExecutor#beginExpressionQuery).
-        final QueryHistory asQuery = proceduralExecutor.beginExpressionQuery(ctx.booleanExpr());
+        final QueryHistory asQuery = procedural().executor.beginExpressionQuery(ctx.booleanExpr());
         final Object defaultValue;
         try {
             defaultValue = ctx.dataTypeName() != null
                 ? declaredInitialValue(ctx.booleanExpr(), parseDeclaredType(ctx.dataTypeName(), ctx.typeParameters()))
                 : AnonymousCallAnswers.unwrapped(evaluateExpression(ctx.booleanExpr()));
         } catch (final RuntimeException failed) {
-            proceduralExecutor.failExpressionQuery(asQuery, ctx.booleanExpr(), failed);
+            procedural().executor.failExpressionQuery(asQuery, ctx.booleanExpr(), failed);
             throw failed;
         }
-        proceduralExecutor.endExpressionQuery(asQuery, ctx.booleanExpr(), defaultValue);
+        procedural().executor.endExpressionQuery(asQuery, ctx.booleanExpr(), defaultValue);
         final DeclareStatement stmt = new DeclareStatement(varName, defaultValue,
             ctx.dataTypeName() != null ? parseDeclaredType(ctx.dataTypeName(), ctx.typeParameters())
                 : inferredDeclarationType(ctx.booleanExpr())).writtenByLet();
@@ -1806,7 +2108,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         }
         stmt.setInitializerAt(ctx.booleanExpr().getStart().getLine(),
             ctx.booleanExpr().getStart().getCharPositionInLine());
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Let variable: {}", varName);
         return null;
@@ -1814,13 +2116,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
     @Override
     public Object visitAsyncStatement(final FrostlakeParser.AsyncStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildAsyncStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildAsyncStatement(ctx));
         return null;
     }
 
     @Override
     public Object visitAwaitStatement(final FrostlakeParser.AwaitStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildAwaitStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildAwaitStatement(ctx));
         return null;
     }
 
@@ -1832,21 +2134,21 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // target the word is a function no one defined, refused as the value it is written as (live-verified).
         if (ctx.asyncJob() != null) {
             final FrostlakeParser.ResultSetSourceContext job = ctx.asyncJob().resultSetSource();
-            if (!proceduralExecutor.holdsResultSet(varName)) {
-                proceduralExecutor.recordExpressionFailure(ctx.asyncJob().getStart().getLine(),
+            if (!procedural().executor.holdsResultSet(varName)) {
+                procedural().executor.recordExpressionFailure(ctx.asyncJob().getStart().getLine(),
                     ctx.asyncJob().getStart().getCharPositionInLine());
                 throw new RuntimeException(SqlCompilationError.of("Unknown function ASYNC."));
             }
-            proceduralExecutor.assignAsyncJob(varName, resultSetInitializerText(job), job.getStart().getLine(),
+            procedural().executor.assignAsyncJob(varName, resultSetInitializerText(job), job.getStart().getLine(),
                 job.getStart().getCharPositionInLine());
             return null;
         }
 
         // Handle: rs := (CALL …) into a RESULTSET: the variable holds the CALL's result set.
-        if (ctx.callStatement() != null && proceduralExecutor.holdsResultSet(varName)) {
+        if (ctx.callStatement() != null && procedural().executor.holdsResultSet(varName)) {
             final FrostlakeParser.CallStatementContext call = ctx.callStatement();
-            final int[] place = proceduralExecutor.placeOfAssignedCall(call.getStart());
-            proceduralExecutor.assignResultSetQuery(varName, getOriginalText(call), place[0], place[1]);
+            final int[] place = procedural().executor.placeOfAssignedCall(call.getStart());
+            procedural().executor.assignResultSetQuery(varName, getOriginalText(call), place[0], place[1]);
             return null;
         }
 
@@ -1854,13 +2156,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // holds what the CALL answers, any other variable the value the call hands back (see AnonymousCallValues).
         final FrostlakeParser.AnonymousCallExprContext ownCall = wholeAnonymousCall(ctx.booleanExpr());
         if (ownCall != null) {
-            if (proceduralExecutor.holdsResultSet(varName)) {
-                final int[] place = proceduralExecutor.placeOfAssignedCall(ownCall.anonymousProcedure().getStart());
-                proceduralExecutor.assignResultSetQuery(varName, AnonymousCallValues.callText(
+            if (procedural().executor.holdsResultSet(varName)) {
+                final int[] place = procedural().executor.placeOfAssignedCall(ownCall.anonymousProcedure().getStart());
+                procedural().executor.assignResultSetQuery(varName, AnonymousCallValues.callText(
                     ownCall.anonymousProcedure(), ownCall.RPAREN(0).getSymbol()), place[0], place[1]);
                 return null;
             }
-            assignAnonymousCall(varName, proceduralExecutor.getDeclaredVariableType(varName), false, false,
+            assignAnonymousCall(varName, procedural().executor.getDeclaredVariableType(varName), false, false,
                 ownCall.LPAREN(0).getSymbol(), ownCall.anonymousProcedure(), ownCall.qualifiedName(),
                 ownCall.callArguments(), ownCall.RPAREN(0).getSymbol());
             return null;
@@ -1869,7 +2171,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // Handle: var := (WITH p AS PROCEDURE … CALL p()) — the value the call hands back (see AnonymousCallValues).
         if (ctx.callStatement() != null && ctx.callStatement().anonymousProcedure() != null) {
             final FrostlakeParser.CallStatementContext call = ctx.callStatement();
-            assignAnonymousCall(varName, proceduralExecutor.getDeclaredVariableType(varName), false, false,
+            assignAnonymousCall(varName, procedural().executor.getDeclaredVariableType(varName), false, false,
                 ctx.LPAREN().getSymbol(), call.anonymousProcedure(), call.qualifiedName(), call.callArguments(),
                 call.RPAREN().getSymbol());
             return null;
@@ -1879,20 +2181,20 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // failure of it stands at the CALL, and its own places count from there (live-verified).
         if (ctx.callStatement() != null) {
             final FrostlakeParser.CallStatementContext call = ctx.callStatement();
-            final int[] place = proceduralExecutor.placeOfAssignedCall(call.getStart());
+            final int[] place = procedural().executor.placeOfAssignedCall(call.getStart());
             final SourcePosition displaced = LeadingCommentOffset.begin(
                 new SourcePosition(call.getStart().getLine(), call.getStart().getCharPositionInLine()));
             final Object result;
             try {
                 result = visitCallStatement(call);
             } catch (final RuntimeException failed) {
-                proceduralExecutor.recordStatementFailure(place[0], place[1]);
+                procedural().executor.recordStatementFailure(place[0], place[1]);
                 throw failed;
             } finally {
                 LeadingCommentOffset.end(displaced);
             }
             // The answer is held as the CALL handed it back, its conversion waiting for a read of the variable.
-            proceduralExecutor.assignCallAnswer(varName, ProceduralExecutor.procedureReturnValue(result),
+            procedural().executor.assignCallAnswer(varName, ProceduralExecutor.procedureReturnValue(result),
                 ProceduralExecutor.procedureAnswerType(result));
             logger.trace("Assigned variable {} from procedure call", varName);
             return null;
@@ -1905,7 +2207,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             final BaseExpression sqlExpr = buildExpression(ei.expression());
             final ExecuteImmediateExpression dynamic = new ExecuteImmediateExpression(sqlExpr, usingBindings(ei));
             dynamic.setStatementAt(ei.getStart().getLine(), ei.getStart().getCharPositionInLine());
-            proceduralExecutor.executeStatement(new SetStatement(varName, dynamic));
+            procedural().executor.executeStatement(new SetStatement(varName, dynamic));
             logger.trace("Assigned variable {} from EXECUTE IMMEDIATE", varName);
             return null;
         }
@@ -1914,7 +2216,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // stands and holds its answer, a failure the statement's, at its first word; any other target refuses it
         // before any of it runs (see AssignedStatement).
         if (ctx.resultSetStatement() != null) {
-            proceduralExecutor.executeStatement(new SetStatement(varName, statementValue(ctx.resultSetStatement())));
+            procedural().executor.executeStatement(new SetStatement(varName, statementValue(ctx.resultSetStatement())));
             logger.trace("Assigned resultset {} from a statement", varName);
             return null;
         }
@@ -1924,13 +2226,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // Any other target refuses it as the block the account reads it as (live-verified).
         if (ctx.resultSetChain() != null) {
             final FrostlakeParser.ResultSetChainContext chain = ctx.resultSetChain();
-            if (!proceduralExecutor.holdsResultSet(varName)) {
+            if (!procedural().executor.holdsResultSet(varName)) {
                 throw AssignedStatement.invalidValue(AssignedStatement.BLOCK);
             }
             final StatementValueExpression value = new StatementValueExpression(getOriginalText(chain));
             final Token arrow = chain.FLOW_ARROW(chain.FLOW_ARROW().size() - 1).getSymbol();
             value.setSourcePosition(arrow.getLine(), arrow.getCharPositionInLine());
-            proceduralExecutor.executeStatement(new SetStatement(varName, value));
+            procedural().executor.executeStatement(new SetStatement(varName, value));
             logger.trace("Assigned resultset {} from a flow chain", varName);
             return null;
         }
@@ -1939,10 +2241,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // its text. The block compiled with its target already refused any other.
         if (ctx.resultSetBlock() != null) {
             final FrostlakeParser.ResultSetBlockContext block = ctx.resultSetBlock();
-            if (!proceduralExecutor.holdsResultSet(varName)) {
+            if (!procedural().executor.holdsResultSet(varName)) {
                 throw AssignedStatement.invalidValue(AssignedStatement.BLOCK);
             }
-            proceduralExecutor.assignResultSetQuery(varName, immediateBlockText(block),
+            procedural().executor.assignResultSetQuery(varName, immediateBlockText(block),
                 block.getStart().getLine(), block.getStart().getCharPositionInLine());
             return null;
         }
@@ -1955,7 +2257,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
         final BaseExpression expr = ProceduralBlockBuilder.judged(buildExpression(ctx.booleanExpr()), ctx.booleanExpr());
         final SetStatement stmt = new SetStatement(varName, expr, getOriginalText(ctx.booleanExpr()));
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Assigned variable: {}", varName);
         return null;
@@ -1965,7 +2267,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     @Override
     public Object visitOpenStatement(final FrostlakeParser.OpenStatementContext ctx) {
         final String cursorName = getText(ctx.variableName());
-        final Cursor cursor = proceduralExecutor.getCursor(cursorName);
+        final Cursor cursor = procedural().executor.getCursor(cursorName);
 
         if (cursor == null) {
             throw new RuntimeException("Cursor not found: " + cursorName);
@@ -1973,7 +2275,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
         // CURSOR FOR <resultset_var>: open over the RESULTSET's rows instead of parsing a SELECT.
         if (cursor.getResultSetVariableName() != null) {
-            proceduralExecutor.openCursorOverResultSet(cursor);
+            procedural().executor.openCursorOverResultSet(cursor);
             logger.trace("Opened cursor over resultset variable: {}", cursorName);
             return null;
         }
@@ -1985,17 +2287,17 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 // Each value is handed over as its text (see UsingBindText), a CALL's answer a name holds unconverted
                 // as the CALL handed it back.
                 final Object held = bindExpr instanceof FrostlakeParser.QualifiedNameExprContext
-                    ? proceduralExecutor.heldCallAnswer(
+                    ? procedural().executor.heldCallAnswer(
                         getText(((FrostlakeParser.QualifiedNameExprContext) bindExpr).qualifiedName()))
                     : null;
-                binds.add(proceduralExecutor.usingBind(bindExpr instanceof FrostlakeParser.QualifiedNameExprContext
+                binds.add(procedural().executor.usingBind(bindExpr instanceof FrostlakeParser.QualifiedNameExprContext
                         ? getText(((FrostlakeParser.QualifiedNameExprContext) bindExpr).qualifiedName())
                         : bindExpr.getText(),
                     held != null ? held : evaluateExpression(bindExpr)));
             }
         }
         // A cursor's query binds none of the block's variables (see ProceduralExecutor.cursorQuery).
-        final String declared = proceduralExecutor.cursorQuery(cursor, binds.size());
+        final String declared = procedural().executor.cursorQuery(cursor, binds.size());
         final String selectSql = binds.isEmpty() ? declared
             : JdbcMarshaling.bindUsing(declared, binds, new HashSet<Integer>());
         // Execute the SELECT query to populate the cursor; one written with FOR UPDATE is refused as the query
@@ -2009,7 +2311,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (query.forUpdateClause() != null) {
                 queryHandler.handleQueryStatement(query);
             }
-            resultSet = queryExecutor.executeSelectFromContext(query.selectStatement());
+            resultSet = openedOver(query);
         } catch (final RuntimeException refused) {
             // A bound value echoed as a predicate is named by its placeholder (see UsingBindEcho).
             final RuntimeException thrown = binds.isEmpty() ? refused
@@ -2024,6 +2326,40 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         return null;
     }
 
+    /**
+     * The rows a cursor opens over. A query that meets a stream another session's transaction holds waits for the
+     * holder and runs again, as one the block runs as a statement does (see QueryExecutor#readOnceFree).
+     */
+    private ResultSet openedOver(final FrostlakeParser.QueryStatementContext query) {
+        // The query's SYSTEM$WAIT calls are slept once the cursor has its rows, the engine given up then (see
+        // DeferredWaits): giving it up where a call stands would let the query read on over rows written meanwhile.
+        final boolean gathersWaits = DeferredWaits.beginReading();
+        boolean opened = false;
+        try {
+            final ResultSet rows = readOver(query);
+            opened = true;
+            return rows;
+        } finally {
+            if (gathersWaits) {
+                DeferredWaits.end(opened);
+            }
+        }
+    }
+
+    private ResultSet readOver(final FrostlakeParser.QueryStatementContext query) {
+        try {
+            return queryExecutor.executeSelectFromContext(query.selectStatement());
+        } catch (final TableLockWait held) {
+            DeferredWaits.runsAgain();
+            return (ResultSet) queryExecutor.readOnceFree(held, new ComputedStatement() {
+                @Override
+                public Object compute() {
+                    return queryExecutor.executeSelectFromContext(query.selectStatement());
+                }
+            });
+        }
+    }
+
     @Override
     public Object visitFetchStatement(final FrostlakeParser.FetchStatementContext ctx) {
         final String cursorName = getText(ctx.variableName());
@@ -2034,7 +2370,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         }
 
         final FetchStatement stmt = new FetchStatement(cursorName, targetVars);
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Fetched from cursor: {}", cursorName);
         return null;
@@ -2045,7 +2381,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         final String cursorName = getText(ctx.variableName());
 
         final CloseStatement stmt = new CloseStatement(cursorName);
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Closed cursor: {}", cursorName);
         return null;
@@ -2072,8 +2408,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             for (int i = 0; i < targets.size(); i++) {
                 final String target = getText(targets.get(i).variableName());
                 assignSelectIntoTarget(ctx, target, null, rs, i);
-                if (proceduralExecutor != null) {
-                    proceduralExecutor.markEmptySelectTarget(target);
+                if (procedural().executor != null) {
+                    procedural().executor.markEmptySelectTarget(target);
                 }
             }
             logger.trace("SELECT INTO: zero rows — assigned NULL to {} variable(s)", targets.size());
@@ -2103,7 +2439,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 return;
             }
         }
-        if (proceduralExecutor != null && proceduralExecutor.isRunningBlockSelectInto()) {
+        if (procedural().executor != null && procedural().executor.isRunningBlockSelectInto()) {
             return;
         }
         final Token select = ctx.SELECT().getSymbol();
@@ -2119,15 +2455,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      */
     private void assignSelectIntoTarget(final FrostlakeParser.SelectIntoStatementContext into, final String varName,
                                         final Object value, final ResultSet selected, final int index) {
-        if (proceduralExecutor != null) {
+        if (procedural().executor != null) {
             // No row selected leaves the target NULL, whatever the column's type.
-            final Object taken = proceduralExecutor.selectedIntoContainer(varName, value,
+            final Object taken = procedural().executor.selectedIntoContainer(varName, value,
                 selected == null || selected.getRowCount() == 0 || index >= selected.getColumns().size() ? null
                     : selected.getColumns().get(index).getDataType(),
                 into.getStart().getLine(), into.getStart().getCharPositionInLine());
             final LiteralExpression assigned = new LiteralExpression(carriedAsText(varName, taken));
             assigned.setSourcePosition(into.getStart().getLine(), into.getStart().getCharPositionInLine());
-            proceduralExecutor.executeStatement(new SetStatement(varName, assigned));
+            procedural().executor.executeStatement(new SetStatement(varName, assigned));
         }
     }
 
@@ -2137,7 +2473,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * {@code Date '2024-02-01' is not recognized} at the SELECT (live-verified); any other value as it is.
      */
     private Object carriedAsText(final String varName, final Object value) {
-        final DataType declared = proceduralExecutor.getDeclaredVariableType(varName);
+        final DataType declared = procedural().executor.getDeclaredVariableType(varName);
         if (!(declared instanceof DateTimeType)) {
             return value;
         }
@@ -2174,42 +2510,42 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
     @Override
     public Object visitIfStatement(final FrostlakeParser.IfStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildIfStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildIfStatement(ctx));
         logger.trace("Executed IF statement");
         return null;
     }
 
     @Override
     public Object visitCaseStatement(final FrostlakeParser.CaseStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildCaseStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildCaseStatement(ctx));
         logger.trace("Executed CASE statement");
         return null;
     }
 
     @Override
     public Object visitLoopStatement(final FrostlakeParser.LoopStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildLoopStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildLoopStatement(ctx));
         logger.trace("Executed LOOP statement");
         return null;
     }
 
     @Override
     public Object visitWhileStatement(final FrostlakeParser.WhileStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildWhileStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildWhileStatement(ctx));
         logger.trace("Executed WHILE statement");
         return null;
     }
 
     @Override
     public Object visitForStatement(final FrostlakeParser.ForStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildForStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildForStatement(ctx));
         logger.trace("Executed FOR statement");
         return null;
     }
 
     @Override
     public Object visitRepeatStatement(final FrostlakeParser.RepeatStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildRepeatStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildRepeatStatement(ctx));
         logger.trace("Executed REPEAT statement");
         return null;
     }
@@ -2220,7 +2556,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * the column's full width either way, as live declares it — else the nominal VARCHAR.
      */
     private DataType callResultColumnType() {
-        final DataType typed = proceduralExecutor.getReturnedResultType();
+        final DataType typed = procedural().executor.getReturnedResultType();
         if (typed instanceof BinaryType) {
             // A SQL body's binary answer is a column at the type's maximum, whatever width RETURNS wrote:
             // BINARY(67108864) to SYSTEM$TYPEOF and to DESCRIBE RESULT (live-verified).
@@ -2264,7 +2600,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         if (initialiser == null) {
             return null;
         }
-        return proceduralExecutor.initialiserOwnType(expressionBuilder.buildExpression(initialiser),
+        return procedural().executor.initialiserOwnType(expressionBuilder.buildExpression(initialiser),
             DeclarationTypes.sqlExpression(initialiser));
     }
 
@@ -2273,17 +2609,17 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         if (initialiser == null) {
             return null;
         }
-        final DataType direct = proceduralExecutor.inferUntypedDeclarationType(
+        final DataType direct = procedural().executor.inferUntypedDeclarationType(
             expressionBuilder.buildExpression(initialiser));
         return direct != null ? direct
-            : proceduralExecutor.typeOfSqlInitialiser(DeclarationTypes.sqlExpression(initialiser));
+            : procedural().executor.typeOfSqlInitialiser(DeclarationTypes.sqlExpression(initialiser));
     }
 
     @Override
     public Object visitReturnStatement(final FrostlakeParser.ReturnStatementContext ctx) {
-        proceduralExecutor.executeStatement(proceduralBlockBuilder.buildReturnStatement(ctx));
+        procedural().executor.executeStatement(proceduralBlockBuilder.buildReturnStatement(ctx));
         logger.trace("Executed RETURN statement");
-        return proceduralExecutor.getReturnValue();
+        return procedural().executor.getReturnValue();
     }
 
     @Override
@@ -2292,7 +2628,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         if (ctx.loopLabel() != null) {
             brk.setLabel(getText(ctx.loopLabel()));
         }
-        proceduralExecutor.executeStatement(brk);
+        procedural().executor.executeStatement(brk);
         logger.trace("Executed BREAK statement");
         return null;
     }
@@ -2303,7 +2639,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         if (ctx.loopLabel() != null) {
             cont.setLabel(getText(ctx.loopLabel()));
         }
-        proceduralExecutor.executeStatement(cont);
+        procedural().executor.executeStatement(cont);
         logger.trace("Executed CONTINUE statement");
         return null;
     }
@@ -2323,7 +2659,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             // RAISE exception_name - must be a user-defined exception
             final String name = getText(ctx.variableName());
             // Check if it's a user-defined exception
-            if (proceduralExecutor.hasException(name)) {
+            if (procedural().executor.hasException(name)) {
                 stmt = new RaiseStatement(name);
                 stmt.setSourcePosition(ctx.getStart().getLine(), ctx.getStart().getCharPositionInLine());
             } else {
@@ -2338,7 +2674,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         } else {
             // RAISE without arguments — re-raise the exception currently being handled (Snowflake), keeping
             // its original message/type; only if not inside a handler does it fall back to a generic error.
-            final Exception handled = proceduralExecutor.getCurrentHandledException();
+            final Exception handled = procedural().executor.getCurrentHandledException();
             if (handled instanceof RuntimeException) {
                 throw (RuntimeException) handled;
             }
@@ -2349,7 +2685,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             stmt = new RaiseStatement(message);
         }
 
-        proceduralExecutor.executeStatement(stmt);
+        procedural().executor.executeStatement(stmt);
 
         logger.trace("Executed RAISE statement");
         return null;
@@ -2383,34 +2719,20 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     }
 
     /**
-     * How deep inside an OWNER's-rights stored-procedure body execution currently is. Such a
-     * procedure may not change the session it runs in, and the statements that would are refused
-     * wherever they appear — including inside a BEGIN…END body, which the procedural executor
-     * runs rather than this loop. An EXECUTE AS CALLER body never arms this.
-     */
-    private int procedureDepth;
-
-    /**
      * Refuse a statement type a stored procedure may not run. Live reports these as
      * "Unsupported statement type '<TYPE>'" and names the family, not the specific statement:
      * every USE form is USE, and a session parameter change is ALTER_SESSION.
      */
     boolean insideOwnersRightsProcedure() {
-        return procedureDepth > 0;
+        return procedural().procedureDepth > 0;
     }
-
-    /**
-     * How deep inside a SQL stored procedure's body execution currently is, whatever rights the procedure runs
-     * with, called by CALL or from a FROM clause.
-     */
-    private int procedureBodyDepth;
 
     /**
      * Refuse a statement no stored procedure's body may run, with its caller's rights or its owner's: a PUT and a
      * GET (live-verified), when the body issues it.
      */
     private void rejectInsideProcedureBody(final String statementType) {
-        if (procedureBodyDepth > 0) {
+        if (procedural().procedureBodyDepth > 0) {
             throw new RuntimeException("Stored procedure execution error: "
                 + "Unsupported statement type '" + statementType + "'.");
         }
@@ -2419,7 +2741,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     void rejectInsideProcedure(final String statementType) {
         // In a SQL body, and in a statement that a JavaScript, Python, Java or Scala handler issues with its
         // owner's rights (live-verified for a JavaScript handler's SET, UNSET, ALTER SESSION and USE).
-        if (procedureDepth > 0 || SessionRole.runsWithOwnersRights()) {
+        if (procedural().procedureDepth > 0 || SessionRole.runsWithOwnersRights()) {
             throw new RuntimeException("Stored procedure execution error: "
                 + "Unsupported statement type '" + statementType + "'.");
         }
@@ -2433,7 +2755,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * runs, in a body of any language.
      */
     private void refuseSessionListingsInsideOwnersRights(final FrostlakeParser.ShowStatementContext ctx) {
-        if (procedureDepth == 0 && !SessionRole.runsWithOwnersRights()) {
+        if (procedural().procedureDepth == 0 && !SessionRole.runsWithOwnersRights()) {
             return;
         }
         final boolean sessionParameters = ctx.PARAMETERS() != null
@@ -2499,7 +2821,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         for (ParserRuleContext up = ctx.getParent(); up != null && !inBlock; up = up.getParent()) {
             inBlock = up instanceof FrostlakeParser.BeginEndBlockContext;
         }
-        if (!inBlock || proceduralExecutor == null) {
+        if (!inBlock || procedural().executor == null) {
             final Token into = ctx.INTO().getSymbol();
             throw new RuntimeException(
                 SqlCompilationError.intoClauseNotAllowed(into.getLine(), into.getCharPositionInLine()));
@@ -2508,16 +2830,18 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         final String target = getText(ctx.intoTargetList().intoTarget(0).variableName());
         final int line = ctx.getStart().getLine();
         final int position = ctx.getStart().getCharPositionInLine();
-        final LiteralExpression assigned = new LiteralExpression(proceduralExecutor.textIntoContainer(target,
+        final LiteralExpression assigned = new LiteralExpression(procedural().executor.textIntoContainer(target,
             ProceduralExecutor.procedureReturnValue(result), ProceduralExecutor.procedureAnswerType(result), line,
             position));
         assigned.setSourcePosition(line, position);
-        proceduralExecutor.executeStatement(new SetStatement(target, assigned));
+        procedural().executor.executeStatement(new SetStatement(target, assigned));
         return result;
     }
 
     @Override
     public Object visitCallStatement(final FrostlakeParser.CallStatementContext ctx) {
+        // An interactive warehouse calls no procedure (documented).
+        InteractiveWarehouses.refuseIn(queryExecutor.getCatalog(), "CALL");
         // An owner's-rights body re-pins how its refusals are worded and whom it creates as (see executeCall); the
         // caller's come back.
         final SessionRole callerRole = SessionRole.pinned();
@@ -2530,17 +2854,19 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // caller began and may not end it, and a transaction it begins is its own to end before it returns
         // (live-verified).
         final TransactionManager transactions = queryExecutor.getTransactionManager();
-        transactions.enterScope();
-        final int level = transactions.scopeDepth();
+        // Told before the scope is entered, which it is where leaving it is certain (see BeginEndBlockHandler).
+        final int level = transactions.scopeDepth() + 1;
         Object answer = null;
         RuntimeException failure = null;
         boolean leftOpen = false;
         try {
+            transactions.enterScope();
+            compileOutermostCallNames(ctx);
             answer = executeCall(ctx);
         } catch (final RuntimeException failed) {
             failure = failed;
         } finally {
-            leftOpen = transactions.exitScope();
+            leftOpen = transactions.exitScope(level);
             if (security != null) {
                 security.getSessionContext().setExecutableOwner(callerOwner);
                 security.getSessionContext().setRestrictedCaller(callerRestricted);
@@ -2574,30 +2900,139 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * @param ctx the CALL as written
      */
     void requireCalledRoutine(final FrostlakeParser.CallStatementContext ctx) {
+        namesAProcedure(ctx);
+    }
+
+    /** {@link #requireCalledRoutine}, answering whether the name reaches a procedure the schema holds. */
+    private boolean namesAProcedure(final FrostlakeParser.CallStatementContext ctx) {
         if (ctx.qualifiedName() == null || ctx.BANG() != null || ctx.anonymousProcedure() != null) {
-            return;
+            return false;
         }
         final String[] parts = qualifiedNameParts(ctx.qualifiedName());
         if (InformationSchemaCalls.builtIn(Arrays.asList(parts)) != null) {
-            return;
+            return false;
         }
         final String procName = parts[parts.length - 1];
         final String builtIn = procName.toUpperCase(Locale.ROOT);
         if (parts.length == 1 && (queryExecutor.getFunctionRegistry().hasFunction(builtIn)
                 || queryExecutor.getFunctionRegistry().hasAggregateFunction(builtIn)
                 || WindowFunctionNames.handles(builtIn))) {
-            return;
+            return false;
         }
         if (calledSchema(parts, procName).getProcedureOverloads(procName).isEmpty()) {
             throw unknownProcedure(parts);
         }
+        return true;
+    }
+
+    /**
+     * Compiles a CALL without running it, as the account compiles one it will not run (live-verified): each argument
+     * first, as the value of a query - a name nothing resolves, a function nobody declared - then the name it calls
+     * (see {@link #requireCalledRoutine}), then the procedure's arity and argument types. A refusal is placed from
+     * the CALL's first word; a bound value is the block's and judged by its type alone. Nothing it calls is run, nor
+     * any of its arguments evaluated.
+     *
+     * @param ctx the CALL as written
+     */
+    void compileCall(final FrostlakeParser.CallStatementContext ctx) {
+        if (ctx.anonymousProcedure() != null || ctx.BANG() != null) {
+            requireCalledRoutine(ctx);
+            return;
+        }
+        if (ctx.callArguments() != null) {
+            for (final FrostlakeParser.CallArgumentContext argument : ctx.callArguments().callArgument()) {
+                compileCallArgument(ctx.getStart(), argument.namedArgument() == null ? argument
+                    : argument.namedArgument().booleanExpr() != null ? argument.namedArgument().booleanExpr()
+                    : argument.namedArgument().expression());
+            }
+        }
+        if (namesAProcedure(ctx)) {
+            procedural().compilingCall = true;
+            try {
+                executeCall(ctx);
+            } finally {
+                procedural().compilingCall = false;
+            }
+        }
+    }
+
+    /**
+     * Compiles the arguments of the session's own CALL that read a name, before the name it calls is judged: with no
+     * block around it, a name nothing declares is refused first, {@code CALL nosuchproc(nosuchcol)} for NOSUCHCOL at
+     * position 16 (live-verified). An argument that reads no name is left to the call, and a CALL a block or a
+     * procedure runs reads its variables by name.
+     *
+     * @param ctx the CALL as written
+     */
+    private void compileOutermostCallNames(final FrostlakeParser.CallStatementContext ctx) {
+        if (ctx.anonymousProcedure() != null || ctx.BANG() != null || ctx.callArguments() == null
+                || !queryExecutor.runsOutermostStatement()) {
+            return;
+        }
+        for (final FrostlakeParser.CallArgumentContext argument : ctx.callArguments().callArgument()) {
+            final ParserRuleContext value = argument.namedArgument() == null ? argument
+                : argument.namedArgument().booleanExpr() != null ? argument.namedArgument().booleanExpr()
+                : argument.namedArgument().expression();
+            if (value != null && readsAName(value)) {
+                compileCallArgument(ctx.getStart(), value);
+            }
+        }
+    }
+
+    /** Whether a value reads a bare name, outside the queries nested in it. */
+    private static boolean readsAName(final ParseTree node) {
+        if (node instanceof FrostlakeParser.QualifiedNameExprContext) {
+            return true;
+        }
+        if (node instanceof FrostlakeParser.SelectStatementContext) {
+            return false;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (readsAName(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Compiles one argument's value as the item of a query of its own, placed where the value stands from the CALL's
+     * first word.
+     */
+    private void compileCallArgument(final Token call, final ParserRuleContext value) {
+        if (value == null || holdsABind(value)) {
+            return;
+        }
+        final Token start = value.getStart();
+        final int line = start.getLine() - call.getLine() + 1;
+        // The value stands after the query's SELECT, so the query begins that far before it.
+        final SourcePosition displaced = ExpressionSource.begin(new SourcePosition(line,
+            (line == 1 ? start.getCharPositionInLine() - call.getCharPositionInLine()
+                : start.getCharPositionInLine()) - AnonymousCallBareNames.QUERY_LEAD));
+        try {
+            queryExecutor.compileQueryOnly("SELECT " + ParseTreeText.getOriginalText(value));
+        } finally {
+            ExpressionSource.end(displaced);
+        }
+    }
+
+    private static boolean holdsABind(final ParseTree node) {
+        if (node instanceof FrostlakeParser.BindVarExprContext) {
+            return true;
+        }
+        for (int i = 0; i < node.getChildCount(); i++) {
+            if (holdsABind(node.getChild(i))) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /** The database a name under INFORMATION_SCHEMA is written with, which is looked up (live-verified). */
     private void requireQualifierDatabase(final List<String> parts) {
         final String database = InformationSchemaCalls.database(parts);
         if (database != null && !catalog.hasDatabaseExact(database)) {
-            throw new RuntimeException(SqlCompilationError.doesNotExistWithoutHint("Object", database));
+            throw new MissingQualifierDatabase(database);
         }
     }
 
@@ -2608,7 +3043,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      */
     private static RuntimeException unknownProcedure(final String[] parts) {
         final String spelled = spelledRoutineName(parts);
+        // A name under INFORMATION_SCHEMA is no user's routine (see InformationSchemaCalls).
         return new RuntimeException(SqlCompilationError.of(parts.length > 1
+                && !InformationSchemaCalls.isUnder(Arrays.asList(parts))
             ? "Unknown user-defined function " + spelled + "."
             : "Unknown function " + spelled + "."));
     }
@@ -2629,9 +3066,15 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * The schema a CALL's name looks for its procedure in: the one its parts write, else the first along the
      * session's SEARCH_PATH that holds a procedure of the name, else the current one. With no current database a
      * name the session cannot place names no procedure at all, and misses in the same words as one that is simply
-     * absent (live-verified).
+     * absent. No procedure is declared under INFORMATION_SCHEMA, where a database written before it is looked up
+     * first (live-verified).
      */
     private Schema calledSchema(final String[] parts, final String procName) {
+        if (InformationSchemaCalls.isUnder(Arrays.asList(parts))) {
+            // No routine is declared under INFORMATION_SCHEMA; its database is looked up first.
+            requireQualifierDatabase(Arrays.asList(parts));
+            throw unknownProcedure(parts);
+        }
         if (parts.length == 3) {
             return writtenSchema(catalog.hasDatabaseExact(parts[0]) ? catalog.databaseExact(parts[0]) : null,
                 parts[1], parts);
@@ -2940,8 +3383,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 new ExpressionEvaluator(null, queryExecutor.getFunctionRegistry(), queryExecutor.getCatalog(),
                     queryExecutor));
         // Calling another role's procedure asks for USAGE on it; the CALL's own procedure is the caller's.
-        if (!callsAnonymous) {
-            queryExecutor.requireRoutinePrivilege(Privilege.USAGE, schema, procedure);
+        // One the role holds nothing on is no procedure to it.
+        if (!callsAnonymous && !queryExecutor.usesRoutine(schema, procedure)) {
+            throw unknownProcedure(parts);
         }
         RoutineSecretsCheck.require(queryExecutor.getCatalog(), procedure.getEnvironment());
 
@@ -2963,6 +3407,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             CallArgumentTypes.check(procName, params, written, false,
                 new ExpressionEvaluator(null, queryExecutor.getFunctionRegistry(), queryExecutor.getCatalog(),
                     queryExecutor));
+            if (procedural().compilingCall) {
+                return null;
+            }
         }
         if (ctx.callArguments() != null) {
             // A CALL is all-named or all-positional, which its shape was judged for before the procedure was
@@ -2988,6 +3435,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 queryExecutor.getCatalog(), queryExecutor);
             CallArgumentTypes.check(sawNamed ? namedName : procName, params,
                 ctx.callArguments().callArgument(), sawNamed, typer);
+            if (procedural().compilingCall) {
+                return null;
+            }
             for (final FrostlakeParser.CallArgumentContext argCtx : ctx.callArguments().callArgument()) {
                 if (argCtx.namedArgument() != null && argCtx.namedArgument().booleanExpr() != null) {
                     // A NOT, AND or OR over values is a named argument too: CALL p(x => NOT TRUE) binds FALSE
@@ -3057,7 +3507,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             if (exactNumbers[i]) {
                 given = CallArgumentTypes.exactVariant(given, params.get(i).getDataType());
             }
-            arguments.set(i, proceduralExecutor.coerceArgument(given, params.get(i).getDataType(),
+            arguments.set(i, procedural().executor.coerceArgument(given, params.get(i).getDataType(),
                 language == UdfLanguage.SQL));
         }
         if (StrictProcedureCall.skipsBody(procedure, arguments)) {
@@ -3111,15 +3561,21 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             // A handler's body is a frame of its own as a SQL body is: the statements it issues are no statements
             // of a block that called it — they bind none of its variables, a :name in one is a bind nothing sets,
             // and they re-raise nothing that block is handling (live-verified).
-            final int callersFrame = proceduralExecutor.enterDynamicFrame();
-            proceduralExecutor.enterIsolatedScope();
-            final ProcedureFrame callersBody = proceduralExecutor.enterProcedureFrame();
+            final int callersFrame = procedural().executor.enterDynamicFrame();
+            procedural().executor.enterIsolatedScope();
+            final ProcedureFrame callersBody = procedural().executor.enterProcedureFrame();
             boolean handlerFailed = true;
             try {
                 enterHome(homeDb, homeSchema);
                 final DatabaseEngine host = queryExecutor.getDatabaseEngine();
-                // A handler may answer otherwise when called again (see CheckpointDebt).
-                CheckpointDebt.owe();
+                // A handler may answer otherwise when called again (see CheckpointDebt). A JavaScript handler whose
+                // statements go to the log each where it ran is not called again: a replay runs those statements.
+                if (!ScriptedRequest.carrying()) {
+                    CheckpointDebt.owe();
+                } else if (language != UdfLanguage.JAVASCRIPT) {
+                    // Its statements are logged where they ran, but for those a session of its own sends.
+                    CheckpointDebt.oweUnlogged();
+                }
                 if (language == UdfLanguage.PYTHON && !PythonSnowparkPackage.isNamed(procedure.getAllPackages())) {
                     throw PythonSnowparkPackage.missing(procedure.getName(), procedure.getHandler());
                 }
@@ -3134,9 +3590,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     : UdfRuntimes.require(language).executeProcedure(procedure, arguments, host);
                 handlerFailed = false;
             } finally {
-                proceduralExecutor.exitProcedureFrame(callersBody, handlerFailed);
-                proceduralExecutor.exitScope();
-                proceduralExecutor.exitDynamicFrame(callersFrame);
+                procedural().executor.exitProcedureFrame(callersBody, handlerFailed);
+                procedural().executor.exitScope();
+                procedural().executor.exitDynamicFrame(callersFrame);
                 if (homeDb != null) {
                     catalog.restoreContext(savedDb, savedSchema);
                 }
@@ -3153,56 +3609,79 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             for (final Parameter param : params) {
                 parameterNames.add(param.getName());
             }
-            final DeclaredReturnFrame outerReturn = proceduralExecutor.pushDeclaredReturn(
+            final DeclaredReturnFrame outerReturn = procedural().executor.pushDeclaredReturn(
                 procedure.returnsTable() ? null : procedure.getReturnType(), procedure.returnsTable(), parameterNames);
             // The body sees its own parameters and declarations and nothing of whoever calls it: a caller's
             // variable is an invalid identifier in it, read, assigned or bound (live-verified).
-            proceduralExecutor.enterIsolatedScope();
+            procedural().executor.enterIsolatedScope();
             // And its places count from its own beginning, not from the statement that called it.
             final SourcePosition callersOrigin = LeadingCommentOffset.begin(null);
             // A statement of a block that calls the procedure sees what the body lets out as its own failure.
-            final boolean calledFromABlock = proceduralExecutor.isExecutingBlock();
+            final boolean calledFromABlock = procedural().executor.isExecutingBlock();
             final CallPlacement bindPlacement = calledFromABlock ? CallPlacement.BLOCK
                 : UserCallBinds.runsAsAText(ctx) ? CallPlacement.TEXT : CallPlacement.REQUEST;
             final boolean bareCallName = ctx.callReference() == null && parts.length == 1;
             final String callersSchema = catalog.getCurrentSchema();
             FrostlakeParser.SqlScriptContext bodyNumbered = null;
-            final ProcedureFrame callerFrame = proceduralExecutor.enterProcedureFrame();
+            final ProcedureFrame callerFrame = procedural().executor.enterProcedureFrame();
             // The CALL made the body a transaction scope already: its top block opens none of its own.
-            proceduralExecutor.markBodyScoped();
+            procedural().executor.markBodyScoped();
             boolean bodyFailed = false;
             try {
                 enterHome(homeDb, homeSchema);
                 for (int i = 0; i < params.size(); i++) {
-                    proceduralExecutor.markDeclaredInCurrentScope(params.get(i).getName());
-                    proceduralExecutor.declareVariableType(params.get(i).getName(), heldType(params.get(i)));
-                    proceduralExecutor.setVariable(params.get(i).getName(), arguments.get(i));
+                    procedural().executor.markDeclaredInCurrentScope(params.get(i).getName());
+                    procedural().executor.declareVariableType(params.get(i).getName(), heldType(params.get(i)));
+                    procedural().executor.setVariable(params.get(i).getName(), arguments.get(i));
                 }
 
                 // A body written without a block runs as the one statement of a block around it, BEGIN on a line
                 // above it: its failure is that block's statement's, on line 2 (see QueryExecutor#framedBlocklessBody).
                 final String framed = queryExecutor.framedBlocklessBody(procedure.getBody());
                 final String body = framed == null ? procedure.getBody() : framed;
-                final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(body));
-                final SyntaxErrorListener errorListener = new SyntaxErrorListener(body);
-                lexer.removeErrorListeners();
-                lexer.addErrorListener(errorListener);
-                final CommonTokenStream tokens = new CommonTokenStream(lexer);
-                final FrostlakeParser parser = new FrostlakeParser(tokens);
-                parser.removeErrorListeners();
-                parser.addErrorListener(errorListener);
-                final FrostlakeParser.SqlScriptContext tree = parser.sqlScript();
-                // Its blocks number the binds of their user's calls from where the CALL sets them (see
-                // ProcedureBindStart).
-                UserCallBinds.bodyRuns(tree, ProcedureBindStart.of(ctx, params, bindPlacement, bareCallName,
-                    callersSchema),
-                    ProcedureBindStart.names(params));
-                bodyNumbered = tree;
-                // A body whose only faults are calls written as its statements is refused for them as it runs.
-                BlockCallStatementReading.requireBefore(body, errorListener, queryExecutor.getFunctionRegistry());
-                errorListener.throwIfErrors();
-                StageArgumentSyntax.requirePlacement(tree, body);
-                NamedCallRewrite.apply(tree);
+                // A body that parsed and passed its checks is read from its tree again, by whichever session calls
+                // it next; one running on this thread already - a procedure that calls itself - is parsed anew, the
+                // numbers its blocks draw being kept by the tree.
+                final FrostlakeParser.SqlScriptContext kept = ProcedureBodyParses.kept(body);
+                final FrostlakeParser.SqlScriptContext tree;
+                if (kept != null && !UserCallBinds.running(kept)) {
+                    tree = kept;
+                    UserCallBinds.bodyRuns(tree, ProcedureBindStart.of(ctx, params, bindPlacement, bareCallName,
+                        callersSchema),
+                        ProcedureBindStart.names(params));
+                    bodyNumbered = tree;
+                } else {
+                    final SyntaxErrorListener errorListener = new SyntaxErrorListener(body);
+                    // Two stages, as every script parse: a body the quick prediction reads cleanly is read exactly
+                    // as the full parse reads it, and only one it gives up on is parsed again, for its faults.
+                    final QuickScriptParse quick = QuickScriptParse.of(body);
+                    if (quick != null) {
+                        tree = quick.tree();
+                    } else {
+                        final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(body));
+                        lexer.removeErrorListeners();
+                        lexer.addErrorListener(errorListener);
+                        final CommonTokenStream tokens = new CommonTokenStream(lexer);
+                        final FrostlakeParser parser = new FrostlakeParser(tokens);
+                        parser.removeErrorListeners();
+                        parser.addErrorListener(errorListener);
+                        tree = parser.sqlScript();
+                    }
+                    // Its blocks number the binds of their user's calls from where the CALL sets them (see
+                    // ProcedureBindStart).
+                    UserCallBinds.bodyRuns(tree, ProcedureBindStart.of(ctx, params, bindPlacement, bareCallName,
+                        callersSchema),
+                        ProcedureBindStart.names(params));
+                    bodyNumbered = tree;
+                    // A body whose only faults are calls written as its statements is refused for them as it runs.
+                    BlockCallStatementReading.requireBefore(body, errorListener, queryExecutor.getFunctionRegistry());
+                    errorListener.throwIfErrors();
+                    StageArgumentSyntax.requirePlacement(tree, body);
+                    NamedCallRewrite.apply(tree);
+                    if (kept == null) {
+                        ProcedureBodyParses.keep(body, tree);
+                    }
+                }
                 if (callersRights && SessionRole.runsWithOwnersRights()) {
                     refuseSessionVariablesUnderOwnersRights(tree);
                 }
@@ -3213,9 +3692,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 // session-statement refusal is armed for owner's-rights bodies alone.
                 final boolean ownersRights = !procedure.runsWithCallersRights();
                 if (ownersRights) {
-                    procedureDepth++;
+                    procedural().procedureDepth++;
                 }
-                procedureBodyDepth++;
+                procedural().procedureBodyDepth++;
                 try {
                 for (final FrostlakeParser.StatementContext stmtCtx : flattenedStatements(tree)) {
                     StatementClock.advance();
@@ -3244,14 +3723,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     // Per-statement autocommit, as inside BEGIN…END bodies (Snowflake procedures do
                     // not wrap their statements in one transaction).
                     queryExecutor.getTransactionManager().autocommitStatementEnd();
-                    if (proceduralExecutor.hasReturned() || (block && visited instanceof ResultSet)) {
+                    if (procedural().executor.hasReturned() || (block && visited instanceof ResultSet)) {
                         break; // a RETURN — bare, or surfaced by a block — stops the body
                     }
                 }
                 } finally {
-                    procedureBodyDepth--;
+                    procedural().procedureBodyDepth--;
                     if (ownersRights) {
-                        procedureDepth--;
+                        procedural().procedureDepth--;
                     }
                 }
                 // A BEGIN…END body surfaces its RETURN as a single-row ResultSet (bodyResult, with the
@@ -3272,9 +3751,9 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     }
                     return bodyRs;
                 }
-                if (proceduralExecutor.hasReturned()) {
-                    final Object rv = proceduralExecutor.getReturnValue();
-                    proceduralExecutor.clearReturnState();
+                if (procedural().executor.hasReturned()) {
+                    final Object rv = procedural().executor.getReturnValue();
+                    procedural().executor.clearReturnState();
                     if (rv instanceof ResultSet) {
                         // RETURN TABLE(…): the returned table IS the CALL's result. Reached when the
                         // callee runs NESTED inside another procedure — the block handler then leaves
@@ -3316,10 +3795,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 if (bodyNumbered != null) {
                     UserCallBinds.textRan(bodyNumbered);
                 }
-                proceduralExecutor.exitProcedureFrame(callerFrame, bodyFailed);
-                proceduralExecutor.restoreDeclaredReturn(outerReturn);
+                procedural().executor.exitProcedureFrame(callerFrame, bodyFailed);
+                procedural().executor.restoreDeclaredReturn(outerReturn);
                 LeadingCommentOffset.end(callersOrigin);
-                proceduralExecutor.exitScope();
+                procedural().executor.exitScope();
                 if (homeDb != null) {
                     // Restore the caller's context WITHOUT re-validating it: this runs while unwinding, so a
                     // throw here would replace the CALL's real result (or its real error) with a spurious one
@@ -3399,14 +3878,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 sqlString = readImmediateScript(ctx);
                 scriptFile = queryExecutor.stagedScriptName(immediateScriptLocation(ctx));
             } else {
-                if (!proceduralExecutor.isExecutingBlock()) {
+                if (!procedural().executor.isExecutingBlock()) {
                     rejectTopLevelExecuteImmediateForms(ctx);
                 }
                 // Evaluate the expression using the CURRENT executor (needed for :variable references)
                 final Object sqlObj = evaluateExpression(ctx.expression());
 
                 if (sqlObj == null) {
-                    throw new RuntimeException(proceduralExecutor.isExecutingBlock()
+                    throw new RuntimeException(procedural().executor.isExecutingBlock()
                         ? EMPTY_DYNAMIC_STATEMENT : "EXECUTE IMMEDIATE: SQL expression evaluated to null");
                 }
 
@@ -3415,7 +3894,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                     // A text of no statement at all — blank, comments or semicolons alone — is refused before it
                     // is read: by a block as the statement's failure, by a request as the empty statement it is
                     // (live-verified).
-                    throw new RuntimeException(proceduralExecutor.isExecutingBlock()
+                    throw new RuntimeException(procedural().executor.isExecutingBlock()
                         ? EMPTY_DYNAMIC_STATEMENT : SqlCompilationError.of("Empty SQL statement."));
                 }
 
@@ -3426,12 +3905,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 final Set<Integer> unbound = new HashSet<>();
                 for (final FrostlakeParser.UsingArgumentContext argument : ctx.usingArgument()) {
                     final String name = usingVariableName(argument);
-                    if (!proceduralExecutor.hasVariable(name) && proceduralExecutor.isLoopRecord(name)) {
+                    if (!procedural().executor.hasVariable(name) && procedural().executor.isLoopRecord(name)) {
                         unbound.add(bindValues.size() + 1);
                     }
-                    bindValues.add(proceduralExecutor.usingBind(name, usingValue(argument)));
+                    bindValues.add(procedural().executor.usingBind(name, usingValue(argument)));
                 }
-                if (proceduralExecutor.isExecutingBlock() || !bindValues.isEmpty()) {
+                if (procedural().executor.isExecutingBlock() || !bindValues.isEmpty()) {
                     sqlString = DynamicStatementBinds.bind(sqlString, bindValues, unbound, written);
                 }
             }
@@ -3440,7 +3919,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             // never those inside the text. A text the request hands over itself is placed as it is written, a
             // comment that opens it re-basing nothing; a text a block runs is a statement of its own, placed as a
             // request is, a comment that opens it not counted (live-verified).
-            final SourcePosition commentOrigin = proceduralExecutor.isExecutingBlock()
+            final SourcePosition commentOrigin = procedural().executor.isExecutingBlock()
                 ? LeadingCommentOffset.of(sqlString) : null;
             // A text whose placeholders were written out has an origin of its own, which tells its places from
             // those of what it runs: a refusal is placed in the text as written (see BoundText).
@@ -3453,19 +3932,26 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             }
             readsTheText = true;
 
-            // Parse and execute the dynamic SQL
-            final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sqlString));
-
+            // Parse and execute the dynamic SQL. Two stages, as every script parse: a text the quick prediction
+            // reads cleanly is read exactly as the full parse reads it, and only one it gives up on - every
+            // refused one among them - is parsed again, by the full parse, for its faults.
             final SyntaxErrorListener errorListener = new SyntaxErrorListener(sqlString);
-            lexer.removeErrorListeners();
-            lexer.addErrorListener(errorListener);
-
-            final CommonTokenStream tokens = new CommonTokenStream(lexer);
-            final FrostlakeParser parser = new FrostlakeParser(tokens);
-            parser.removeErrorListeners();
-            parser.addErrorListener(errorListener);
-
-            final FrostlakeParser.SqlScriptContext sqlScriptCtx = parser.sqlScript();
+            final CommonTokenStream tokens;
+            final FrostlakeParser.SqlScriptContext sqlScriptCtx;
+            final QuickScriptParse quick = QuickScriptParse.of(sqlString);
+            if (quick != null) {
+                tokens = quick.tokens();
+                sqlScriptCtx = quick.tree();
+            } else {
+                final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(sqlString));
+                lexer.removeErrorListeners();
+                lexer.addErrorListener(errorListener);
+                tokens = new CommonTokenStream(lexer);
+                final FrostlakeParser parser = new FrostlakeParser(tokens);
+                parser.removeErrorListeners();
+                parser.addErrorListener(errorListener);
+                sqlScriptCtx = parser.sqlScript();
+            }
             // A text whose only faults are calls written as a block's statements is refused for them.
             BlockCallStatementReading.requireBefore(sqlString, errorListener, queryExecutor.getFunctionRegistry());
             if (errorListener.hasErrors()) {
@@ -3544,7 +4030,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 final List<FrostlakeParser.StatementContext> held = flattenedStatements(sqlScriptCtx);
                 queryExecutor.listChildAs(sqlString, held.size() == 1 ? held.get(0) : null);
                 DynamicStatementCount.require(sqlScriptCtx.flowChain().size(), queryExecutor.getSecurityManager(),
-                    proceduralExecutor.isExecutingBlock());
+                    procedural().executor.isExecutingBlock());
             }
             if (!severalStatements) {
                 StageArgumentSyntax.requirePlacementFrom(sqlScriptCtx, sqlString, textOrigin);
@@ -3570,8 +4056,8 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             // top-level statement, but a nested one would wipe the ENCLOSING block's live state — a
             // procedure that declares an exception, calls a loader that EXECUTE IMMEDIATEs a procedural
             // body, and then raises that exception failed with "Undefined exception: <name>".
-            if (isProcedural && !proceduralExecutor.isExecutingBlock()) {
-                proceduralExecutor.clearCursorsAndExceptions();
+            if (isProcedural && !procedural().executor.isExecutingBlock()) {
+                procedural().executor.clearCursorsAndExceptions();
             }
 
             // The dynamic text is its OWN execution frame: a block inside it is not nested in whatever
@@ -3589,14 +4075,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             final TransactionManager transactions = queryExecutor.getTransactionManager();
             final SetAsideTransaction outerTransaction = severalStatements && transactions.isExplicitTransaction()
                 ? transactions.setAsideTransaction() : null;
-            final int enclosingFrame = proceduralExecutor.enterDynamicFrame();
+            final int enclosingFrame = procedural().executor.enterDynamicFrame();
             // The text sees none of the variables of a block that runs it, read, assigned or bound, and nothing
             // that block's handler is handling: what it needs is handed to it by USING (live-verified).
             // Its top block words what it lets out, as a called procedure's does, and the statement that runs the
             // text names that failure at its own place.
-            final boolean runByABlock = proceduralExecutor.isExecutingBlock();
-            proceduralExecutor.enterIsolatedScope();
-            final ProcedureFrame enclosingBody = proceduralExecutor.enterProcedureFrame();
+            final boolean runByABlock = procedural().executor.isExecutingBlock();
+            procedural().executor.enterIsolatedScope();
+            final ProcedureFrame enclosingBody = procedural().executor.enterProcedureFrame();
             boolean textFailed = true;
             scriptRuns = true;
             // A block the text holds numbers the binds of its user's calls from the text's start (see
@@ -3670,7 +4156,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 // An EXECUTE IMMEDIATE of an anonymous block answers what the block answers run
                 // directly: one row, NULL when the block finished without a RETURN. Asked INSIDE the
                 // frame, so the caller's own block does not read as this text's.
-                if (lastResult == null && !proceduralExecutor.isExecutingOwnBlock()
+                if (lastResult == null && !procedural().executor.isExecutingOwnBlock()
                         && AnonymousBlockResult.isBlock(lastStatement)) {
                     lastResult = AnonymousBlockResult.withoutReturn();
                 }
@@ -3681,16 +4167,16 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 if (numbersItsBinds) {
                     UserCallBinds.textRan(sqlScriptCtx);
                 }
-                proceduralExecutor.exitProcedureFrame(enclosingBody, textFailed);
-                proceduralExecutor.exitScope();
-                proceduralExecutor.exitDynamicFrame(enclosingFrame);
+                procedural().executor.exitProcedureFrame(enclosingBody, textFailed);
+                procedural().executor.exitScope();
+                procedural().executor.exitDynamicFrame(enclosingFrame);
                 if (outerTransaction != null) {
                     transactions.resumeTransaction(outerTransaction);
                 }
             }
             // A script file answers with its last statement's result, however many it holds; dynamic
             // text of several statements answers as a multi-statement request instead.
-            dynamicStatement = ctx.FROM() != null || dynamicStatements.size() == 1
+            procedural().dynamicStatement = ctx.FROM() != null || dynamicStatements.size() == 1
                 ? describedStatement(lastStatement) : null;
 
             logger.trace("Executed EXECUTE IMMEDIATE: {}", sqlString.length() > 50 ? sqlString.substring(0, 50) + "..." : sqlString);
@@ -3748,7 +4234,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      */
     private Object usingValue(final FrostlakeParser.UsingArgumentContext argument) {
         final String name = usingVariableName(argument);
-        return proceduralExecutor.hasVariable(name) ? proceduralExecutor.readVariable(name) : null;
+        return procedural().executor.hasVariable(name) ? procedural().executor.readVariable(name) : null;
     }
 
     /** The variable a USING argument names, as the scope keys it. */
@@ -3825,6 +4311,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      *  location string ('file://…'). */
     private String readImmediateScript(final FrostlakeParser.ExecuteImmediateStatementContext ctx) {
         final String location = immediateScriptLocation(ctx);
+        final RecordedReads reads = queryExecutor.recordedReads();
+        final String kind = RecordedReads.SCRIPT + location;
+        final RecordedRead recorded = reads.next(kind, false);
+        if (recorded != null) {
+            return (String) recorded.rows().get(0).getValue(0);
+        }
         final Path path = queryExecutor.resolveStageFilePath(location);
         if (path == null || !Files.isRegularFile(path)) {
             // A named stage's missing file is refused in the account's words; a directory is no file either.
@@ -3832,10 +4324,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             throw new RuntimeException(missing != null ? missing : "EXECUTE IMMEDIATE FROM: script file not found: "
                 + (path == null ? null : StagePathSegments.namedPath(path)));
         }
-        // The script is read as the file holds it now (see CheckpointDebt).
-        CheckpointDebt.owe();
         try {
-            return Files.readString(path);
+            // The script goes to the log as the file holds it now.
+            final String script = Files.readString(path);
+            if (!reads.record(kind, new ArrayList<Object>(), Collections.singletonList(
+                    new Row(new ArrayList<Object>(Collections.singletonList(script)))))) {
+                CheckpointDebt.owe();
+            }
+            return script;
         } catch (final IOException e) {
             throw new RuntimeException("EXECUTE IMMEDIATE FROM: failed to read " + path + ": " + e.getMessage(), e);
         }
@@ -3856,7 +4352,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
 
     @Override
     public Object visitBeginEndBlock(final FrostlakeParser.BeginEndBlockContext ctx) {
-        return beginEndBlockHandler.handle(ctx);
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.beginBody();
+        try {
+            return beginEndBlockHandler.handle(ctx);
+        } finally {
+            QueryTextAnswers.restore(outerAnswers);
+        }
     }
 
     // ==================== HELPER METHODS ====================
@@ -4181,21 +4682,28 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         final String unknown = AnonymousCallValues.unknownRoutine(defined, called);
         if (unknown != null) {
             if (!declares || declared != null) {
-                proceduralExecutor.recordExpressionFailure(line, position);
+                procedural().executor.recordExpressionFailure(line, position);
             }
             throw new RuntimeException(unknown);
         }
+        // A bare name among its arguments is no variable (see AnonymousCallBareNames).
+        final FrostlakeParser.QualifiedNameContext bare = AnonymousCallBareNames.firstIn(arguments);
+        if (bare != null) {
+            procedural().executor.recordExpressionFailure(line, position);
+            throw new RuntimeException(
+                AnonymousCallBareNames.refusalIn(bare, open, AnonymousCallBareNames.ASSIGNED_LEAD));
+        }
         final List<ResultSet> results;
         try {
-            results = proceduralExecutor.issueCallValue(AnonymousCallValues.callText(defined, close));
+            results = procedural().executor.issueCallValue(AnonymousCallValues.callText(defined, close));
         } catch (final RuntimeException failed) {
-            proceduralExecutor.recordExpressionFailure(line, position);
+            procedural().executor.recordExpressionFailure(line, position);
             throw failed;
         }
         final Object answer = ProceduralExecutor.procedureReturnValue(results);
         final String wrapper = AnonymousCallValues.wrapper(answer, ProceduralExecutor.procedureAnswerType(results));
         if (AnonymousCallValues.isObject(declared)) {
-            proceduralExecutor.recordExpressionFailure(line, position);
+            procedural().executor.recordExpressionFailure(line, position);
             throw new RuntimeException(AnonymousCallValues.objectRefusal(called, arguments));
         }
         final boolean asText = AnonymousCallValues.takesText(declared, wrapper);
@@ -4203,14 +4711,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             final DeclareStatement stmt = new DeclareStatement(varName, asText ? null : wrapper,
                 declared != null ? declared : StringType.VARCHAR);
             stmt.setInitializerAt(line, position);
-            proceduralExecutor.executeStatement(byLet ? stmt.writtenByLet() : stmt);
+            procedural().executor.executeStatement(byLet ? stmt.writtenByLet() : stmt);
         }
         if (asText) {
-            proceduralExecutor.assignCallAnswer(varName, answer, ProceduralExecutor.procedureAnswerType(results));
+            procedural().executor.assignCallAnswer(varName, answer, ProceduralExecutor.procedureAnswerType(results));
         } else if (!declares) {
             final LiteralExpression assigned = new LiteralExpression(wrapper);
             assigned.setSourcePosition(line, position);
-            proceduralExecutor.executeStatement(new SetStatement(varName, assigned));
+            procedural().executor.executeStatement(new SetStatement(varName, assigned));
         }
         logger.trace("Assigned variable {} from a call of its own procedure", varName);
     }
@@ -4247,7 +4755,14 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 return negated ? exact.negate() : exact;
             }
         }
-        return proceduralExecutor.writtenIntoArray(ctx, evaluateExpression(ctx), declared);
+        final BaseExpression place = new LiteralExpression(null);
+        place.setSourcePosition(ctx.getStart().getLine(), ctx.getStart().getCharPositionInLine());
+        final BaseExpression displaced = procedural().executor.placeInitialiser(place);
+        try {
+            return procedural().executor.writtenIntoArray(ctx, evaluateExpression(ctx), declared);
+        } finally {
+            procedural().executor.placeInitialiser(displaced);
+        }
     }
 
     /**
@@ -4286,7 +4801,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
     }
 
     public ProceduralExecutor getProceduralExecutor() {
-        return proceduralExecutor;
+        return procedural().executor;
     }
 
     /**
@@ -4301,12 +4816,13 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * @return the state set aside
      */
     SuspendedProceduralState suspendProceduralState() {
+        final ProceduralThreadState state = procedural();
         final SuspendedProceduralState suspended =
-            new SuspendedProceduralState(proceduralExecutor, procedureDepth, dynamicStatement);
-        proceduralExecutor = new ProceduralExecutor();
-        proceduralExecutor.setQueryExecutor(queryExecutor);
-        procedureDepth = 0;
-        dynamicStatement = null;
+            new SuspendedProceduralState(state.executor, state.procedureDepth, state.dynamicStatement);
+        state.executor = new ProceduralExecutor();
+        state.executor.setQueryExecutor(queryExecutor);
+        state.procedureDepth = 0;
+        state.dynamicStatement = null;
         return suspended;
     }
 
@@ -4317,9 +4833,10 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * @param suspended what {@link #suspendProceduralState} answered
      */
     void resumeProceduralState(final SuspendedProceduralState suspended) {
-        proceduralExecutor = suspended.executor();
-        procedureDepth = suspended.procedureDepth();
-        dynamicStatement = suspended.dynamicStatement();
+        final ProceduralThreadState state = procedural();
+        state.executor = suspended.executor();
+        state.procedureDepth = suspended.procedureDepth();
+        state.dynamicStatement = suspended.dynamicStatement();
     }
 
     /**
@@ -4345,12 +4862,12 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
      * @return the value the body's RETURN produced, or null when the body never RETURNs
      */
     public Object executeScriptingFunctionBody(final Function function, final List<Object> args) {
-        final boolean callerReturned = proceduralExecutor.hasReturned();
-        final Object callerReturnValue = proceduralExecutor.getReturnValue();
-        proceduralExecutor.clearReturnState();
-        proceduralExecutor.enterIsolatedScope();
+        final boolean callerReturned = procedural().executor.hasReturned();
+        final Object callerReturnValue = procedural().executor.getReturnValue();
+        procedural().executor.clearReturnState();
+        procedural().executor.enterIsolatedScope();
         // The function's names are its own: no handler of the statement that called it hides one of them.
-        final HandlerLets callersHandlers = proceduralExecutor.setAsideHandlerLets();
+        final HandlerLets callersHandlers = procedural().executor.setAsideHandlerLets();
         // The body runs in the MIDDLE of the statement that called the function, so its block's
         // per-statement autocommit must not commit that statement's write set — the same guard a
         // procedure called from a FROM clause needs. A UDF cannot run DML at all (the CREATE-time check
@@ -4359,22 +4876,22 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
         // The body's places count from its own beginning, as a procedure's do: a refusal in it names where it
         // stands in the function's text, whatever statement called the function (live-verified).
         final SourcePosition callersOrigin = LeadingCommentOffset.begin(null);
-        proceduralExecutor.enterFunctionBody();
+        procedural().executor.enterFunctionBody();
         // The body's own block judges its direct RETURNs against the declared return type, as a procedure's does
         // (see DeclaredReturnJudge): RETURNS TIME over RETURN 1 is refused when the call compiles (live-verified).
         final Set<String> parameterNames = new HashSet<>();
         for (final Parameter param : function.getParameters()) {
             parameterNames.add(param.getName());
         }
-        final DeclaredReturnFrame outerReturn = proceduralExecutor.pushDeclaredReturn(function.getReturnType(), false,
+        final DeclaredReturnFrame outerReturn = procedural().executor.pushDeclaredReturn(function.getReturnType(), false,
             parameterNames);
         try {
             final List<Parameter> params = function.getParameters();
             for (int i = 0; i < params.size() && i < args.size(); i++) {
-                proceduralExecutor.markDeclaredInCurrentScope(params.get(i).getName());
-                proceduralExecutor.declareVariableType(params.get(i).getName(),
+                procedural().executor.markDeclaredInCurrentScope(params.get(i).getName());
+                procedural().executor.declareVariableType(params.get(i).getName(),
                     params.get(i).getDataType());
-                proceduralExecutor.setVariable(params.get(i).getName(), args.get(i));
+                procedural().executor.setVariable(params.get(i).getName(), args.get(i));
             }
 
             final String body = function.getBody();
@@ -4399,22 +4916,22 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             } catch (final RuntimeException misplaced) {
                 throw new BodyPlacedError(misplaced);
             }
-            proceduralExecutor.clearLoopControl();
+            procedural().executor.clearLoopControl();
             // The body compiles whole with the statement that calls the function: a RETURN no call reaches is
             // refused as a reached one is (see FunctionBodyReturnTypes).
-            FunctionBodyReturnTypes.judge(tree, proceduralExecutor, this, queryExecutor);
+            FunctionBodyReturnTypes.judge(tree, procedural().executor, this, queryExecutor);
             Object bodyResult = null;
             for (final FrostlakeParser.StatementContext stmtCtx : flattenedStatements(tree)) {
                 bodyResult = visit(stmtCtx);
-                if (proceduralExecutor.hasReturned()) {
+                if (procedural().executor.hasReturned()) {
                     break;
                 }
             }
             // The body's BEGIN…END surfaces its RETURN either as the single-row ResultSet the outermost
             // block builds, or — when this UDF was called from inside another block, which makes the
             // body's block a NESTED one — by leaving the value in the return state. Both happen.
-            if (proceduralExecutor.hasReturned()) {
-                return proceduralExecutor.getReturnValue();
+            if (procedural().executor.hasReturned()) {
+                return procedural().executor.getReturnValue();
             }
             if (bodyResult instanceof ResultSet) {
                 final ResultSet bodyRs = (ResultSet) bodyResult;
@@ -4423,21 +4940,21 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
             return null;   // a body that never RETURNs yields NULL (live-verified)
         } catch (final RuntimeException failed) {
             if (!(failed instanceof ProceduralException) && !(failed instanceof FunctionBodyCompileError)
-                    && "EXPRESSION_ERROR".equals(proceduralExecutor.getFailureKind())
+                    && "EXPRESSION_ERROR".equals(procedural().executor.getFailureKind())
                     && SqlCompilationError.isCompilationError(failed.getMessage())) {
                 // The body compiles with the statement that called the function (see FunctionBodyCompileError).
                 throw new FunctionBodyCompileError(failed);
             }
             throw failed;
         } finally {
-            proceduralExecutor.restoreDeclaredReturn(outerReturn);
-            proceduralExecutor.exitFunctionBody();
+            procedural().executor.restoreDeclaredReturn(outerReturn);
+            procedural().executor.exitFunctionBody();
             LeadingCommentOffset.end(callersOrigin);
             queryExecutor.getTransactionManager().endAtomicSection();
-            proceduralExecutor.restoreHandlerLets(callersHandlers);
-            proceduralExecutor.exitScope();
-            proceduralExecutor.clearLoopControl();
-            proceduralExecutor.restoreReturnState(callerReturned, callerReturnValue);
+            procedural().executor.restoreHandlerLets(callersHandlers);
+            procedural().executor.exitScope();
+            procedural().executor.clearLoopControl();
+            procedural().executor.restoreReturnState(callerReturned, callerReturnValue);
         }
     }
 
@@ -4456,7 +4973,7 @@ public class SQLCommandVisitor extends FrostlakeBaseVisitor<Object> {
                 || statement.proceduralStatement().executeImmediateStatement() == null) {
             return statement;
         }
-        return dynamicStatement;
+        return procedural().dynamicStatement;
     }
 
     /** All statements of a parsed script in order, chains flattened (a ->> chain contributes each

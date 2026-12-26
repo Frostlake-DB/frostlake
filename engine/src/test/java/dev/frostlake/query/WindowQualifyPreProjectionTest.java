@@ -70,6 +70,7 @@ public class WindowQualifyPreProjectionTest extends BaseDatabaseTest {
             ORDER BY piece
             """);
         assertEquals(3, result.getRows().size());
+        assertEquals("x-20230629|3 ;; x-20230630|2 ;; x-20230705|1", rowsInAnyOrder(result));
     }
 
     @Test
@@ -106,6 +107,7 @@ public class WindowQualifyPreProjectionTest extends BaseDatabaseTest {
             ORDER BY rnk
             """);
         assertEquals(2, result.getRows().size());
+        assertEquals("1 ;; 3", rowsInAnyOrder(result));
     }
 
     @Test

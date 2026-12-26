@@ -31,11 +31,11 @@ public class BlockTagFunctionCompileTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aMissingTagIsTheBlocksRefusal() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL compilation error: | Tag 'NOSUCH_TAG' does not exist or not authorized. Your primary "
@@ -94,11 +94,11 @@ public class BlockTagFunctionCompileTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whereverTheExpressionStands() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "null",
@@ -165,11 +165,11 @@ public class BlockTagFunctionCompileTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aVariableForAnArgument() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 1 to function SYSTEM$GET_TAG needs to be constant, found "
@@ -202,11 +202,11 @@ public class BlockTagFunctionCompileTest extends MeasuredCellsTestSupport {
     @Test
     public void aRoutinesBody() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 2), (3, 4)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG tg2");
             assertAnswer(
                 "REFUSED SQL compilation error: | Tag 'NOSUCH_TAG' does not exist or not authorized. Your primary "
@@ -225,9 +225,9 @@ public class BlockTagFunctionCompileTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unknown function FT2.",
                 "SELECT ft2()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pt()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ft2()");
         }
     }
@@ -235,11 +235,11 @@ public class BlockTagFunctionCompileTest extends MeasuredCellsTestSupport {
     @Test
     public void aRoutinesParameterForAnArgument() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 2), (3, 4)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG tg2");
             assertAnswer(
                 "Function PT3 successfully created.",
@@ -271,11 +271,11 @@ public class BlockTagFunctionCompileTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unknown function FT6.",
                 "SELECT ft6('t')");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pt3(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pt4(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ft6(VARCHAR)");
         }
     }

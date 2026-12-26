@@ -391,21 +391,17 @@ final class SetOperationPlanText {
                 || reference.matchRecognizeClause() != null) {
             return null;
         }
-        final String written = ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName());
-        final Table table;
-        try {
-            table = executor.getCatalog().resolveTable(written);
-        } catch (final RuntimeException noTable) {
-            return null;
-        }
+        final Table table = executor.statisticsTable(reference.tableSource());
         if (table == null || !table.isCatalogResident()) {
             return null;
         }
         if (where == null || provenFalse(executor, branch, reference, table, where)) {
             // A whole table's rows are as many rows of a GENERATOR, by its statistics; a filter they prove false of
             // every row leaves none.
-            final long rows = where != null ? 0 : executor.statisticsRowsFor(
-                executor.getFullyQualifiedTableName(written)).size();
+            final Long rows = where != null ? Long.valueOf(0) : executor.baseTableRowCount(table);
+            if (rows == null) {
+                return null;
+            }
             return "SELECT null AS \"CNULL\" FROM TABLE (GENERATOR(ROWCOUNT => " + rows + ", rowCount => " + rows
                 + "))";
         }

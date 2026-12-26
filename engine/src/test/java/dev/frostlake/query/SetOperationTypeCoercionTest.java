@@ -136,12 +136,12 @@ public class SetOperationTypeCoercionTest extends BaseDatabaseTest {
         assertEquals(0, count("SELECT '2025-09-29 14:49:57.461' EXCEPT SELECT ts FROM um_ts"));
         // Same rule on the numeric side: SELECT 'abc' UNION SELECT 1 fails "Numeric value 'abc' is not
         // recognized" live, while a numeric-looking string unions fine.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value 'abc' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 count("SELECT 'abc' UNION SELECT 1");
             }
-        });
+        }).getMessage());
         assertEquals(2, count("SELECT '3' UNION SELECT 1"));
     }
 
@@ -172,12 +172,12 @@ public class SetOperationTypeCoercionTest extends BaseDatabaseTest {
             SELECT ts FROM c""");
         assertEquals("2024-01-01T00:00:03", scalar("SELECT ts FROM lead_ts"));
         // An unreadable string still fails, empty leading branch or not.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Timestamp 'not-a-timestamp' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 count("SELECT ts FROM lead_ts WHERE FALSE UNION ALL SELECT 'not-a-timestamp'");
             }
-        });
+        }).getMessage());
     }
 
     @Test
@@ -198,18 +198,18 @@ public class SetOperationTypeCoercionTest extends BaseDatabaseTest {
         assertEquals(0, count("SELECT n FROM sc_num MINUS SELECT s FROM sc_str"));
         assertEquals(0, count("SELECT n FROM sc_num EXCEPT SELECT s FROM sc_str"));
         assertEquals(0, count("SELECT n FROM sc_num INTERSECT SELECT s FROM sc_str"));
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value '00000000-0000-0000-0000-000000000000' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 count("SELECT n FROM sc_num UNION ALL SELECT s FROM sc_str");
             }
-        });
+        }).getMessage());
         engine.execute("INSERT INTO sc_num VALUES (12345)");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value '00000000-0000-0000-0000-000000000000' is not recognized", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 count("SELECT n FROM sc_num MINUS SELECT s FROM sc_str");
             }
-        });
+        }).getMessage());
     }
 }

@@ -47,9 +47,9 @@ import java.util.Map;
  *   LEFT JOIN LATERAL (…) l ON l.v = f.a * 10   a = 1 → (1, 10); a = 4 is DROPPED
  * </pre>
  *
- * <p>Every other lateral join — INNER, RIGHT, FULL, and a LEFT one written without ON — keeps only the
- * pairs the whole condition accepts and null-extends nothing: live answers {@code FULL JOIN LATERAL … ON
- * FALSE} with no rows at all.
+ * <p>Every other lateral join carrying a condition — INNER, RIGHT, FULL — keeps only the pairs the whole
+ * condition accepts and null-extends nothing: live answers {@code FULL JOIN LATERAL … ON FALSE} with no rows
+ * at all.
  */
 final class LateralJoinCondition {
 

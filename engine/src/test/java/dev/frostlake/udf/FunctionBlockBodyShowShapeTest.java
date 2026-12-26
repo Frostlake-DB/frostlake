@@ -29,7 +29,7 @@ public class FunctionBlockBodyShowShapeTest extends MeasuredCellsTestSupport {
     @Test
     public void theShapeIsJudgedBeforeTheKind() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t1 (a INT)");
             assertAnswer(
                 "REFUSED Unsupported statement type for Snowscript UDF: SHOW",
@@ -52,15 +52,15 @@ public class FunctionBlockBodyShowShapeTest extends MeasuredCellsTestSupport {
                 "CREATE OR REPLACE FUNCTION fk6() RETURNS VARCHAR LANGUAGE SQL AS 'BEGIN SHOW TABLES IN "
                     + "nosuch_zq7.a.b.c; RETURN 1; END;'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fk2()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fk3()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fk4()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fk5()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fk6()");
         }
     }
@@ -68,14 +68,14 @@ public class FunctionBlockBodyShowShapeTest extends MeasuredCellsTestSupport {
     @Test
     public void aPageSizeOfZero() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t1 (a INT)");
             assertAnswer(
                 "REFUSED page size \"0\" must be greater than 0 in limit clause",
                 "CREATE OR REPLACE FUNCTION fk() RETURNS VARCHAR LANGUAGE SQL AS 'BEGIN SHOW TABLES LIMIT 0; "
                     + "RETURN 1; END;'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fk()");
         }
     }

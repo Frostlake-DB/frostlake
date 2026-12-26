@@ -43,12 +43,12 @@ public class UndropTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t VALUES (1, 'Alice'), (2, 'Bob')");
         engine.execute("DROP TABLE t");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nObject 'T' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT * FROM t");
             }
-        });
+        }).getMessage());
 
         engine.execute("UNDROP TABLE t");
         assertEquals(2, count("t"));
@@ -83,11 +83,11 @@ public class UndropTest extends BaseDatabaseTest {
 
     @Test
     public void undropNonexistentFails() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Table NEVER_EXISTED did not exist or was purged.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("UNDROP TABLE never_existed");
             }
-        });
+        }).getMessage());
     }
 }

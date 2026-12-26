@@ -21,17 +21,22 @@ import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.StreamVersion;
 import dev.frostlake.metastore.model.StreamVersionKind;
+import dev.frostlake.storage.AppliedRows;
+import dev.frostlake.storage.ColumnFactReader;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
+import dev.frostlake.storage.TableRowsState;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.stream.StreamManager;
 
+import java.time.Instant;
 import java.util.ArrayDeque;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
 import java.util.List;
@@ -41,10 +46,11 @@ import java.util.Objects;
 import java.util.Set;
 import java.util.TreeMap;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * Per-transaction buffer of pending changes — the foundation of the deferred-apply / READ COMMITTED model
- * (see {@code docs/acid-snowflake-plan.md}). Instead of mutating live storage, DML records changes here:
+ * Per-transaction buffer of pending changes — the foundation of the deferred-apply / READ COMMITTED model.
+ * Instead of mutating live storage, DML records changes here:
  *
  * <ul>
  *   <li>{@link #overlayRows} gives the transaction its OWN view — committed base rows with this write
@@ -58,9 +64,8 @@ import java.util.UUID;
  * Existing base rows are referenced by their STABLE id ({@link TableStorage#getRowId}), never by position,
  * so an interleaving mutation can't make the buffer target the wrong row.
  *
- * <p>Not yet wired into the executor — this is the tested foundation the Phase-1 DML wiring will build on.
- * Known follow-up: modifying a row this same transaction just inserted (its id is not a base id) is handled
- * by the executor mutating the pending insert directly, not here.
+ * <p>The DML executors write here under deferred apply, the default. Modifying a row this same transaction just
+ * inserted (its id is not a base id) is handled by the executor mutating the pending insert directly, not here.
  */
 public class TransactionWriteSet {
 
@@ -82,6 +87,14 @@ public class TransactionWriteSet {
     private final Map<String, TableLock> tableLocks = new LinkedHashMap<>();
     /** Raw (as-passed) table spellings the running statement has written — see {@link #recordTableWrite}. */
     private final Set<String> lockNotedRaw = new HashSet<>();
+
+    /**
+     * Every table the transaction has noted anything for, upper-cased, and never fewer: what another session's
+     * statement asks before it looks at anything else of this transaction. A statement that moves or reshapes a
+     * table follows it in the transactions that hold it, which stand still under what that statement holds; a
+     * transaction that does not hold the table may be writing its own changes at that moment, and is left alone.
+     */
+    private final Set<String> concerned = ConcurrentHashMap.newKeySet();
     /** The query ID of the statement {@link #lockNotedRaw} was noted for. */
     private String lockNotedWriter;
 
@@ -123,11 +136,24 @@ public class TransactionWriteSet {
     private final TreeMap<Long, Long> lastRunBy = new TreeMap<>();
 
     /**
+     * How many times the pending rows were changed: every method that changes what {@link #inserts},
+     * {@link #updates} or {@link #deletes} hold counts one first (see {@link #viewChanged}), so a view read at one
+     * count is the view for as long as the count stands.
+     */
+    private long viewChanges;
+
+    /** What this transaction's view of a table said for a plan, by the table and what was asked (see viewFact). */
+    private final Map<String, WriteSetViewFact> viewFacts = new HashMap<>();
+
+    /** The most facts {@link #viewFact} keeps before it starts afresh. */
+    private static final int MAX_VIEW_FACTS = 512;
+
+    /**
      * Begin a statement savepoint (deferred-apply explicit transactions). A statement that begins one while
      * another's is running — a statement of a block, of a procedure's body, one a handler issues — is a statement
      * of its own: it alone is undone when it fails, and the statement that runs it undoes nothing afterwards.
      */
-    public WriteSetSavepoint beginStatementSavepoint() {
+    public synchronized WriteSetSavepoint beginStatementSavepoint() {
         if (activeSavepoint != null) {
             activeSavepoint.markSuperseded();
             enclosing.addLast(activeSavepoint);
@@ -141,7 +167,7 @@ public class TransactionWriteSet {
      *
      * @param savepoint what {@link #beginStatementSavepoint} returned for the statement
      */
-    public void endStatementSavepoint(final WriteSetSavepoint savepoint) {
+    public synchronized void endStatementSavepoint(final WriteSetSavepoint savepoint) {
         if (!unwindTo(savepoint)) {
             return;
         }
@@ -194,7 +220,7 @@ public class TransactionWriteSet {
      *
      * @return the ordinal, from 1, or -1 when the statement runs under no savepoint
      */
-    public long activeOrdinal() {
+    public synchronized long activeOrdinal() {
         return activeSavepoint == null ? -1L : activeSavepoint.ordinal();
     }
 
@@ -210,7 +236,7 @@ public class TransactionWriteSet {
      * @param before  whether the view leaves the statement's own changes out
      * @return the rows, or null when the savepoints the point needs are no longer kept
      */
-    public List<Row> overlayRowsAsOf(final String table, final TableStorage base, final long ordinal,
+    public synchronized List<Row> overlayRowsAsOf(final String table, final TableStorage base, final long ordinal,
                                      final boolean before) {
         // What the statement changed includes what the statements it ran changed.
         final Long last = lastRunBy.get(Long.valueOf(ordinal));
@@ -238,7 +264,8 @@ public class TransactionWriteSet {
      * @param savepoint what {@link #beginStatementSavepoint} returned for the statement
      * @return whether the statement's own changes were undone
      */
-    public boolean rollbackToSavepoint(final WriteSetSavepoint savepoint) {
+    public synchronized boolean rollbackToSavepoint(final WriteSetSavepoint savepoint) {
+        viewChanged();
         if (!unwindTo(savepoint)) {
             return false;
         }
@@ -283,6 +310,7 @@ public class TransactionWriteSet {
     }
 
     private void snapshotForSavepoint(final String table) {
+        viewChanged();
         writtenTables.add(table);
         if (activeSavepoint == null || activeSavepoint.isTouched(table)) {
             return;
@@ -296,7 +324,7 @@ public class TransactionWriteSet {
             del == null ? null : new HashSet<>(del));
     }
 
-    public void recordInsert(final String table, final Row row) {
+    public synchronized void recordInsert(final String table, final Row row) {
         recordInsert(table, row, true);
     }
 
@@ -308,7 +336,7 @@ public class TransactionWriteSet {
      * @param locksTable whether the INSERT takes the table's lock: it does where the table holds committed rows, and
      *                   takes none on an empty one (live-verified)
      */
-    public void recordInsert(final String table, final Row row, final boolean locksTable) {
+    public synchronized void recordInsert(final String table, final Row row, final boolean locksTable) {
         snapshotForSavepoint(table);
         List<Row> list = inserts.get(table);
         if (list == null) {
@@ -323,7 +351,7 @@ public class TransactionWriteSet {
     }
 
     /** Record a new value for an existing base row (by stable id). No-op if this txn already deleted it. */
-    public void recordUpdate(final String table, final long rowId, final Row newValue) {
+    public synchronized void recordUpdate(final String table, final long rowId, final Row newValue) {
         snapshotForSavepoint(table);
         final Set<Long> del = deletes.get(table);
         if (del != null && del.contains(rowId)) {
@@ -340,7 +368,7 @@ public class TransactionWriteSet {
     }
 
     /** Record deletion of an existing base row (by stable id); supersedes any pending update of that row. */
-    public void recordDelete(final String table, final long rowId) {
+    public synchronized void recordDelete(final String table, final long rowId) {
         snapshotForSavepoint(table);
         final Map<Long, Row> upd = updates.get(table);
         if (upd != null) {
@@ -358,6 +386,25 @@ public class TransactionWriteSet {
     }
 
     /**
+     * The transaction notes something for a table.
+     *
+     * @param table the table, fully qualified
+     */
+    void concern(final String table) {
+        concerned.add(table.toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Whether the transaction has noted anything for a table. Safe to ask from another session's thread.
+     *
+     * @param table the table, fully qualified
+     * @return false when the transaction holds nothing of the table
+     */
+    boolean concerns(final String table) {
+        return concerned.contains(table.toUpperCase(Locale.ROOT));
+    }
+
+    /**
      * The change the running statement makes to a table, begun at its first change or note of the table.
      *
      * @param table the table, fully qualified
@@ -368,6 +415,7 @@ public class TransactionWriteSet {
         if (lastChange != null && lastChange.getOrdinal() == ordinal && lastChange.getTable().equals(table)) {
             return lastChange;
         }
+        concern(table);
         final String key = ordinal + ":" + table;
         StatementTableChange change = statementChanges.get(key);
         if (change == null) {
@@ -385,7 +433,7 @@ public class TransactionWriteSet {
      * @param table the table, fully qualified
      * @param kind  INSERT, UPDATE, DELETE or MERGE
      */
-    public void noteStatementTarget(final String table, final StreamVersionKind kind) {
+    public synchronized void noteStatementTarget(final String table, final StreamVersionKind kind) {
         noteStatementTarget(table, kind, false);
     }
 
@@ -396,7 +444,7 @@ public class TransactionWriteSet {
      * @param kind      INSERT, UPDATE, DELETE or MERGE
      * @param rewritten whether the statement rewrote the table though it may have changed no row
      */
-    public void noteStatementTarget(final String table, final StreamVersionKind kind, final boolean rewritten) {
+    public synchronized void noteStatementTarget(final String table, final StreamVersionKind kind, final boolean rewritten) {
         final StatementTableChange change = statementChange(table);
         change.noteKind(kind);
         if (rewritten) {
@@ -421,6 +469,7 @@ public class TransactionWriteSet {
             return;
         }
         final String key = table.toUpperCase(Locale.ROOT);
+        concerned.add(key);
         final TableLock held = tableLocks.get(key);
         if (held == null) {
             tableLocks.put(key, new TableLock(System.currentTimeMillis(), writer != null ? writer
@@ -431,8 +480,9 @@ public class TransactionWriteSet {
     }
 
     /** The tables this write set wrote, each with the lock its first write acquired. */
-    public Map<String, TableLock> getTableLocks() {
-        return tableLocks;
+    public synchronized Map<String, TableLock> getTableLocks() {
+        // A copy: another session's statement reads it (SHOW LOCKS) while the transaction writes on.
+        return new LinkedHashMap<>(tableLocks);
     }
 
     /**
@@ -442,7 +492,7 @@ public class TransactionWriteSet {
      * committed rows — the base store is cleared only when these deletes are applied at commit. Clearing
      * the base store directly instead would let this transaction's buffered inserts reappear on next read.
      */
-    public void recordTruncate(final String table, final List<Long> committedRowIds) {
+    public synchronized void recordTruncate(final String table, final List<Long> committedRowIds) {
         snapshotForSavepoint(table);
         statementChange(table).addTruncated(committedRowIds.size() + rowDelta(table));
         inserts.remove(table);
@@ -457,7 +507,9 @@ public class TransactionWriteSet {
      * flushing these buffered writes would fail against missing storage; dropping them here also stops a
      * drop-then-recreate of the same name in one transaction from resurrecting the pre-drop rows.
      */
-    public void forgetTable(final String table) {
+    public synchronized void forgetTable(final String table) {
+        viewChanged();
+        viewFacts.clear();
         inserts.remove(table);
         updates.remove(table);
         deletes.remove(table);
@@ -479,7 +531,8 @@ public class TransactionWriteSet {
      * @param table the table whose column was dropped, fully qualified
      * @param index the dropped column's position before the drop
      */
-    public void dropColumnSlot(final String table, final int index) {
+    public synchronized void dropColumnSlot(final String table, final int index) {
+        viewChanged();
         for (final Map.Entry<String, List<Row>> pending : inserts.entrySet()) {
             if (!pending.getKey().equalsIgnoreCase(table)) {
                 continue;
@@ -507,7 +560,8 @@ public class TransactionWriteSet {
      * @param width the table's column count after the add
      * @param value the value the new column takes in rows that already exist
      */
-    public void appendColumnSlot(final String table, final int width, final Object value) {
+    public synchronized void appendColumnSlot(final String table, final int width, final Object value) {
+        viewChanged();
         for (final Map.Entry<String, List<Row>> pending : inserts.entrySet()) {
             if (!pending.getKey().equalsIgnoreCase(table)) {
                 continue;
@@ -548,26 +602,86 @@ public class TransactionWriteSet {
     }
 
     /** True if this transaction has deleted the base row with the given stable id. */
-    public boolean isDeleted(final String table, final long rowId) {
+    public synchronized boolean isDeleted(final String table, final long rowId) {
         final Set<Long> del = deletes.get(table);
         return del != null && del.contains(rowId);
     }
 
     /** The pending new value for the base row with this stable id, or null if it isn't updated here. */
-    public Row pendingUpdate(final String table, final long rowId) {
+    public synchronized Row pendingUpdate(final String table, final long rowId) {
         final Map<Long, Row> upd = updates.get(table);
         return upd == null ? null : upd.get(rowId);
     }
 
     /** A snapshot of the rows this transaction has inserted into {@code table} (empty if none); the indices
      *  line up with {@link #setPendingInsert}/{@link #removePendingInsert}. */
-    public List<Row> pendingInserts(final String table) {
+    public synchronized List<Row> pendingInserts(final String table) {
         final List<Row> ins = inserts.get(table);
         return ins == null ? Collections.<Row>emptyList() : new ArrayList<>(ins);
     }
 
+    /**
+     * Every row this transaction has written into {@code table} as it stands: the new images of the rows it updated
+     * and the rows it inserted.
+     *
+     * @param table the table's stored name
+     * @return the rows
+     */
+    public synchronized List<Row> writtenRows(final String table) {
+        final Map<Long, Row> upd = updates.get(table);
+        final List<Row> written = upd == null ? new ArrayList<>() : new ArrayList<>(upd.values());
+        written.addAll(pendingInserts(table));
+        return written;
+    }
+
+    /** Whether this transaction gives {@code table} a row or a row's new image. */
+    synchronized boolean writesRows(final String table) {
+        final List<Row> ins = inserts.get(table);
+        final Map<Long, Row> upd = updates.get(table);
+        return ins != null && !ins.isEmpty() || upd != null && !upd.isEmpty();
+    }
+
+    /** Whether this transaction deletes a committed row of {@code table} or gives it a new image. */
+    public synchronized boolean replacesRows(final String table) {
+        final Map<Long, Row> upd = updates.get(table);
+        final Set<Long> del = deletes.get(table);
+        return upd != null && !upd.isEmpty() || del != null && !del.isEmpty();
+    }
+
+    /**
+     * Every row a COMMIT changes in {@code table}: its committed row beside its new image, null for a row it adds and
+     * for one it deletes. A change of a row no longer stored is passed over, as the COMMIT passes it over.
+     *
+     * @param table  the table's stored name
+     * @param base   the table's committed rows
+     * @param before takes the committed rows
+     * @param after  takes the images, in the same order
+     */
+    synchronized void changedRows(final String table, final TableStorage base, final List<Row> before,
+                                  final List<Row> after) {
+        if (replacesRows(table)) {
+            final Map<Long, Row> upd = updates.get(table);
+            final Set<Long> del = deletes.get(table);
+            final TableRowsState committed = base.rowsState();
+            final int count = committed.size();
+            for (int i = 0; i < count; i++) {
+                final Long id = Long.valueOf(committed.id(i));
+                final Row image = upd == null ? null : upd.get(id);
+                final boolean deleted = del != null && del.contains(id);
+                if (image != null || deleted) {
+                    before.add(committed.row(i));
+                    after.add(deleted ? null : image);
+                }
+            }
+        }
+        for (final Row row : pendingInserts(table)) {
+            before.add(null);
+            after.add(row);
+        }
+    }
+
     /** Replace a not-yet-committed inserted row (in-transaction UPDATE of a row this txn just inserted). */
-    public void setPendingInsert(final String table, final int index, final Row newRow) {
+    public synchronized void setPendingInsert(final String table, final int index, final Row newRow) {
         snapshotForSavepoint(table);
         final List<Row> ins = inserts.get(table);
         if (ins != null && index >= 0 && index < ins.size()) {
@@ -577,7 +691,7 @@ public class TransactionWriteSet {
     }
 
     /** Drop a not-yet-committed inserted row (in-transaction DELETE of a row this txn just inserted). */
-    public void removePendingInsert(final String table, final int index) {
+    public synchronized void removePendingInsert(final String table, final int index) {
         snapshotForSavepoint(table);
         final List<Row> ins = inserts.get(table);
         if (ins != null && index >= 0 && index < ins.size()) {
@@ -588,11 +702,82 @@ public class TransactionWriteSet {
 
     /**
      * This transaction's view of {@code table}: committed base rows with this write set's updates applied
-     * and deletes removed, then this write set's inserts appended. {@code base} is read once; callers hold
-     * the engine lock so {@code scan()} and {@code getRowIds()} stay index-aligned.
+     * and deletes removed, then this write set's inserts appended. {@code base} is read once, its rows and their
+     * identities at one moment.
      */
-    public List<Row> overlayRows(final String table, final TableStorage base) {
+    public synchronized List<Row> overlayRows(final String table, final TableStorage base) {
         return overlay(base, inserts.get(table), updates.get(table), deletes.get(table));
+    }
+
+    /**
+     * The committed rows of {@code table} as this transaction sees them, its inserts left out: its updates applied
+     * and the rows it deleted removed, each row with its identity.
+     *
+     * @param table the table's stored name
+     * @param base  the table's committed rows
+     * @param ids   receives each row's identity, index-aligned
+     * @return the rows
+     */
+    public synchronized List<Row> overlayCommitted(final String table, final TableStorage base, final List<Long> ids) {
+        return overlay(base, updates.get(table), deletes.get(table), ids);
+    }
+
+    /** Counts a change of the pending rows; see {@link #viewChanges}. */
+    private void viewChanged() {
+        viewChanges++;
+    }
+
+    /**
+     * What this transaction's view of {@code table} says for a plan: read from every row of the view the first time
+     * it is asked for, and kept until the transaction changes a pending row or the table's committed rows are
+     * written, as {@link TableStorage#columnFact} keeps what the committed rows say. A fact read while either
+     * happened is answered and not kept. The facts are the transaction's own and go with it.
+     *
+     * @param table  the table's stored name
+     * @param base   the table's committed rows
+     * @param asked  what is asked, the same text for the same question
+     * @param reader reads the fact from the view's rows
+     * @param <T>    the fact
+     * @return the fact, which may be null
+     */
+    @SuppressWarnings("unchecked")
+    public <T> T viewFact(final String table, final TableStorage base, final String asked,
+                          final ColumnFactReader<T> reader) {
+        final String key = table + '\u0000' + asked;
+        // The table's count first, noted as read by the statement: a write that begins after it moves it on.
+        final long committed = base.writeCountRead();
+        final long own;
+        synchronized (this) {
+            own = viewChanges;
+            final WriteSetViewFact held = viewFacts.get(key);
+            if (held != null && held.standsAt(committed, own)) {
+                return (T) held.fact();
+            }
+        }
+        TableStorage.noteFactDrawn();
+        final T fact = reader.read(overlayRows(table, base));
+        synchronized (this) {
+            if (viewChanges == own && base.writeCount() == committed && !base.isApplying()) {
+                if (viewFacts.size() >= MAX_VIEW_FACTS) {
+                    viewFacts.clear();
+                }
+                viewFacts.put(key, new WriteSetViewFact(committed, own, fact));
+            }
+        }
+        return fact;
+    }
+
+    /**
+     * Whether this transaction changed nothing in a table, so it sees the rows as committed.
+     *
+     * @param table the table's stored name
+     * @return true where {@link #overlayRows} answers the committed rows alone
+     */
+    public synchronized boolean leavesUntouched(final String table) {
+        final List<Row> ins = inserts.get(table);
+        final Map<Long, Row> upd = updates.get(table);
+        final Set<Long> del = deletes.get(table);
+        return (ins == null || ins.isEmpty()) && (upd == null || upd.isEmpty()) && (del == null || del.isEmpty());
     }
 
     /** A table's committed rows under one set of pending changes: updates applied, deletes removed, inserts last. */
@@ -608,35 +793,80 @@ public class TransactionWriteSet {
             return untouched;
         }
 
-        // Index iteration under the engine lock — no materialized scan()/getRowIds() copies.
-        final int rowCount = base.getRowCount();
-        final List<Row> result = new ArrayList<>(rowCount);
-        for (int i = 0; i < rowCount; i++) {
-            final long id = base.getRowId(i);
-            if (del != null && del.contains(id)) {
-                continue;
-            }
-            final Row updated = upd == null ? null : upd.get(id);
-            result.add(updated != null ? updated : base.getRow(i));
-        }
+        final List<Row> result = overlay(base, upd, del, null);
         if (ins != null) {
             result.addAll(ins);
         }
         return result;
     }
 
+    /** A table's committed rows under one set of updates and deletes, with their identities where they are asked. */
+    private static List<Row> overlay(final TableStorage base, final Map<Long, Row> upd, final Set<Long> del,
+                                     final List<Long> ids) {
+        // One look at the table for all its rows: asked row by row, each would note the read and take two locks.
+        final TableRowsState committed = base.rowsState();
+        final int rowCount = committed.size();
+        final List<Row> result = new ArrayList<>(rowCount);
+        for (int i = 0; i < rowCount; i++) {
+            final Long id = Long.valueOf(committed.id(i));
+            if (del != null && del.contains(id)) {
+                continue;
+            }
+            final Row updated = upd == null ? null : upd.get(id);
+            result.add(updated != null ? updated : committed.row(i));
+            if (ids != null) {
+                ids.add(id);
+            }
+        }
+        return result;
+    }
+
     /** Flush this write set to the base store (the COMMIT step). */
-    public void applyTo(final StorageEngine storage) {
+    public synchronized void applyTo(final StorageEngine storage) {
         applyTo(storage, null);
+    }
+
+    /**
+     * Flush this write set to the base store, complete at once (see {@link #apply}).
+     *
+     * @param storage       the tables' storage
+     * @param streamManager what captures the changes, or null for nothing
+     */
+    public synchronized void applyTo(final StorageEngine storage, final StreamManager streamManager) {
+        apply(storage, streamManager).end();
+    }
+
+    /**
+     * Refuses the buffered changes where a table cannot take them, before any table is written (see
+     * {@link TableStorage#requireApplicable}): a COMMIT applies every table's or none's.
+     *
+     * @param storage the tables' storage
+     */
+    public synchronized void requireApplicable(final StorageEngine storage) {
+        for (final String table : changedTables()) {
+            if (storage.hasTable(table)) {
+                storage.getTableStorage(table)
+                    .requireApplicable(updates.get(table), deletes.get(table), inserts.get(table));
+            }
+        }
     }
 
     /**
      * Flush this write set to the base store (the COMMIT step): updates, then deletes, then inserts. When
      * {@code streamManager} is non-null, change-tracking (CDC) events are emitted HERE — at apply/commit
      * time, not at DML time — so streams observe only committed changes and a rolled-back write set emits
-     * nothing. Pre-change values for updates/deletes are read before the row is mutated.
+     * nothing. Pre-change values for updates/deletes are read before the row is mutated. A failure takes back what
+     * was written.
+     *
+     * @param storage       the tables' storage
+     * @param streamManager what captures the changes, or null for nothing
+     * @return what was written, which the caller ends once its COMMIT is complete, or takes back
      */
-    public void applyTo(final StorageEngine storage, final StreamManager streamManager) {
+    synchronized AppliedWriteSet apply(final StorageEngine storage, final StreamManager streamManager) {
+        // A table dropped (or replaced) after these writes were buffered has no storage to flush to —
+        // its buffered changes are void. forgetTable() normally purges them at drop time; this is the
+        // safety net so a commit can never crash with "Table storage does not exist".
+        final Map<String, TableStorage> bases = new LinkedHashMap<>();
         final Set<String> tables = new LinkedHashSet<>();
         tables.addAll(updates.keySet());
         tables.addAll(deletes.keySet());
@@ -644,106 +874,130 @@ public class TransactionWriteSet {
         for (final StatementTableChange change : statementChanges.values()) {
             tables.add(change.getTable());
         }
-
         for (final String table : tables) {
-            // A table dropped (or replaced) after these writes were buffered has no storage to flush to —
-            // its buffered changes are void. forgetTable() normally purges them at drop time; this is the
-            // safety net so a commit can never crash with "Table storage does not exist".
-            if (!storage.hasTable(table)) {
-                continue;
+            if (storage.hasTable(table)) {
+                bases.put(table, storage.getTableStorage(table));
             }
-            final TableStorage base = storage.getTableStorage(table);
-
-            // Resolve stable ids to positions in ONE pass (O(n)) instead of an O(n) scan per changed row,
-            // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2). Built only when there are updates or
-            // deletes to apply (inserts just append). Updates set-in-place, so the map stays valid for the
-            // delete pass; deletes are collected then applied high-to-low so positions don't shift.
-            final Map<Long, Row> upd = updates.get(table);
-            final Set<Long> del = deletes.get(table);
-            final Map<Long, Integer> idToIndex;
-            if ((upd != null && !upd.isEmpty()) || (del != null && !del.isEmpty())) {
-                final List<Long> ids = base.getRowIds();
-                idToIndex = new HashMap<>(ids.size() * 2);
-                for (int i = 0; i < ids.size(); i++) {
-                    idToIndex.put(ids.get(i), i);
-                }
-            } else {
-                idToIndex = null;
+        }
+        // Readers that do not hold the engine's data see the tables part-way meanwhile (see TableStorage): every
+        // table is marked before the first is written and until the commit is complete, so that none of them is read
+        // as the commit left it beside another it has yet to reach.
+        final AppliedWriteSet applied = new AppliedWriteSet(bases.values());
+        final long number = SnapshotSequence.beginCommit();
+        try {
+            for (final Map.Entry<String, TableStorage> base : bases.entrySet()) {
+                applyTo(base.getValue(), base.getKey(), streamManager, number, applied);
             }
-
-            // Which streams (if any) capture this table is constant for the whole apply —
-            // resolved once, and with NO capturing stream the old-image copies and record
-            // construction are skipped entirely.
-            final List<Stream> capturing = streamManager != null
-                ? streamManager.capturingStreams(table) : Collections.emptyList();
-            final boolean captured = !capturing.isEmpty();
-            final long rowsBefore = base.getRowCount();
-
-            // 1. Updates first.
-            if (upd != null) {
-                for (final Map.Entry<Long, Row> entry : upd.entrySet()) {
-                    final Integer idx = idToIndex.get(entry.getKey());
-                    if (idx != null) {
-                        final Row oldRow = captured ? base.getRow(idx).copy() : null;
-                        base.update(idx, entry.getValue());
-                        if (captured) {
-                            streamManager.trackUpdate(capturing, table, oldRow, entry.getValue(),
-                                entry.getKey().longValue());
-                        }
-                    }
-                }
+        } catch (final RuntimeException | Error notApplied) {
+            try {
+                applied.undo();
+            } finally {
+                applied.end();
             }
+            throw notApplied;
+        } finally {
+            SnapshotSequence.endCommit();
+        }
+        return applied;
+    }
 
-            // 2. Deletes.
-            if (del != null && !del.isEmpty()) {
-                final List<Integer> indices = new ArrayList<>(del.size());
-                for (final Long id : del) {
-                    final Integer idx = idToIndex.get(id);
-                    if (idx != null) {
-                        indices.add(idx);
-                    }
-                }
-                Collections.sort(indices, Collections.reverseOrder());
-                // Capture the old images and their identities first, then delete ALL rows in one compaction pass.
-                final List<Row> oldRows = new ArrayList<>(indices.size());
-                final List<Long> oldIds = new ArrayList<>(indices.size());
-                for (final Integer idx : indices) {
-                    oldRows.add(captured ? base.getRow(idx).copy() : null);
-                    oldIds.add(captured ? Long.valueOf(base.getRowId(idx)) : null);
-                }
-                base.deleteAll(indices);
-                if (captured) {
-                    for (int i = 0; i < oldRows.size(); i++) {
-                        streamManager.trackDelete(capturing, table, oldRows.get(i), oldIds.get(i).longValue());
-                    }
+    /** Applies the changes buffered for one table to its rows: updates, then deletes, then inserts. */
+    private void applyTo(final TableStorage base, final String table, final StreamManager streamManager,
+                         final long number, final AppliedWriteSet applied) {
+        // Resolve stable ids to positions in ONE pass (O(n)) instead of an O(n) scan per changed row,
+        // so a bulk UPDATE/DELETE stays O(n) overall, not O(n^2), and keep those of the changed rows alone.
+        // Built only when there are updates or deletes to apply (inserts just append). Updates set-in-place,
+        // so the map stays valid for the delete pass; deletes are collected then applied high-to-low so
+        // positions don't shift.
+        final Map<Long, Row> upd = updates.get(table);
+        final Set<Long> del = deletes.get(table);
+        final Map<Long, Integer> idToIndex = new HashMap<>();
+        final TableRowsState committed = replacesRows(table) ? base.rowsState() : null;
+        for (int i = 0; committed != null && i < committed.size(); i++) {
+            final Long id = Long.valueOf(committed.id(i));
+            if (upd != null && upd.containsKey(id) || del != null && del.contains(id)) {
+                idToIndex.put(id, Integer.valueOf(i));
+            }
+        }
+
+        // Which streams (if any) capture this table is constant for the whole apply —
+        // resolved once, and with NO capturing stream the old-image copies and record
+        // construction are skipped entirely.
+        final List<Stream> capturing = streamManager != null
+            ? streamManager.capturingStreams(table) : Collections.emptyList();
+        final boolean captured = !capturing.isEmpty();
+        final long rowsBefore = base.getRowCount();
+        final AppliedRows written = applied.begin(base);
+        applied.capturing(capturing);
+
+        // 1. Updates first, written at one stroke.
+        if (upd != null) {
+            final List<Integer> positions = new ArrayList<>(upd.size());
+            final List<Row> images = new ArrayList<>(upd.size());
+            final List<Long> ids = new ArrayList<>(upd.size());
+            for (final Map.Entry<Long, Row> entry : upd.entrySet()) {
+                final Integer idx = idToIndex.get(entry.getKey());
+                if (idx != null) {
+                    positions.add(idx);
+                    images.add(entry.getValue());
+                    ids.add(entry.getKey());
                 }
             }
+            written.updateAll(positions, images);
+            for (int i = 0; captured && i < ids.size(); i++) {
+                streamManager.trackUpdate(capturing, table, committed.row(positions.get(i).intValue()).copy(),
+                    images.get(i), ids.get(i).longValue());
+            }
+        }
 
-            // 3. Inserts appended last.
-            final List<Row> ins = inserts.get(table);
-            if (ins != null) {
-                for (final Row row : ins) {
-                    base.insert(row);
-                    if (captured) {
-                        streamManager.trackInsert(capturing, table, row, base.getRowId(base.getRowCount() - 1));
-                    }
+        // 2. Deletes.
+        if (del != null && !del.isEmpty()) {
+            final List<Integer> indices = new ArrayList<>(del.size());
+            for (final Long id : del) {
+                final Integer idx = idToIndex.get(id);
+                if (idx != null) {
+                    indices.add(idx);
                 }
             }
+            Collections.sort(indices, Collections.reverseOrder());
+            // Capture the old images and their identities first, then delete ALL rows in one compaction pass.
+            final List<Row> oldRows = new ArrayList<>(indices.size());
+            final List<Long> oldIds = new ArrayList<>(indices.size());
+            for (final Integer idx : indices) {
+                oldRows.add(captured ? base.getRow(idx).copy() : null);
+                oldIds.add(captured ? Long.valueOf(base.getRowId(idx)) : null);
+            }
+            written.deleteAll(indices);
             if (captured) {
-                // One version for each statement that wrote the table, in the order they ran (StatementTableChange).
-                long rows = rowsBefore;
-                for (final StatementTableChange change : statementChanges.values()) {
-                    if (!change.getTable().equals(table)) {
-                        continue;
-                    }
-                    final StreamVersion version = change.version(rows, SnapshotSequence.mark());
-                    rows = change.rowsAfter(rows);
-                    if (version == null) {
-                        continue;
-                    }
-                    for (final Stream stream : capturing) {
-                        stream.addVersion(version);
-                    }
+                for (int i = 0; i < oldRows.size(); i++) {
+                    streamManager.trackDelete(capturing, table, oldRows.get(i), oldIds.get(i).longValue());
+                }
+            }
+        }
+
+        // 3. Inserts appended last.
+        final List<Row> ins = inserts.get(table);
+        if (ins != null && !ins.isEmpty()) {
+            final int first = base.getRowCount();
+            written.appendAll(ins);
+            for (int i = 0; captured && i < ins.size(); i++) {
+                streamManager.trackInsert(capturing, table, ins.get(i), base.getRowId(first + i));
+            }
+        }
+        if (captured) {
+            // One version for each statement that wrote the table, in the order they ran (StatementTableChange).
+            long rows = rowsBefore;
+            for (final StatementTableChange change : statementChanges.values()) {
+                if (!change.getTable().equals(table)) {
+                    continue;
+                }
+                final StreamVersion version = change.version(rows, number);
+                rows = change.rowsAfter(rows);
+                if (version == null) {
+                    continue;
+                }
+                for (final Stream stream : capturing) {
+                    stream.addVersion(version);
                 }
             }
         }
@@ -756,7 +1010,12 @@ public class TransactionWriteSet {
      *
      * @param moved the old key of each moved table, mapped to its new one
      */
-    public void retarget(final Map<String, String> moved) {
+    public synchronized void retarget(final Map<String, String> moved) {
+        viewChanged();
+        viewFacts.clear();
+        for (final String target : moved.values()) {
+            concern(target);
+        }
         MovedTables.rekey(inserts, moved);
         MovedTables.rekey(updates, moved);
         MovedTables.rekey(deletes, moved);
@@ -787,7 +1046,7 @@ public class TransactionWriteSet {
      * @param table the table's fully-qualified name
      * @return the difference, negative where it deleted more than it inserted
      */
-    public int rowDelta(final String table) {
+    public synchronized int rowDelta(final String table) {
         final List<Row> ins = inserts.get(table);
         final Set<Long> del = deletes.get(table);
         return (ins == null ? 0 : ins.size()) - (del == null ? 0 : del.size());
@@ -800,7 +1059,7 @@ public class TransactionWriteSet {
      *
      * @return the tables
      */
-    public Set<String> takeWrittenTables() {
+    public synchronized Set<String> takeWrittenTables() {
         final Set<String> taken = new LinkedHashSet<>(writtenTables);
         writtenTables.clear();
         return taken;
@@ -812,12 +1071,43 @@ public class TransactionWriteSet {
      *
      * @param tables the tables, by fully-qualified name
      */
-    public void noteWrittenTables(final Set<String> tables) {
+    public synchronized void noteWrittenTables(final Set<String> tables) {
+        for (final String table : tables) {
+            concern(table);
+        }
         writtenTables.addAll(tables);
     }
 
+    /**
+     * Forgets the tables that hold no buffered change any more: a statement that was undone leaves its table listed
+     * with nothing under it, which still counts as written (see {@link #changedTables}). That is right for a
+     * statement that failed, whose lock stays; a statement that only lost its turn to another session's and runs
+     * again holds nothing meanwhile.
+     */
+    public synchronized void forgetEmptyTables() {
+        viewChanged();
+        final Iterator<Map.Entry<String, List<Row>>> inserted = inserts.entrySet().iterator();
+        while (inserted.hasNext()) {
+            if (inserted.next().getValue().isEmpty()) {
+                inserted.remove();
+            }
+        }
+        final Iterator<Map.Entry<String, Map<Long, Row>>> updated = updates.entrySet().iterator();
+        while (updated.hasNext()) {
+            if (updated.next().getValue().isEmpty()) {
+                updated.remove();
+            }
+        }
+        final Iterator<Map.Entry<String, Set<Long>>> deleted = deletes.entrySet().iterator();
+        while (deleted.hasNext()) {
+            if (deleted.next().getValue().isEmpty()) {
+                deleted.remove();
+            }
+        }
+    }
+
     /** The fully-qualified names of every table this write set holds a buffered insert, update, or delete for. */
-    public Set<String> changedTables() {
+    public synchronized Set<String> changedTables() {
         final Set<String> out = new LinkedHashSet<>();
         out.addAll(inserts.keySet());
         out.addAll(updates.keySet());
@@ -825,7 +1115,21 @@ public class TransactionWriteSet {
         return out;
     }
 
-    public boolean isEmpty() {
+    /**
+     * The fully-qualified names of every table {@link #applyTo} writes: those with a buffered change, and those a
+     * statement noted a change of that left no row changed.
+     *
+     * @return the names
+     */
+    public synchronized Set<String> appliedTables() {
+        final Set<String> out = changedTables();
+        for (final StatementTableChange change : statementChanges.values()) {
+            out.add(change.getTable());
+        }
+        return out;
+    }
+
+    public synchronized boolean isEmpty() {
         return inserts.isEmpty() && updates.isEmpty() && deletes.isEmpty();
     }
 
@@ -835,11 +1139,28 @@ public class TransactionWriteSet {
      *
      * @return whether one did
      */
-    public boolean notesStatements() {
+    public synchronized boolean notesStatements() {
         return !statementChanges.isEmpty();
     }
 
-    public void clear() {
+    /**
+     * The statement that noted its tables did not end: no DML statement ran against them at its instant (see
+     * Table#forgetDmlRan).
+     *
+     * @param storage the tables' storage
+     * @param instant the statement's instant
+     */
+    synchronized void forgetStatementsRan(final StorageEngine storage, final Instant instant) {
+        for (final StatementTableChange change : statementChanges.values()) {
+            if (storage.hasTable(change.getTable())) {
+                storage.getTableStorage(change.getTable()).metadata().forgetDmlRan(instant);
+            }
+        }
+    }
+
+    public synchronized void clear() {
+        viewChanged();
+        viewFacts.clear();
         inserts.clear();
         updates.clear();
         deletes.clear();
@@ -862,7 +1183,7 @@ public class TransactionWriteSet {
      * per change and never mutated in place). Pairs with {@link #restoreFrom} for statement-level rollback
      * (a failed statement inside an explicit transaction undoes only itself and keeps the txn open).
      */
-    public TransactionWriteSet copy() {
+    public synchronized TransactionWriteSet copy() {
         final TransactionWriteSet c = new TransactionWriteSet();
         for (final Map.Entry<String, List<Row>> e : inserts.entrySet()) {
             c.inserts.put(e.getKey(), new ArrayList<>(e.getValue()));
@@ -881,7 +1202,7 @@ public class TransactionWriteSet {
     }
 
     /** Restore this write set's contents from a {@link #copy} savepoint (statement-level rollback). */
-    public void restoreFrom(final TransactionWriteSet savepoint) {
+    public synchronized void restoreFrom(final TransactionWriteSet savepoint) {
         clear();
         for (final Map.Entry<String, List<Row>> e : savepoint.inserts.entrySet()) {
             inserts.put(e.getKey(), new ArrayList<>(e.getValue()));

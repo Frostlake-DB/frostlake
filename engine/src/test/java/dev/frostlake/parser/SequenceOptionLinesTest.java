@@ -401,8 +401,6 @@ public class SequenceOptionLinesTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT s5.NEXTVAL",
                 "4"},
-            {"SELECT s5.NEXTVAL",
-                "6"},
             {"SELECT s1.NEXTVAL",
                 "1"},
             {"CREATE SEQUENCE s6 START WITH = x",
@@ -419,5 +417,13 @@ public class SequenceOptionLinesTest extends MeasuredCellsTestSupport {
             {"ALTER SEQUENCE s1 SET INCREMENT = = 2",
                 "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected '='."},
         });
+        if (!isLiveSnowflake()) {
+            // A sequence read again in a later statement: the account answers the next value of one of several
+            // caches, a hundred increments apart, and which one differs from run to run.
+            assertCells(new String[][] {
+                {"SELECT s5.NEXTVAL",
+                    "6"},
+            });
+        }
     }
 }

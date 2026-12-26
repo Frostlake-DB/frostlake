@@ -51,6 +51,17 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         // 3 employees x 3 departments = 9 rows
         assertEquals(9, rs.getRowCount(), "CROSS JOIN should produce cartesian product");
         assertEquals(5, rs.getColumnCount(), "Result should have 5 columns (3 from employees + 2 from departments)");
+        assertEquals(String.join(" ;; ",
+            "1|Alice|10|10|Engineering",
+            "1|Alice|10|20|Sales",
+            "1|Alice|10|30|Marketing",
+            "2|Bob|20|10|Engineering",
+            "2|Bob|20|20|Sales",
+            "2|Bob|20|30|Marketing",
+            "3|Charlie|10|10|Engineering",
+            "3|Charlie|10|20|Sales",
+            "3|Charlie|10|30|Marketing"),
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -76,6 +87,8 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, rs.getRowCount(), "INNER JOIN should return matching rows");
+        assertEquals("1|Alice|10|10|Engineering ;; 2|Bob|20|20|Sales ;; 3|Charlie|10|10|Engineering",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -110,6 +123,9 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(4, rs.getRowCount(), "LEFT OUTER JOIN should return all left rows");
+        assertEquals("1|Alice|10|10|Engineering ;; 2|Bob|20|20|Sales ;; 3|Charlie|10|10|Engineering ;; "
+            + "4|David|99|null|null",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -139,6 +155,7 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
             """);
 
         assertEquals(3, rs.getRowCount(), "LATERAL CROSS JOIN should work correctly");
+        assertEquals("1|Alice|10|Engineering ;; 2|Bob|20|Sales ;; 3|Charlie|10|Engineering", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -156,6 +173,7 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
 
         assertEquals(2, rs.getRowCount(), "Multi-join should return correct rows");
         assertEquals(8, rs.getColumnCount(), "Result should have columns from all tables");
+        assertEquals("1|Alice|10|10|Engineering|100|Project A|1 ;; 2|Bob|20|20|Sales|200|Project B|2", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -165,6 +183,8 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, rs.getRowCount(), "JOIN with aliases should work");
+        assertEquals("1|Alice|10|10|Engineering ;; 2|Bob|20|20|Sales ;; 3|Charlie|10|10|Engineering",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -174,6 +194,7 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(2, rs.getRowCount(), "Subquery in FROM should work");
+        assertEquals("1|Alice|10 ;; 3|Charlie|10", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -183,6 +204,8 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, rs.getRowCount(), "JOIN with subquery should work");
+        assertEquals("1|Alice|10|10|Engineering ;; 2|Bob|20|20|Sales ;; 3|Charlie|10|10|Engineering",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -193,6 +216,7 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
 
         // Only employees in department 10 will have matches
         assertEquals(2, rs.getRowCount(), "LATERAL with additional filter should work");
+        assertEquals("1|Alice|10|Engineering ;; 3|Charlie|10|Engineering", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -215,6 +239,10 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(9, rs.getRowCount(), "Comma syntax should produce cartesian product");
+        assertEquals("1|Alice|10|10|Engineering ;; 1|Alice|10|20|Sales ;; 1|Alice|10|30|Marketing ;; "
+            + "2|Bob|20|10|Engineering ;; 2|Bob|20|20|Sales ;; 2|Bob|20|30|Marketing ;; "
+            + "3|Charlie|10|10|Engineering ;; 3|Charlie|10|20|Sales ;; 3|Charlie|10|30|Marketing",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -254,6 +282,9 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
 
         // 3 matching (Alice+Eng, Bob+Sales, Charlie+Eng) + 1 unmatched employee (David) + 2 unmatched depts (Marketing, HR) = 6 rows
         assertEquals(6, rs.getRowCount(), "FULL OUTER JOIN should return all rows");
+        assertEquals("1|Alice|10|10|Engineering ;; 2|Bob|20|20|Sales ;; 3|Charlie|10|10|Engineering ;; "
+            + "4|David|99|null|null ;; null|null|null|30|Marketing ;; null|null|null|40|HR",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -263,6 +294,8 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, rs.getRowCount(), "Complex join condition with AND should work");
+        assertEquals("1|Alice|10|10|Engineering ;; 2|Bob|20|20|Sales ;; 3|Charlie|10|10|Engineering",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -272,5 +305,7 @@ public class JoinAndLateralTest extends BaseDatabaseTest {
         );
 
         assertEquals(3, rs.getRowCount(), "JOIN with multiple conditions should work");
+        assertEquals("1|Alice|10|10|Engineering ;; 2|Bob|20|20|Sales ;; 3|Charlie|10|10|Engineering",
+            rowsInAnyOrder(rs));
     }
 }

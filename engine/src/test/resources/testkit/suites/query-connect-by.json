@@ -73,9 +73,9 @@
     {"name": "start-with-requires-connect-by-and-the-grouping-tail-is-rejected", "steps": [
       {"sql": "CREATE TABLE h (id INTEGER, pid INTEGER, nm VARCHAR, sal INTEGER)"},
       {"sql": "INSERT INTO h VALUES (1, NULL, 'root', 10), (2, 1, 'a', 20), (3, 1, 'b', 30), (4, 2, 'a1', 40), (9, NULL, 'r2', 50)"},
-      {"sql": "SELECT id FROM h START WITH pid IS NULL", "expect": {"error": {}}},
-      {"sql": "SELECT LEVEL, COUNT(*) FROM h START WITH pid IS NULL CONNECT BY pid = PRIOR id GROUP BY LEVEL", "expect": {"error": {}}},
-      {"sql": "SELECT id FROM h START WITH pid IS NULL CONNECT BY pid = PRIOR id HAVING COUNT(*) > 0", "expect": {"error": {}}}
+      {"sql": "SELECT id FROM h START WITH pid IS NULL", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT LEVEL, COUNT(*) FROM h START WITH pid IS NULL CONNECT BY pid = PRIOR id GROUP BY LEVEL", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT id FROM h START WITH pid IS NULL CONNECT BY pid = PRIOR id HAVING COUNT(*) > 0", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "prior-outside-a-connect-by-is-rejected", "steps": [
       {"sql": "CREATE TABLE h (id INTEGER, pid INTEGER, nm VARCHAR, sal INTEGER)"},
@@ -99,8 +99,8 @@
       {"sql": "INSERT INTO h VALUES (1, NULL, 'root', 10), (2, 1, 'a', 20), (3, 1, 'b', 30), (4, 2, 'a1', 40), (9, NULL, 'r2', 50)"},
       {"sql": "SELECT prior.id FROM h prior ORDER BY prior.id", "expect": {"rows": [[1],[2],[3],[4],[9]], "ordered": true}},
       {"sql": "SELECT * FROM h connect_by_root", "expect": {"rowCount": 5}},
-      {"sql": "SELECT * FROM h asof", "expect": {"error": {}}},
-      {"sql": "SELECT * FROM h match_condition", "expect": {"error": {}}}
+      {"sql": "SELECT * FROM h asof", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT * FROM h match_condition", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "an-unaliased-connect-by-root-item-is-named-after-its-column", "steps": [
       {"sql": "CREATE TABLE h (id INTEGER, pid INTEGER, nm VARCHAR, sal INTEGER)"},

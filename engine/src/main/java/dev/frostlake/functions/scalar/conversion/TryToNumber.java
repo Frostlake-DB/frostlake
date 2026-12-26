@@ -36,6 +36,10 @@ public class TryToNumber extends BuiltInFunction {
     @Override
     public Object evaluate(final List<Object> args) {
         if (args.get(0) == null) return null;
+        if (ToNumber.refusesText(args)) {
+            // A text that spells no number: NULL, without the refusal being raised to be caught for each such row.
+            return null;
+        }
         try {
             return BASE.evaluate(args);
         } catch (final Exception notNumeric) {

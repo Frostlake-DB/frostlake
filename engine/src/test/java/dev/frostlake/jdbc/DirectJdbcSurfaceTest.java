@@ -29,6 +29,7 @@ import java.sql.Date;
 import java.sql.ResultSet;
 import java.sql.ResultSetMetaData;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Timestamp;
 import java.sql.Types;
 
@@ -226,25 +227,25 @@ public class DirectJdbcSurfaceTest extends BaseJdbcTest {
 
     @Test
     public void directSavepointsRefusedLikeSnowflake() {
-        assertThrows(SQLException.class, new Executable() {
+        assertThrows(SQLFeatureNotSupportedException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 connection.setSavepoint();
             }
         });
-        assertThrows(SQLException.class, new Executable() {
+        assertThrows(SQLFeatureNotSupportedException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 connection.setSavepoint("sp1");
             }
         });
-        assertThrows(SQLException.class, new Executable() {
+        assertThrows(SQLFeatureNotSupportedException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 connection.rollback(null);
             }
         });
-        assertThrows(SQLException.class, new Executable() {
+        assertThrows(SQLFeatureNotSupportedException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 connection.releaseSavepoint(null);

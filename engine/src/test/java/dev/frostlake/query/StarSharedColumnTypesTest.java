@@ -75,11 +75,11 @@ public class StarSharedColumnTypesTest extends MeasuredCellsTestSupport {
                 "K:VARCHAR(3), B:DATE, K:NUMBER(5,0), A:NUMBER(38,0)",
                 "SELECT * FROM t2, t1");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t1");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t2");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t3");
         }
     }

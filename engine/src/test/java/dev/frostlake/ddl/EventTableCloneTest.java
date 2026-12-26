@@ -27,26 +27,26 @@ public class EventTableCloneTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNameAnotherKindHolds() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE base_t (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO base_t VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW base_v AS SELECT a FROM base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW base_mv AS SELECT a FROM base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STREAM base_s ON TABLE base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE DYNAMIC TABLE base_dt TARGET_LAG = '1 day' WAREHOUSE = COMPUTE_WH AS SELECT a FROM "
                 + "base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE EVENT TABLE base_et");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_u (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_w (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | Object 'PLAIN_T' already exists as TABLE",
@@ -132,20 +132,20 @@ public class EventTableCloneTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCloneOfAnEventTable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE base_t (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO base_t VALUES (1)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW base_v AS SELECT a FROM base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE STREAM base_s ON TABLE base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE DYNAMIC TABLE base_dt TARGET_LAG = '1 day' WAREHOUSE = COMPUTE_WH AS SELECT a FROM "
                 + "base_t");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE EVENT TABLE base_et");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_w (a INT)");
         assertAnswer(
             "Table C1 successfully created.",
@@ -181,7 +181,8 @@ public class EventTableCloneTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: Cannot clone from a view object.",
             "CREATE EVENT TABLE c4 CLONE base_v");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'COMMENT'.",
             "CREATE EVENT TABLE c5 CLONE base_et COMMENT = 'x'");
         assertAnswer(
             "",
@@ -199,21 +200,23 @@ public class EventTableCloneTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: A clone operation cannot be performed on a EVENT_TABLE with a STREAM "
                 + "source. Please refer to documentation for details.",
             "CREATE EVENT TABLE c8 CLONE base_s");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'CLONE'.",
             "CREATE EVENT TABLE c9 CLONE base_et CLONE base_et");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '<EOF>'.",
             "CREATE EVENT TABLE c10 CLONE");
     }
 
     @Test
     public void whichRefusalComesFirst() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE base_t (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE EVENT TABLE base_et");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE plain_w (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE EVENT TABLE c1");
         assertAnswer(
             "EVENT TABLE",

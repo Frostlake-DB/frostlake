@@ -15,16 +15,18 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A subquery whose own subquery reads the row of the query around both is refused, whatever its shape: no
- * query nested two levels down is turned into a join. A plain query's row and a grouped query's key or
- * aggregate are refused alike, at the first-level subquery in a select list or a HAVING and with no place in a
- * WHERE; read from three levels down the refusal is placed again. One level down the shape rules decide.
- * Every cell is live-verified.
+ * A subquery whose own subquery reads the row of the query around both is computed for each outer row: a plain query's
+ * row and a grouped query's key, from two levels down and from three. A grouped query's aggregate read from two levels
+ * down or more stays refused, at the first-level subquery in a select list or a HAVING. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -36,38 +38,38 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void aPlainQuerysRowReadTwoLevelsDownIsRefused() {
+    public void aPlainQuerysRowReadTwoLevelsDownIsAnswered() {
         assertCells(new String[][] {
             {"SELECT id, (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE g2.id <= fz.id)) "
                 + "FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|1 ;; 7|1", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE g2.id "
                 + "<= fz.id)) ORDER BY id",
-                UNSUPPORTED},
+                "5 ;; 7", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE g2.id = "
                 + "fz.id)) ORDER BY id",
-                UNSUPPORTED},
+                "5", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.v IN (SELECT g2.v FROM g g2 WHERE g2.id "
                 + "= fz.id)) ORDER BY id",
-                UNSUPPORTED},
+                "5", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(v) FROM g WHERE g.id = (SELECT MAX(g2.id) FROM g g2 WHERE g2.id = fz.id)) "
                 + "FROM fz ORDER BY id",
-                unsupportedAt(12)},
+                "5|50 ;; 7|null", ENGINE_ONLY},
             {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE EXISTS "
                 + "(SELECT 1 FROM g g3 WHERE g3.id = fz.id))) ORDER BY id",
-                unsupportedAt(24)},
+                "5", ENGINE_ONLY},
         });
     }
 
     @Test
-    public void aGroupedQuerysRowReadTwoLevelsDownIsRefused() {
+    public void aGroupedQuerysKeyReadTwoLevelsDownIsAnsweredAndItsAggregateRefused() {
         assertCells(new String[][] {
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 "
                 + "WHERE fz.b)) > 0 ORDER BY b",
-                unsupportedAt(36)},
+                "true", ENGINE_ONLY},
             {"SELECT b, (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE fz.b)) FROM fz GROUP "
                 + "BY b ORDER BY b",
-                unsupportedAt(11)},
+                "false|0 ;; true|1", ENGINE_ONLY},
             {"SELECT b, (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 WHERE g2.id <= "
                 + "MAX(fz.id))) FROM fz GROUP BY b ORDER BY b",
                 unsupportedAt(11)},
@@ -89,7 +91,7 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
                 unsupportedAt(11)},
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT COUNT(*) FROM g WHERE g.v > (SELECT MIN(v) FROM g g2 "
                 + "WHERE fz.b)) > 0 ORDER BY b",
-                unsupportedAt(36)},
+                "true", ENGINE_ONLY},
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT MAX((SELECT MAX(fz.id))) FROM g) > 0 ORDER BY b",
                 unsupportedAt(36)},
             {"SELECT b FROM fz GROUP BY b HAVING EXISTS (SELECT 1 FROM g WHERE EXISTS (SELECT 1 FROM g g2 WHERE "
@@ -99,13 +101,14 @@ public class NestedOuterReadDepthTest extends MeasuredCellsTestSupport {
     }
 
     @Test
-    public void oneLevelDownTheShapeRulesDecide() {
+    public void oneLevelDownAKeyOrAnAggregateOfTheGroupIsAnswered() {
         assertCells(new String[][] {
             {"SELECT b FROM fz GROUP BY b HAVING (SELECT COUNT(*) FROM g WHERE g.id = MAX(fz.id)) > 0 ORDER BY b",
                 "true"},
             {"SELECT b, (SELECT COUNT(*) FROM g WHERE g.id = MAX(fz.id)) FROM fz GROUP BY b ORDER BY b",
                 "false|0 ;; true|1"},
-            {"SELECT b, (SELECT COUNT(*) FROM g WHERE fz.b) FROM fz GROUP BY b ORDER BY b", unsupportedAt(11)},
+            {"SELECT b, (SELECT COUNT(*) FROM g WHERE fz.b) FROM fz GROUP BY b ORDER BY b",
+                "false|0 ;; true|2", ENGINE_ONLY},
         });
     }
 }

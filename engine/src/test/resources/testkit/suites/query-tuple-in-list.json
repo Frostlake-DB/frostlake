@@ -33,7 +33,7 @@
       {"sql": "SELECT ((1,2) IN ((1,2,3))) AS r", "expect": {"error": {"messageContains": "Can not convert parameter 'ROW(1, 2, 3)'"}}}
     ]},
     {"name": "a-scalar-left-with-a-tuple-member-is-refused", "steps": [
-      {"sql": "SELECT (1 IN ((1,2))) AS r", "expect": {"error": {}}}
+      {"sql": "SELECT (1 IN ((1,2))) AS r", "expect": {"error": {"messageContains": "Invalid argument types for function 'IN': (NUMBER(1,0), ROW(NUMBER(1,0), NUMBER(1,0)))"}}}
     ]}
   ]
 }

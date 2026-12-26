@@ -19,7 +19,7 @@
         {"sql": "SELECT COUNT(*) FROM t", "expect": {"value": "4"}},
         {"sql": "SELECT COUNT(n) FROM t", "expect": {"value": "3"}},
         {"sql": "SELECT SUM(n) FROM t", "expect": {"value": "60"}},
-        {"sql": "SELECT AVG(n) FROM t", "expect": {"value": "20"}},
+        {"sql": "SELECT AVG(n) FROM t", "expect": {"value": "20.000000"}},
         {"sql": "SELECT MIN(n) FROM t", "expect": {"value": "10"}},
         {"sql": "SELECT MAX(n) FROM t", "expect": {"value": "30"}}
       ]

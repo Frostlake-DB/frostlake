@@ -27,6 +27,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class MathFunctionsExtTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     // The 1e-8 tolerance below is set by the live harness's JSON result transport, which rounds
     // DOUBLE values to 10 significant digits on the wire (PI() arrives as 3.141592654; the Arrow
     // transport carries full IEEE precision but mis-renders FILE sizes, so the harness stays on
@@ -71,12 +82,8 @@ public class MathFunctionsExtTest extends BaseDatabaseTest {
     }
     @Test
     public void testFactorialNegativeThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT FACTORIAL(-1)");
-            }
-        });
+        assertEquals("Numeric value is out of range, error: Input of factorial function can't be negative. -1 is invalid.",
+            refusal("SELECT FACTORIAL(-1)"));
     }
 
     // Trig functions

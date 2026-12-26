@@ -80,7 +80,9 @@ public class CursorScopeTest extends MeasuredCellsTestSupport {
             "EXECUTE IMMEDIATE $$ DECLARE c CURSOR FOR SELECT n FROM t1 ORDER BY n; v NUMBER; w NUMBER; BEGIN "
                 + "OPEN c; FETCH c INTO v; DECLARE c CURSOR FOR SELECT 100; BEGIN OPEN c; FETCH c INTO w; END; FETCH "
                 + "c INTO w; CLOSE c; RETURN v || ',' || w; END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 142 : SQL compilation error: "
+                + "error line 1 at position 7 | invalid identifier 'R.N'",
             "EXECUTE IMMEDIATE $$ DECLARE c CURSOR FOR SELECT n FROM t1 ORDER BY n; s VARCHAR DEFAULT ''; BEGIN "
                 + "FOR r IN c DO DECLARE c CURSOR FOR SELECT r.n * 10 AS m; BEGIN FOR q IN c DO s := s || q.m || ' "
                 + "'; END FOR; END; END FOR; RETURN s; END; $$");

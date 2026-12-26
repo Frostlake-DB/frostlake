@@ -32,9 +32,9 @@ public class PropertyListOrderTest extends MeasuredCellsTestSupport {
 
     @Test
     public void ofSeveralNamesTheOneRefused() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid property 'P' for 'TABLE'",
@@ -136,9 +136,9 @@ public class PropertyListOrderTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aViewsAndATablesClasses() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
         assertAnswer(
             "View V_P successfully created.",

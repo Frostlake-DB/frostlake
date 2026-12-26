@@ -5,7 +5,7 @@
   "tests": [
     {"name": "a-leading-label-declaration-is-rejected", "steps": [
       {"sql": "BEGIN LET i INTEGER := 0; my_loop: LOOP i := i + 1; IF (i >= 5) THEN BREAK; END IF; END LOOP; RETURN i; END;",
-       "expect": {"error": {}}}
+       "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "a-trailing-label-on-a-loop-is-accepted", "steps": [
       {"sql": "BEGIN LET i INTEGER := 0; LOOP i := i + 1; IF (i >= 5) THEN BREAK my_loop; END IF; END LOOP my_loop; RETURN i; END;",

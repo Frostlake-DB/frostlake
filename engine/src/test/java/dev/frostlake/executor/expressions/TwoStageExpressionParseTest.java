@@ -21,6 +21,7 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.SqlCharStream;
 import org.antlr.v4.runtime.BailErrorStrategy;
 import org.antlr.v4.runtime.CommonTokenStream;
+import org.antlr.v4.runtime.misc.ParseCancellationException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -111,8 +112,19 @@ public class TwoStageExpressionParseTest {
 
     @Test
     public void aTextThatIsNoExpressionIsRefusedAsBefore() {
-        for (final String malformed : new String[] {"1 +", "f(", "CASE WHEN 1 THEN", ")", "a = = b"}) {
-            assertThrows(RuntimeException.class, new Executable() {
+        // A text the expression rule stops short of is refused for its trailing input ...
+        for (final String malformed : new String[] {"1 +", "f(", "a = = b"}) {
+            assertEquals("Trailing input after expression: " + malformed,
+                assertThrows(IllegalStateException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        AntlrExpressionParser.parseTree(malformed);
+                    }
+                }, malformed).getMessage(), malformed);
+        }
+        // ... and one it cannot start or finish at all stops the parse.
+        for (final String malformed : new String[] {"CASE WHEN 1 THEN", ")"}) {
+            assertThrows(ParseCancellationException.class, new Executable() {
                 @Override
                 public void execute() {
                     AntlrExpressionParser.parseTree(malformed);

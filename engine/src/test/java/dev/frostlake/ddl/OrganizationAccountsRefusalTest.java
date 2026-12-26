@@ -23,7 +23,7 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * SHOW ORGANIZATION ACCOUNTS is the organization's administrator's: any other role is refused as an operation on the
- * account's own system, naming no privilege, with a LIKE as without one; the administrator reads SHOW ACCOUNTS's
+ * account's own system, naming the MANAGE ACCOUNTS it lacks, with a LIKE as without one; the administrator reads SHOW ACCOUNTS's
  * columns and no row, as only the organization account lists any and this account is not it (live-verified).
  */
 public class OrganizationAccountsRefusalTest extends MeasuredCellsTestSupport {
@@ -34,9 +34,11 @@ public class OrganizationAccountsRefusalTest extends MeasuredCellsTestSupport {
         engine.execute("ALTER SESSION SET USE_CACHED_RESULT = FALSE");
         assertCells(new String[][] {
             {"SHOW ORGANIZATION ACCOUNTS",
-                "REFUSED SQL access control error: | Insufficient privileges to operate on  'SYSTEM'."},
+                "REFUSED SQL access control error: | Insufficient privileges to operate on  'SYSTEM'."
+                    + " Your primary role <ROLE> must have MANAGE ACCOUNTS granted on ACCOUNT <ACCOUNT>."},
             {"SHOW ORGANIZATION ACCOUNTS LIKE 'X%'",
-                "REFUSED SQL access control error: | Insufficient privileges to operate on  'SYSTEM'."},
+                "REFUSED SQL access control error: | Insufficient privileges to operate on  'SYSTEM'."
+                    + " Your primary role <ROLE> must have MANAGE ACCOUNTS granted on ACCOUNT <ACCOUNT>."},
         });
     }
 

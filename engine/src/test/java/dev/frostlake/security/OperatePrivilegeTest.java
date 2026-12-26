@@ -127,17 +127,16 @@ public class OperatePrivilegeTest extends BaseDatabaseTest {
             engine.execute("ALTER DYNAMIC TABLE op_dt SUSPEND");
             engine.execute("ALTER DYNAMIC TABLE op_dt RESUME");
             engine.execute("ALTER DYNAMIC TABLE op_dt SET TARGET_LAG = '5 minutes'");
-            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic_table 'OP_DT'. "
-                + "Your primary role OP_R must have MODIFY granted on DYNAMIC TABLE TEST_DB.TEST_SCHEMA.OP_DT.",
+            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic table 'OP_DT'. "
+                + "Your primary role OP_R must have MODIFY granted on TABLE TEST_DB.TEST_SCHEMA.OP_DT.",
                 refusal("ALTER DYNAMIC TABLE op_dt SET COMMENT = 'x'"));
-            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic_table 'OP_DT'. "
-                + "Your primary role OP_R must have OWNERSHIP granted on DYNAMIC TABLE TEST_DB.TEST_SCHEMA.OP_DT.",
+            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic table 'OP_DT'. "
+                + "Your primary role OP_R must have OWNERSHIP granted on TABLE TEST_DB.TEST_SCHEMA.OP_DT.",
                 refusal("ALTER DYNAMIC TABLE op_dt RENAME TO op_dt2"));
-            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic_table 'OP_SEL'. "
-                + "Your primary role OP_R must have OPERATE granted on DYNAMIC TABLE TEST_DB.TEST_SCHEMA.OP_SEL.",
+            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic table 'OP_SEL'.",
                 refusal("ALTER DYNAMIC TABLE op_sel REFRESH"));
-            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic_table 'OP_SEL'. "
-                + "Your primary role OP_R must have OPERATE granted on DYNAMIC TABLE TEST_DB.TEST_SCHEMA.OP_SEL.",
+            assertEquals("SQL access control error:\nInsufficient privileges to operate on dynamic table 'OP_SEL'. "
+                + "Your primary role OP_R must have OPERATE granted on TABLE TEST_DB.TEST_SCHEMA.OP_SEL.",
                 refusal("ALTER DYNAMIC TABLE op_sel SUSPEND"));
         } finally {
             asOpener();

@@ -65,10 +65,15 @@ public class VectorTruncTest extends BaseVectorFunctionTest {
     public void dimensionBeyondTheVectorIsRejected() {
         // Live: "Requested truncation dimension 4 for VECTOR_TRUNC should be less than or equal to the
         // dimension of the provided vector (3)."
-        assertRejected("SELECT VECTOR_TRUNC(" + V123 + ", 4)");
-        assertRejected("SELECT VECTOR_TRUNCATE(" + V123 + ", 9)");
-        // A negative dimension also fails on the account (there it surfaces as an internal error).
-        assertRejected("SELECT VECTOR_TRUNC(" + V123 + ", -1)");
+        assertRejected("SQL compilation error: error line 1 at position 46\nRequested truncation dimension 4 for VECTOR_TRUNC should be less than or equal to the dimension of the provided vector (3).",
+            "SELECT VECTOR_TRUNC(" + V123 + ", 4)");
+        assertRejected("SQL compilation error: error line 1 at position 49\nRequested truncation dimension 9 for VECTOR_TRUNCATE should be less than or equal to the dimension of the provided vector (3).",
+            "SELECT VECTOR_TRUNCATE(" + V123 + ", 9)");
+        // A dimension below zero is refused too (live answers an internal error here).
+        if (!isLiveSnowflake()) {
+            assertRejected("Requested truncation dimension -1 for VECTOR_TRUNC should be greater than or equal to 0.",
+                "SELECT VECTOR_TRUNC(" + V123 + ", -1)");
+        }
     }
 
     @Test
@@ -77,16 +82,22 @@ public class VectorTruncTest extends BaseVectorFunctionTest {
         engine.execute("INSERT INTO trunc_rows SELECT 2, " + V123);
         // Live: "argument … to function VECTOR_TRUNC needs to be constant" for a column reference, an
         // arithmetic expression, a non-integral literal and NULL.
-        assertRejected("SELECT VECTOR_TRUNC(v, n) FROM trunc_rows");
-        assertRejected("SELECT VECTOR_TRUNC(" + V123 + ", 1+1)");
-        assertRejected("SELECT VECTOR_TRUNC(" + V123 + ", 2.5)");
-        assertRejected("SELECT VECTOR_TRUNC(" + V123 + ", NULL)");
+        assertRejected("SQL compilation error:\nargument 2 to function VECTOR_TRUNC needs to be constant, found 'TRUNC_ROWS.N'",
+            "SELECT VECTOR_TRUNC(v, n) FROM trunc_rows");
+        assertRejected("SQL compilation error:\nargument 1 to function VECTOR_TRUNC needs to be constant, found '1 + 1'",
+            "SELECT VECTOR_TRUNC(" + V123 + ", 1+1)");
+        assertRejected("SQL compilation error:\nargument 1 to function VECTOR_TRUNC needs to be constant, found 'CAST(2.5 AS NUMBER(9,0))'",
+            "SELECT VECTOR_TRUNC(" + V123 + ", 2.5)");
+        assertRejected("SQL compilation error:\nargument 1 to function VECTOR_TRUNC needs to be constant, found 'SYSTEM$NULL_TO_FIXED(null)'",
+            "SELECT VECTOR_TRUNC(" + V123 + ", NULL)");
     }
 
     @Test
     public void nonVectorFirstArgumentIsRejected() {
         // Live: "Invalid argument types for function 'VECTOR_TRUNC': (ARRAY, NUMBER(1,0))"
-        assertRejected("SELECT VECTOR_TRUNC([1,2,3], 2)");
-        assertRejected("SELECT VECTOR_TRUNC(NULL, 2)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_TRUNC': (ARRAY, NUMBER(1,0))",
+            "SELECT VECTOR_TRUNC([1,2,3], 2)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_TRUNC': (NULL, NUMBER(1,0))",
+            "SELECT VECTOR_TRUNC(NULL, 2)");
     }
 }

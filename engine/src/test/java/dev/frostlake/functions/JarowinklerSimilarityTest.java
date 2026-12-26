@@ -203,4 +203,25 @@ public class JarowinklerSimilarityTest extends BaseDatabaseTest {
         assertEquals(100L, num("SELECT JAROWINKLER_SIMILARITY(TRUE, 'TRUE')"));
         assertEquals("NUMBER(4,0)[SB2]", String.valueOf(scalar("SELECT SYSTEM$TYPEOF(JAROWINKLER_SIMILARITY('a', 'b'))")));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [JAROWINKLER_SIMILARITY('a')], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT JAROWINKLER_SIMILARITY('a')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [JAROWINKLER_SIMILARITY('a', 'b', 'c')] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT JAROWINKLER_SIMILARITY('a', 'b', 'c')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'JAROWINKLER_SIMILARITY': (ARRAY, VARCHAR(1))",
+            StatementAnswers.refusalOf(engine, "SELECT JAROWINKLER_SIMILARITY([1], 'b')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'JAROWINKLER_SIMILARITY': (VARCHAR(1), OBJECT)",
+            StatementAnswers.refusalOf(engine, "SELECT JAROWINKLER_SIMILARITY('a', {'a':1})"));
+    }
 }

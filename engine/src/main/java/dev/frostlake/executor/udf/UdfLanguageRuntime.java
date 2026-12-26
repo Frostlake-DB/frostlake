@@ -116,4 +116,13 @@ public interface UdfLanguageRuntime {
      */
     default void statementEnded() {
     }
+
+    /**
+     * A block on this thread is between two of its statements: a runtime that lends each statement something
+     * other statements wait for - an interpreter - may take it back here, where no routine of the block's is
+     * running on it, rather than keep it to the end of the outermost statement. Whatever the runtime shares
+     * between calls is put back first, as {@link #statementEnded} puts it back. The default is a no-op.
+     */
+    default void betweenStatements() {
+    }
 }

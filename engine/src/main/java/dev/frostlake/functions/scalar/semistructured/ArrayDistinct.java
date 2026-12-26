@@ -19,6 +19,7 @@ package dev.frostlake.functions.scalar.semistructured;
 import dev.frostlake.functions.ArrayArgumentKind;
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
+import dev.frostlake.functions.scalar.ArrayElementBag;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.values.VariantUndefined;
@@ -26,9 +27,7 @@ import dev.frostlake.values.VariantValue;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.node.ArrayNode;
 
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
 /** ARRAY_DISTINCT(array) — removes duplicate elements. */
 public class ArrayDistinct extends BuiltInFunction {
@@ -44,7 +43,10 @@ public class ArrayDistinct extends BuiltInFunction {
         // order but the `undefined` moves LAST — ARRAY_DISTINCT(ARRAY_CONSTRUCT(NULL,1,1)) is [1,undefined],
         // ARRAY_DISTINCT(ARRAY_CONSTRUCT(NULL,2,NULL,1)) is [2,1,undefined]. A JSON null keeps its
         // first-occurrence position throughout (ARRAY_DISTINCT of [null,1,null,2] is [null,1,2]).
-        final Set<String> seen = new LinkedHashSet<>();
+        // An element is a duplicate when it matches ANY earlier element, kept or dropped (see ArrayElementBag):
+        // ARRAY_DISTINCT([9007199254740992, 9007199254740993::DOUBLE, 9007199254740993]) is
+        // [9007199254740992], the last integer matching the double before it.
+        final ArrayElementBag seen = new ArrayElementBag();
         final ArrayNode values = ArrayFunctionHelper.MAPPER.createArrayNode();
         boolean anyUndefined = false;
         for (final JsonNode el : src) {
@@ -52,7 +54,10 @@ public class ArrayDistinct extends BuiltInFunction {
                 anyUndefined = true;
                 continue;
             }
-            if (seen.add(ArrayFunctionHelper.elementKey(el))) values.add(el);
+            if (!seen.contains(el)) {
+                values.add(el);
+            }
+            seen.add(el);
         }
         final int distinctSize = values.size() + (anyUndefined ? 1 : 0);
         if (distinctSize == src.size()) {

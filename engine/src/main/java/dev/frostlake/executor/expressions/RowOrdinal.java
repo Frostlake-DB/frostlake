@@ -42,7 +42,18 @@ import java.util.Map;
  */
 public final class RowOrdinal {
 
-    private static final ThreadLocal<Long> CURRENT = new ThreadLocal<Long>();
+    /**
+     * One cell for each thread, emptied rather than removed: this runs for every row of every operator. The cell
+     * holds the ordinal as the number it is, whether one is set, and the object an ordinal was last handed back or
+     * put back as: noting a row makes no object, and an ordinal a nested evaluation displaces for each of its rows -
+     * the row of the query around a subquery - is made an object once.
+     */
+    private static final ThreadLocal<RowOrdinalCell> CURRENT = new ThreadLocal<RowOrdinalCell>() {
+        @Override
+        protected RowOrdinalCell initialValue() {
+            return new RowOrdinalCell();
+        }
+    };
     private static final ThreadLocal<Map<Row, Long>> SCAN = new ThreadLocal<Map<Row, Long>>();
 
     private RowOrdinal() {
@@ -53,24 +64,28 @@ public final class RowOrdinal {
      * evaluation — a scalar subquery runs its own operators mid-row — can put it back.
      */
     public static Long begin(final long ordinal) {
-        final Long previous = CURRENT.get();
-        CURRENT.set(Long.valueOf(ordinal));
-        return previous;
+        return CURRENT.get().begin(ordinal);
+    }
+
+    /**
+     * This thread's cell, for an operator that notes every row it reads: taken once, it is asked to
+     * {@link RowOrdinalCell#begin} and {@link RowOrdinalCell#end} each row as {@link #begin} and {@link #end} do,
+     * without looking the thread up for each.
+     *
+     * @return the cell of the thread that asks
+     */
+    public static RowOrdinalCell cell() {
+        return CURRENT.get();
     }
 
     /** Put back whatever {@link #begin} displaced; null clears. */
     public static void end(final Long previous) {
-        if (previous == null) {
-            CURRENT.remove();
-        } else {
-            CURRENT.set(previous);
-        }
+        CURRENT.get().end(previous);
     }
 
     /** The current row's 0-based ordinal, or 0 when nothing has set one. */
     public static long current() {
-        final Long ordinal = CURRENT.get();
-        return ordinal == null ? 0L : ordinal.longValue();
+        return CURRENT.get().current();
     }
 
     /**

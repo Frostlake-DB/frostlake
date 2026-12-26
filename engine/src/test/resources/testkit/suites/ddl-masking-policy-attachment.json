@@ -15,7 +15,7 @@
       {"sql": "CREATE TABLE mask_t (a VARCHAR WITH MASKING POLICY mp1, b VARCHAR, n NUMBER)"},
       {"sql": "DESCRIBE TABLE mask_t"},
       {"sql": "SELECT \"name\", \"policy name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" IN ('B', 'N') ORDER BY \"name\"",
-       "expect": {"rows": [["B", "NULL"], ["N", "NULL"]], "ordered": true}}
+       "expect": {"rows": [["B", null], ["N", null]], "ordered": true}}
     ]},
     {"name": "the-alter-form-fills-the-same-cell", "steps": [
       {"sql": "CREATE MASKING POLICY mp1 AS (v VARCHAR) RETURNS VARCHAR -> '***'"},
@@ -31,7 +31,7 @@
       {"sql": "ALTER TABLE mask_t ALTER COLUMN a UNSET MASKING POLICY"},
       {"sql": "DESCRIBE TABLE mask_t"},
       {"sql": "SELECT \"policy name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'A'",
-       "expect": {"value": "NULL"}}
+       "expect": {"value": null}}
     ]},
     {"name": "a-policy-from-another-schema-keeps-its-own-path", "steps": [
       {"sql": "CREATE MASKING POLICY mp1 AS (v VARCHAR) RETURNS VARCHAR -> '***'"},
@@ -90,7 +90,9 @@
       {"sql": "CREATE TABLE typ_t3 (s20 VARCHAR(20), m NUMBER(10,2))"},
       {"sql": "CREATE MASKING POLICY mp_n AS (v NUMBER) RETURNS NUMBER -> NULL"},
       {"sql": "ALTER TABLE typ_t3 ALTER COLUMN s20 SET MASKING POLICY mp1"},
-      {"sql": "ALTER TABLE typ_t3 ALTER COLUMN m SET MASKING POLICY mp_n"}
+      {"sql": "ALTER TABLE typ_t3 ALTER COLUMN m SET MASKING POLICY mp_n"},
+      {"sql": "INSERT INTO typ_t3 VALUES ('plain', 1.5)"},
+      {"sql": "SELECT s20, m FROM typ_t3", "expect": {"rows": [["***", null]]}}
     ]},
     {"name": "the-column-definition-makes-the-same-check", "steps": [
       {"sql": "CREATE MASKING POLICY mp1 AS (v VARCHAR) RETURNS VARCHAR -> '***'"},
@@ -123,7 +125,7 @@
       {"sql": "ALTER TABLE mask_t ALTER COLUMN n UNSET MASKING POLICY"},
       {"sql": "DESCRIBE TABLE mask_t"},
       {"sql": "SELECT \"policy name\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"name\" = 'N'",
-       "expect": {"value": "NULL"}}
+       "expect": {"value": null}}
     ]},
     {"name": "an-unknown-column-is-refused-at-its-own-position", "steps": [
       {"sql": "CREATE MASKING POLICY mp1 AS (v VARCHAR) RETURNS VARCHAR -> '***'"},

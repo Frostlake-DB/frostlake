@@ -328,12 +328,12 @@ public class CopyLoadStatusTest {
     public void abortStatementProducesNoResultAtAll() throws IOException {
         stage("bad.csv", ALL_BAD_ROWS);
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value 'BAD1' is not recognized\n  File 'bad.csv', line 2, character 1\n  Row 1, column \"T\"[\"ID\":1]\n  If you would like to continue loading when an error is encountered, use other values such as 'SKIP_FILE' or 'CONTINUE' for the ON_ERROR option. For more information on loading options, please run 'info loading_data' in a SQL client.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 copy("");
             }
-        });
+        }).getMessage());
         assertEquals(0, count());
     }
 
@@ -403,18 +403,18 @@ public class CopyLoadStatusTest {
     public void aBareErrorCountIsRejected() throws IOException {
         stage("good.csv", TWO_GOOD_ROWS);
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\ninvalid value [2] for parameter 'ON_ERROR'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 copy("ON_ERROR = 2");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\ninvalid value ['2'] for parameter 'ON_ERROR'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 copy("ON_ERROR = '2'");
             }
-        });
+        }).getMessage());
     }
 
     private void deleteRecursively(final File file) {

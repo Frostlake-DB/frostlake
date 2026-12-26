@@ -16,11 +16,13 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.executor.ConditionalDdlOutcome;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.udf.HostLockdown;
 import dev.frostlake.executor.udf.JavaPackages;
 import dev.frostlake.executor.udf.JavaScriptIdentifiers;
@@ -41,6 +43,7 @@ import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.UdfLanguage;
 import dev.frostlake.metastore.model.Volatility;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.DateTimeType;
@@ -165,12 +168,16 @@ public class CreateRoutineHandler implements CommandHandler {
         final List<Parameter> parameters = untyped ? null : parseParameters(ctx);
         if (!untyped) {
             schema.requireNotHeldByOtherKind(true, functionName, parameters);
+            if (!orReplace) {
+                queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
+            }
             DDLCommandHandler.refuseTakenName(!orReplace, schema.hasFunctionSignature(functionName, parameters),
                 parts);
         }
         ddl.checkCreatePrivilege(Privilege.CREATE_FUNCTION, schema);
         if (orReplace && !untyped) {
-            queryExecutor.requireFunctionOwnership(schema, functionName, parameterTypes(parameters));
+            queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
+            queryExecutor.requireFunctionOwnership(schema, functionName, parameterTypes(parameters), true);
         }
         FrostlakeParser.QualifiedNameContext integration = null;
         String nullHandling = "CALLED ON NULL INPUT";
@@ -268,6 +275,9 @@ public class CreateRoutineHandler implements CommandHandler {
         // CREATE over an overload of the signature is refused for the name as the statement wrote it: both before
         // the privilege to create a function is asked (live-verified).
         schema.requireNotHeldByOtherKind(true, functionName, parameters);
+        if (!orReplace && !ifNotExists && !TemporaryObjectStatements.isTemporary(ctx)) {
+            queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
+        }
         DDLCommandHandler.refuseTakenName(!orReplace && !ifNotExists,
             schema.hasFunctionSignature(functionName, parameters, TemporaryObjectStatements.isTemporary(ctx)), parts);
         // A temporary function needs no privilege on the schema it is named in (live-verified).
@@ -275,9 +285,10 @@ public class CreateRoutineHandler implements CommandHandler {
             schema.requireCreatable(Privilege.CREATE_FUNCTION);
         } else {
             ddl.checkCreatePrivilege(Privilege.CREATE_FUNCTION, schema);
+            queryExecutor.refuseHiddenFunction(schema, functionName, parameters);
         }
         if (orReplace) {
-            queryExecutor.requireFunctionOwnership(schema, functionName, argumentTypes);
+            queryExecutor.requireFunctionOwnership(schema, functionName, argumentTypes, true);
         }
         // An overload that an existing one would compete with for some call is refused, with OR REPLACE and with
         // IF NOT EXISTS too: neither names the overload it competes with (live-verified).
@@ -400,7 +411,7 @@ public class CreateRoutineHandler implements CommandHandler {
                     endpoint = opt.identifier() != null ? SqlIdentifiers.canonical(opt.identifier())
                         : ddl.extractStringLiteral(opt.STRING_LITERAL());
                 } else if (opt.MAX_BATCH_ROWS() != null) {
-                    maxBatchRows = Long.valueOf(opt.INTEGER_LITERAL().getText());
+                    maxBatchRows = WrittenInteger.longOfParameter(opt.INTEGER_LITERAL().getText(), "MAX_BATCH_ROWS");
                 }
             }
             ServiceFunctions.requireComplete(service, endpoint, body);
@@ -418,7 +429,7 @@ public class CreateRoutineHandler implements CommandHandler {
                     isTableFunction, returnType, parameters, body, compiledIn);
                 if (isTableFunction && "SQL".equals(language)) {
                     SqlTableFunctionReturnTypes.check(queryExecutor, functionName, declaredColumnNames(ctx),
-                        parameterTypes(returnColumns), body, compiledIn);
+                        parameterTypes(returnColumns), body, compiledIn, parameters);
                 }
             }
 
@@ -595,6 +606,9 @@ public class CreateRoutineHandler implements CommandHandler {
     }
 
     public Object handleCreateProcedure(final FrostlakeParser.CreateStatementContext ctx, final boolean ifNotExists) {
+        // Where the statement shares the engine until it stores its procedure (see ScriptedStep#PUBLISHES), a
+        // body written in SQL is compiled here, the catalog held still, and the database taken alone after it.
+        final boolean compiledAhead = bodyCompiledAhead(ctx);
         final String qualifiedName = queryExecutor.createdObjectName(ctx);
         final String[] parts = queryExecutor.createdNameParts(ctx);
         final boolean orReplace = ctx.or_replace() != null;
@@ -625,6 +639,9 @@ public class CreateRoutineHandler implements CommandHandler {
         // As for a function: a function of this name and signature holds it, and a plain CREATE over an overload
         // of the signature is refused for the name, both before the privilege is asked.
         schema.requireNotHeldByOtherKind(false, procedureName, parameters);
+        if (!orReplace && !ifNotExists && !TemporaryObjectStatements.isTemporary(ctx)) {
+            queryExecutor.refuseHiddenProcedure(schema, procedureName, parameters);
+        }
         DDLCommandHandler.refuseTakenName(!orReplace && !ifNotExists,
             schema.hasProcedureSignature(procedureName, parameters, TemporaryObjectStatements.isTemporary(ctx)),
             parts);
@@ -632,9 +649,10 @@ public class CreateRoutineHandler implements CommandHandler {
             schema.requireCreatable(Privilege.CREATE_PROCEDURE);
         } else {
             ddl.checkCreatePrivilege(Privilege.CREATE_PROCEDURE, schema);
+            queryExecutor.refuseHiddenProcedure(schema, procedureName, parameters);
         }
         if (orReplace) {
-            queryExecutor.requireProcedureOwnership(schema, procedureName, argumentTypes);
+            queryExecutor.requireProcedureOwnership(schema, procedureName, argumentTypes, true);
         }
         // As for a function: an overload that would compete with an existing one is refused.
         schema.requireUnambiguousProcedure(procedureName, parameters);
@@ -643,7 +661,8 @@ public class CreateRoutineHandler implements CommandHandler {
         // Deliberately OUTSIDE the try below — a compilation error is not an "already exists" condition and must
         // never be swallowed by IF NOT EXISTS.
         final RoutineEnvironment environment = checkedProcedureEnvironment(ctx, procedureLanguage, procedureName,
-            parameters, environments, orReplace ? replacedProcedurePath(schema, procedureName, argumentTypes) : null);
+            parameters, environments, orReplace ? replacedProcedurePath(schema, procedureName, argumentTypes) : null,
+            compiledAhead);
 
         try {
             final Procedure procedure = builtProcedure(ctx, procedureLanguage, procedureName, parameters, environment);
@@ -694,6 +713,40 @@ public class CreateRoutineHandler implements CommandHandler {
     }
 
     /**
+     * Compiles a procedure's SQL body before the statement takes what it stores the procedure under: the statement
+     * reads as a query does until then, so other sessions' statements wait for it only while the procedure is
+     * stored. The body stands compiled where no request was given the catalog to change between the compiling and
+     * the taking; where one was, or the body is refused, the statement compiles it where it always did, holding
+     * its database, and answers from there.
+     *
+     * @param ctx the statement
+     * @return true where the body is compiled and what it was compiled against is what the catalog holds still
+     */
+    private boolean bodyCompiledAhead(final FrostlakeParser.CreateStatementContext ctx) {
+        if (!ScriptedRequest.publishes()) {
+            return false;
+        }
+        final long before = CatalogReadings.changesSeen();
+        boolean compiled = false;
+        if (before >= 0 && ctx.bodyDefinition() != null) {
+            try {
+                final UdfLanguage language = functionLanguage(ctx);
+                if (language == UdfLanguage.SQL) {
+                    RoutineBodyCompiler.compileProcedureBody(queryExecutor, language,
+                        ddl.extractBodyDefinition(ctx.bodyDefinition()), parameterNames(ctx.parameterList()));
+                    compiled = true;
+                }
+            } catch (final RuntimeException refused) {
+                // The statement answers for it where it compiles the body itself.
+                compiled = false;
+            }
+        }
+        ScriptedRequest.publish(false, catalog.getCurrentDatabase());
+        // Taking the database gave the catalog to this request once: any other count is another request's.
+        return compiled && CatalogReadings.changesSeen() == before + 1;
+    }
+
+    /**
      * The procedure a CALL defines for itself, judged and compiled as CREATE PROCEDURE judges and compiles one, and
      * kept by no schema: it takes no privilege to create, and runs with the rights of the role that calls it
      * (Snowflake's CALL with an anonymous procedure).
@@ -717,7 +770,7 @@ public class CreateRoutineHandler implements CommandHandler {
         }
         final List<Parameter> parameters = parseParameters(ctx);
         final RoutineEnvironment environment = checkedProcedureEnvironment(ctx, procedureLanguage, procedureName,
-            parameters, new RoutineEnvironments(catalog, queryExecutor), null);
+            parameters, new RoutineEnvironments(catalog, queryExecutor), null, false);
         final Procedure procedure = builtProcedure(ctx, procedureLanguage, procedureName, parameters, environment);
         procedure.setExecuteAs("CALLER");
         return procedure;
@@ -732,7 +785,8 @@ public class CreateRoutineHandler implements CommandHandler {
                                                            final String procedureName,
                                                            final List<Parameter> parameters,
                                                            final RoutineEnvironments environments,
-                                                           final String replacedPath) {
+                                                           final String replacedPath,
+                                                           final boolean compiledAhead) {
         validateRoutineProperties(procedureLanguage.name(), functionRuntimeVersion(ctx), functionHandler(ctx),
             functionImports(ctx), hasImportsOption(ctx), hasPackagesOption(ctx));
         if (procedureLanguage == UdfLanguage.JAVA) {
@@ -749,9 +803,11 @@ public class CreateRoutineHandler implements CommandHandler {
 
         // Compile the body first, as Snowflake does: a LANGUAGE SQL procedure whose body is not a scripting
         // block is rejected at CREATE time.
-        RoutineBodyCompiler.compileProcedureBody(queryExecutor, procedureLanguage,
-            ctx.bodyDefinition() != null ? ddl.extractBodyDefinition(ctx.bodyDefinition()) : null,
-            parameterNames(ctx.parameterList()));
+        if (!compiledAhead) {
+            RoutineBodyCompiler.compileProcedureBody(queryExecutor, procedureLanguage,
+                ctx.bodyDefinition() != null ? ddl.extractBodyDefinition(ctx.bodyDefinition()) : null,
+                parameterNames(ctx.parameterList()));
+        }
         return environment;
     }
 

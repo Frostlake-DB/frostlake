@@ -133,4 +133,19 @@ public class WarehouseUnsetTest extends BaseDatabaseTest {
         engine.execute("ALTER WAREHOUSE " + WAREHOUSE + " UNSET MAX_CLUSTER_COUNT, MIN_CLUSTER_COUNT, SCALING_POLICY");
         engine.execute("ALTER WAREHOUSE " + WAREHOUSE + " UNSET RESOURCE_MONITOR");
     }
+
+    @Test
+    public void aClusterCountGoesBackToOneAndLeavesTheOtherAlone() {
+        engine.execute("ALTER WAREHOUSE " + WAREHOUSE + " SET MAX_CLUSTER_COUNT = 3");
+        assertEquals("1", shown("min_cluster_count"));
+        assertEquals("3", shown("max_cluster_count"));
+        engine.execute("ALTER WAREHOUSE " + WAREHOUSE + " UNSET MAX_CLUSTER_COUNT");
+        assertEquals("1", shown("min_cluster_count"));
+        assertEquals("1", shown("max_cluster_count"));
+        engine.execute("ALTER WAREHOUSE " + WAREHOUSE + " SET MAX_CLUSTER_COUNT = 3 MIN_CLUSTER_COUNT = 2");
+        assertEquals("2", shown("min_cluster_count"));
+        engine.execute("ALTER WAREHOUSE " + WAREHOUSE + " UNSET MIN_CLUSTER_COUNT");
+        assertEquals("1", shown("min_cluster_count"));
+        assertEquals("3", shown("max_cluster_count"));
+    }
 }

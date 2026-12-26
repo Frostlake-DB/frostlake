@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.udf;
 
+import dev.frostlake.PeriodicJob;
 import dev.frostlake.executor.StatementCancellation;
 
 import java.util.Map;
@@ -75,14 +76,14 @@ public final class GuestWatch {
         final Object key = new Object();
         WATCHED.put(key, new GuestStop(token, stop));
         if (WATCHING.compareAndSet(false, true)) {
-            WATCHER.scheduleWithFixedDelay(new Runnable() {
+            WATCHER.scheduleWithFixedDelay(new PeriodicJob("The watch over the handlers' statements", new Runnable() {
                 @Override
                 public void run() {
                     for (final GuestStop guest : WATCHED.values()) {
                         guest.stopIfOver();
                     }
                 }
-            }, PERIOD_MILLIS, PERIOD_MILLIS, TimeUnit.MILLISECONDS);
+            }), PERIOD_MILLIS, PERIOD_MILLIS, TimeUnit.MILLISECONDS);
         }
         return key;
     }

@@ -428,4 +428,118 @@ public class GeoCoversAndZTest extends MeasuredCellsTestSupport {
                 "true"},
         });
     }
+
+    @Test
+    public void aGeographyOfMixedDimensionsIsRefusedOnceWritten() {
+        final String mixed = "TO_GEOGRAPHY('{\"type\":\"LineString\",\"coordinates\":[[1,2],[3,4,5]]}')";
+        final String four = "TO_GEOGRAPHY('{\"type\":\"Point\",\"coordinates\":[1,2,3,4]}')";
+        assertCells(new String[][] {
+            {"SELECT ST_NPOINTS(" + mixed + ")", "2"},
+            {"SELECT ST_ASWKT(" + mixed + ")", "REFUSED Error converting GeoJSON to WKT: GeoJSON::LineString: points in "
+                + "'coordinates' should have the same dimension."},
+            {"SELECT ST_ASWKB(" + mixed + ")", "REFUSED Error converting GeoJSON to WKB: GeoJSON::LineString: points in "
+                + "'coordinates' should have the same dimension."},
+            {"SELECT ST_ASWKT(" + four + ")", "REFUSED Error converting GeoJSON to WKT: GeoJSON::Point: 'coordinates' "
+                + "malformed. Point array should have at most 3 elements."},
+            {"SELECT ST_ASWKT(TO_GEOGRAPHY('{\"type\":\"Point\",\"coordinates\":[1,2,\"a\"]}'))",
+                "REFUSED Error converting GeoJSON to WKT: GeoJSON::Point: point coordinate is of non numeric type: "
+                    + "'TEXT'."},
+            {"SELECT ST_ASWKT(TO_GEOGRAPHY('{\"type\":\"Point\",\"coordinates\":[1,2,null]}'))",
+                "REFUSED Error converting GeoJSON to WKT: GeoJSON::Point: point coordinate is of non numeric type: "
+                    + "'NULL_VALUE'."},
+        });
+    }
+
+    @Test
+    public void aPointInsideAPolygonsEdgeBelongsToOneSide() {
+        final String square = "TO_GEOGRAPHY('POLYGON((0 0,10 0,10 10,0 10,0 0))')";
+        assertCells(new String[][] {
+            {"SELECT ST_COVERS(" + square + ", TO_GEOGRAPHY('POINT(10 5)'))", "true"},
+            {"SELECT ST_COVEREDBY(TO_GEOGRAPHY('POINT(0 5)'), " + square + ")", "false"},
+            {"SELECT ST_INTERSECTS(" + square + ", TO_GEOGRAPHY('POINT(5 0)'))", "false"},
+            {"SELECT ST_CONTAINS(" + square + ", TO_GEOGRAPHY('POINT(10 5)'))", "false"},
+        });
+    }
+
+    /** Of two squares sharing an edge exactly one holds a point of it, whichever way their rings run. */
+    @Test
+    public void neighboursShareNoPointOfTheirEdge() {
+        final String[] west = {"-10 0,0 0,0 10,-10 10,-10 0", "-10 0,-10 10,0 10,0 0,-10 0"};
+        final String[] east = {"0 0,10 0,10 10,0 10,0 0", "0 0,0 10,10 10,10 0,0 0"};
+        for (final String left : west) {
+            for (final String right : east) {
+                for (int latitude = 1; latitude < 10; latitude++) {
+                    final String point = "TO_GEOGRAPHY('POINT(0 " + latitude + ")')";
+                    assertEngineAnswer("1", "SELECT ST_COVERS(TO_GEOGRAPHY('POLYGON((" + left + "))'), " + point
+                        + ")::INT + ST_COVERS(TO_GEOGRAPHY('POLYGON((" + right + "))'), " + point + ")::INT");
+                }
+            }
+        }
+    }
+
+    @Test
+    public void polygonsOfOtherQuadrants() {
+        assertCells(new String[][] {
+            {"SELECT ST_COVERS(p, TO_GEOGRAPHY('POINT(0 5)')), ST_COVERS(p, "
+                + "TO_GEOGRAPHY('POINT(-5 0)')), ST_COVERS(p, TO_GEOGRAPHY('POINT(-10 5)')) FROM "
+                + "(SELECT TO_GEOGRAPHY('POLYGON((-10 0,0 0,0 10,-10 10,-10 0))') p)",
+                "true|false|true"},
+            {"SELECT ST_COVERS(p, TO_GEOGRAPHY('POINT(5 0)')), ST_COVERS(p, TO_GEOGRAPHY('POINT(0 "
+                + "-5)')), ST_COVERS(p, TO_GEOGRAPHY('POINT(10 -5)')) FROM (SELECT "
+                + "TO_GEOGRAPHY('POLYGON((0 -10,10 -10,10 0,0 0,0 -10))') p)",
+                "true|false|true"},
+            {"SELECT ST_COVERS(p, TO_GEOGRAPHY('POINT(4 5)')), ST_COVERS(p, TO_GEOGRAPHY('POINT(6 "
+                + "5)')), ST_COVERS(p, TO_GEOGRAPHY('POINT(4 4)')) FROM (SELECT "
+                + "TO_GEOGRAPHY('POLYGON((0 0,10 0,10 10,0 10,0 0),(4 4,6 4,6 6,4 6,4 4))') p)",
+                "true|true|true"},
+        });
+    }
+
+    @Test
+    public void aLineOrAMultipointThatMeetsAnEdge() {
+        assertCells(new String[][] {
+            {"SELECT ST_COVERS(p, TO_GEOGRAPHY('LINESTRING(10 5,5 5)')), ST_COVERS(p, "
+                + "TO_GEOGRAPHY('MULTIPOINT((10 5),(5 5))')), ST_COVERS(p, TO_GEOGRAPHY('MULTIPOINT((0 "
+                + "5),(5 5))')) FROM (SELECT TO_GEOGRAPHY('POLYGON((0 0,10 0,10 10,0 10,0 0))') p)",
+                "true|true|false"},
+            {"SELECT ST_INTERSECTS(p, TO_GEOGRAPHY('LINESTRING(0 5,-5 5)')), ST_INTERSECTS(p, "
+                + "TO_GEOGRAPHY('LINESTRING(10 5,15 5)')), ST_DISTANCE(p, TO_GEOGRAPHY('POINT(5 0)')) "
+                + "FROM (SELECT TO_GEOGRAPHY('POLYGON((0 0,10 0,10 10,0 10,0 0))') p)",
+                "false|true|0.0"},
+        });
+    }
+
+    @Test
+    public void aPolygonAlongAnEdge() {
+        assertCells(new String[][] {
+            {"SELECT ST_COVERS(p, TO_GEOGRAPHY('POLYGON((10 2,10 5,5 5,10 2))')), "
+                + "ST_INTERSECTS(p, TO_GEOGRAPHY('POLYGON((0 2,0 5,-5 5,0 2))')) FROM (SELECT "
+                + "TO_GEOGRAPHY('POLYGON((0 0,10 0,10 10,0 10,0 0))') p)",
+                "false|false"},
+            {"SELECT ST_INTERSECTS(TO_GEOGRAPHY('POLYGON((0 0,10 0,10 10,0 10,0 0))'), "
+                + "TO_GEOGRAPHY('POLYGON((5 5,15 5,15 15,5 15,5 5))'))",
+                "true", ENGINE_ONLY},
+            {"SELECT ST_INTERSECTS(TO_GEOGRAPHY('POLYGON((0 4,10 4,10 5,0 5,0 4))'), "
+                + "TO_GEOGRAPHY('POLYGON((4 0,5 0,5 10,4 10,4 0))'))",
+                "true", ENGINE_ONLY},
+            {"SELECT ST_INTERSECTS(TO_GEOGRAPHY('POLYGON((0 0,10 0,10 10,0 10,0 0))'), "
+                + "TO_GEOGRAPHY('POLYGON((10 0,20 0,20 10,10 10,10 0))'))",
+                "true", ENGINE_ONLY},
+        });
+    }
+
+    @Test
+    public void argumentsOfOtherTypes() {
+        assertCells(new String[][] {
+            {"SELECT ST_COVERS(TO_GEOGRAPHY('POINT(1 1)'), 'POINT(1 1)')",
+                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types "
+                + "for function 'ST_COVERS': (GEOGRAPHY, VARCHAR(10))"},
+            {"SELECT ST_DWITHIN(TO_GEOGRAPHY('POINT(1 1)'), TO_GEOGRAPHY('POINT(1 1)'))",
+                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types "
+                + "for function 'ST_DWITHIN': (GEOGRAPHY, GEOGRAPHY)"},
+            {"SELECT ST_DISTANCE('POINT(1 1)', 'POINT(1 1)')",
+                "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types "
+                + "for function 'ST_DISTANCE': (VARCHAR(10), VARCHAR(10))"},
+        });
+    }
 }

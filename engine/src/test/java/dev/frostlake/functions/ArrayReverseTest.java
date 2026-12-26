@@ -43,4 +43,25 @@ public class ArrayReverseTest extends BaseDatabaseTest {
     public void nullInputIsNull() {
         assertNull(scalar("SELECT ARRAY_REVERSE(NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ARRAY_REVERSE()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_REVERSE()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ARRAY_REVERSE(ARRAY_CONSTRUCT(1), ARRAY_CONSTRUCT(2))] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_REVERSE([1], [2])"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_REVERSE': (NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_REVERSE(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ARRAY_REVERSE': (VARCHAR(1))",
+            StatementAnswers.refusalOf(engine, "SELECT ARRAY_REVERSE('a')"));
+    }
 }

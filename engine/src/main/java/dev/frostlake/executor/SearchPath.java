@@ -20,6 +20,7 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.Schema;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Locale;
 
@@ -38,6 +39,9 @@ public final class SearchPath {
 
     /** The path of a session that sets none. */
     public static final String DEFAULT = "$current, $public";
+
+    /** The entries of {@link #DEFAULT}, read once: a function's name is looked up along the path for every call. */
+    private static final List<String> DEFAULT_ENTRIES = Collections.unmodifiableList(read(DEFAULT));
 
     private SearchPath() {
     }
@@ -109,6 +113,10 @@ public final class SearchPath {
 
     /** The comma-separated entries of a search path, trimmed; a comma inside double quotes separates nothing. */
     private static List<String> entries(final String searchPath) {
+        return DEFAULT.equals(searchPath) ? DEFAULT_ENTRIES : read(searchPath);
+    }
+
+    private static List<String> read(final String searchPath) {
         final List<String> entries = new ArrayList<>();
         final StringBuilder entry = new StringBuilder();
         boolean quoted = false;

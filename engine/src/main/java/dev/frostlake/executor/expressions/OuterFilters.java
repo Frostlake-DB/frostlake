@@ -30,9 +30,23 @@ import java.util.List;
  */
 public final class OuterFilters {
 
-    private static final ThreadLocal<Expression> CURRENT = new ThreadLocal<Expression>();
+    /** One cell for each thread, emptied rather than removed: a filter names its condition for every row. */
+    private static final ThreadLocal<Expression[]> CURRENT = new ThreadLocal<Expression[]>() {
+        @Override
+        protected Expression[] initialValue() {
+            return new Expression[1];
+        }
+    };
     /** The WHERE of the query whose select list is computing, as a one-element list holding null for none. */
     private static final ThreadLocal<List<Expression>> SELECTED = new ThreadLocal<List<Expression>>();
+
+    /** One cell for each thread: whether the items of an aggregating query are computing on it. */
+    private static final ThreadLocal<boolean[]> AGGREGATING = new ThreadLocal<boolean[]>() {
+        @Override
+        protected boolean[] initialValue() {
+            return new boolean[1];
+        }
+    };
 
     private OuterFilters() {
     }
@@ -44,8 +58,9 @@ public final class OuterFilters {
      * @return the condition named before it, to give back to {@link #end}
      */
     public static Expression begin(final Expression condition) {
-        final Expression displaced = CURRENT.get();
-        CURRENT.set(condition);
+        final Expression[] cell = CURRENT.get();
+        final Expression displaced = cell[0];
+        cell[0] = condition;
         return displaced;
     }
 
@@ -55,16 +70,12 @@ public final class OuterFilters {
      * @param displaced what {@link #begin} answered
      */
     public static void end(final Expression displaced) {
-        if (displaced == null) {
-            CURRENT.remove();
-        } else {
-            CURRENT.set(displaced);
-        }
+        CURRENT.get()[0] = displaced;
     }
 
     /** @return the condition the innermost filter on this thread is evaluating, or null outside any */
     static Expression current() {
-        return CURRENT.get();
+        return CURRENT.get()[0];
     }
 
     /**
@@ -74,10 +85,28 @@ public final class OuterFilters {
      * @return what was named before, to give back to {@link #endSelectList}
      */
     public static Object[] beginSelectList(final Expression where) {
-        final Object[] displaced = {CURRENT.get(), SELECTED.get()};
-        CURRENT.remove();
+        final Object[] displaced = {CURRENT.get()[0], SELECTED.get(), Boolean.valueOf(AGGREGATING.get()[0])};
+        AGGREGATING.get()[0] = false;
+        CURRENT.get()[0] = null;
         SELECTED.set(Collections.singletonList(where));
         return displaced;
+    }
+
+    /**
+     * Notes that an aggregating query's items are computing, no filter being evaluated and no select list computed
+     * row by row meanwhile.
+     *
+     * @return what was named before, to give back to {@link #endSelectList}
+     */
+    public static Object[] beginAggregates() {
+        final Object[] displaced = beginSubquery();
+        AGGREGATING.get()[0] = true;
+        return displaced;
+    }
+
+    /** @return whether the items of an aggregating query are computing on this thread */
+    static boolean aggregating() {
+        return AGGREGATING.get()[0];
     }
 
     /**
@@ -86,8 +115,9 @@ public final class OuterFilters {
      * @return what was named before, to give back to {@link #endSelectList}
      */
     public static Object[] beginSubquery() {
-        final Object[] displaced = {CURRENT.get(), SELECTED.get()};
-        CURRENT.remove();
+        final Object[] displaced = {CURRENT.get()[0], SELECTED.get(), Boolean.valueOf(AGGREGATING.get()[0])};
+        AGGREGATING.get()[0] = false;
+        CURRENT.get()[0] = null;
         SELECTED.remove();
         return displaced;
     }
@@ -100,6 +130,7 @@ public final class OuterFilters {
     @SuppressWarnings("unchecked")
     public static void endSelectList(final Object[] displaced) {
         end((Expression) displaced[0]);
+        AGGREGATING.get()[0] = ((Boolean) displaced[2]).booleanValue();
         if (displaced[1] == null) {
             SELECTED.remove();
         } else {

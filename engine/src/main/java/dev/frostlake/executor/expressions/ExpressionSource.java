@@ -32,7 +32,16 @@ package dev.frostlake.executor.expressions;
  */
 public final class ExpressionSource {
 
-    private static final ThreadLocal<SourcePosition> ORIGIN = new ThreadLocal<SourcePosition>();
+    /**
+     * One cell for each thread, emptied rather than removed: a projection notes an origin for every item of every
+     * row, and a thread's entry made and removed each time was most of what noting it cost.
+     */
+    private static final ThreadLocal<SourcePosition[]> ORIGIN = new ThreadLocal<SourcePosition[]>() {
+        @Override
+        protected SourcePosition[] initialValue() {
+            return new SourcePosition[1];
+        }
+    };
 
     private ExpressionSource() {
     }
@@ -42,8 +51,9 @@ public final class ExpressionSource {
      * a nested evaluation can put it back.
      */
     public static SourcePosition begin(final SourcePosition origin) {
-        final SourcePosition previous = ORIGIN.get();
-        ORIGIN.set(origin);
+        final SourcePosition[] cell = ORIGIN.get();
+        final SourcePosition previous = cell[0];
+        cell[0] = origin;
         return previous;
     }
 
@@ -64,17 +74,13 @@ public final class ExpressionSource {
      * @return whatever origin it displaced, for {@link #end}
      */
     public static SourcePosition beginNested(final SourcePosition within) {
-        final SourcePosition composed = ORIGIN.get() == null ? within : resolve(within);
+        final SourcePosition composed = ORIGIN.get()[0] == null ? within : resolve(within);
         return begin(composed);
     }
 
     /** Put back whatever {@link #begin} displaced; null clears. */
     public static void end(final SourcePosition previous) {
-        if (previous == null) {
-            ORIGIN.remove();
-        } else {
-            ORIGIN.set(previous);
-        }
+        ORIGIN.get()[0] = previous;
     }
 
     /**
@@ -84,7 +90,7 @@ public final class ExpressionSource {
      * keeps its own column, because the origin's column only displaces the line it starts on.
      */
     public static SourcePosition resolve(final SourcePosition withinFragment) {
-        final SourcePosition origin = ORIGIN.get();
+        final SourcePosition origin = ORIGIN.get()[0];
         if (origin == null || withinFragment == null) {
             return null;
         }
@@ -107,7 +113,7 @@ public final class ExpressionSource {
      */
     public static SourcePosition place(final int line, final int column) {
         final SourcePosition own = new SourcePosition(line, column);
-        return ORIGIN.get() == null ? own : resolve(own);
+        return ORIGIN.get()[0] == null ? own : resolve(own);
     }
 
     /**
@@ -116,11 +122,11 @@ public final class ExpressionSource {
      * @return the origin, or null when none is set
      */
     public static SourcePosition origin() {
-        return ORIGIN.get();
+        return ORIGIN.get()[0];
     }
 
     /** Whether an origin is set — for callers that only build a message when one can be positioned. */
     public static boolean hasOrigin() {
-        return ORIGIN.get() != null;
+        return ORIGIN.get()[0] != null;
     }
 }

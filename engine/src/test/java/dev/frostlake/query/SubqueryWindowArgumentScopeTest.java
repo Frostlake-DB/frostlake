@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -24,10 +26,12 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A window call inside a subquery names the subquery's own relations: {@code (SELECT SUM(y.n) OVER () FROM t y)}
- * reads {@code y}, as a value, under IN, NOT IN, ANY and EXISTS, and a qualifier or a column its FROM does not
- * hold is refused where it is written. Every cell is live-verified.
+ * A window call inside a subquery names the subquery's own relations: {@code (SELECT SUM(y.n) OVER () FROM t y)} reads
+ * {@code y}, as a value, under IN, NOT IN, ANY and EXISTS, and a qualifier or a column its FROM does not hold is
+ * refused where it is written, as a window whose argument reads the outer row is for its correlation. One cell, a
+ * window over rows a filter picks by the outer row, is the engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
 
     @Override
@@ -36,7 +40,7 @@ public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO t SELECT 'p1', ARRAY_CONSTRUCT(1,2,3), 2 UNION ALL SELECT 'p2', ARRAY_CONSTRUCT(3), 3");
     }
 
-    /** Every row's cells joined as the probe prints them, "(0 rows)" for none, or the refusal on one line. */
+    /** Every row's cells joined on one line, "(0 rows)" for none, or the refusal on one line. */
     private String answer(final String sql) {
         try {
             final ResultSet rs = engine.executeQuery(sql);
@@ -97,7 +101,7 @@ public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
         }
     }
 
-    /** A qualifier or a column the subquery's FROM does not hold, a correlation inside the window and the shapes the plan cannot evaluate are refused. */
+    /** A qualifier or a column the subquery's FROM does not hold and a correlation inside the window are refused. */
     @Test
     public void aNameTheSubquerysFromDoesNotHoldIsRefused() {
         final String[][] cells = {
@@ -113,11 +117,11 @@ public class SubqueryWindowArgumentScopeTest extends BaseDatabaseTest {
                 "SQL compilation error: error line 1 at position 28|invalid identifier 'T.N'"},
             {"SELECT id, n IN (SELECT SUM(x.n) OVER () FROM t y) FROM t x ORDER BY 1",
                 "SQL compilation error:|Window function [SUM(X.N) OVER ()] contains a correlation."},
-            {"SELECT id, (SELECT MAX(y.n) OVER (ORDER BY y.id) FROM t y WHERE y.id = x.id) FROM t x ORDER BY 1",
-                "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position 12"},
         };
         for (final String[] cell : cells) {
             assertEquals(cell[1], answer(cell[0]), cell[0]);
         }
+        EngineOnlyAnswers.assertAnswer(engine, "p1|2 ;; p2|3",
+            "SELECT id, (SELECT MAX(y.n) OVER (ORDER BY y.id) FROM t y WHERE y.id = x.id) FROM t x ORDER BY 1");
     }
 }

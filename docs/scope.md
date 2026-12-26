@@ -22,6 +22,96 @@ expressions. Frostlake records and reports exactly that. Nothing in the executor
 no plan changes, no lookup structure, no measurable speed difference — so the rule above is intact.
 Anything that would change how a query executes is out of scope.
 
+## Which rows a plan's statistics are of
+
+An account's planner settles conditions, reads aggregates and tags columns by what a table's rows hold - a column's
+least and greatest value, whether it holds a NULL, how many rows there are - before it reads one, and decides by them
+which correlated subqueries it can evaluate. Frostlake draws the same facts from the rows the relation reads:
+
+- a table read AT or BEFORE a point: the rows it held there; inside a transaction: the rows the transaction sees;
+- a dynamic table: the rows of its last refresh, for its row count and what its filters prove. Its columns carry no
+  interval, so `SYSTEM$TYPEOF` tags them by their declared width;
+- a column a masking policy answers for, attached or given by a tag, and a table, a view or a dynamic table behind a row
+  access policy: nothing. Its tags are its declared widths, and a correlated subquery that only its values would have
+  made answerable is refused. Only whether the rows the reader is handed hold a NULL is told, which costs a NOT IN
+  in a select list one more read of the relation.
+
+## CLUSTER BY — chunk statistics a filter skips by; statistics, not an index
+
+A clustering key does two things in execution: a scan filtered on it skips the chunks of rows that cannot match,
+and a dynamic table lays its rows out grouped by it for the reads filtered on it. These are the places where
+`CLUSTER BY` changes how a query runs, and they change what the query costs: its rows and its refusals are those
+of a scan that reads every row, and so is their order, with one exception named below. `storage.clustering=false`
+restores that scan entirely.
+
+**What is kept.** Rows are stored in chunks of 1,024 by position (a table's rows as each statement's snapshot
+takes them; a dynamic table's as its refresh left them). For each chunk and each column the key names *as it is*
+(`CLUSTER BY (tenant_id, LEFT(device_id, 4))` has statistics of `tenant_id` and none of the
+expression) the engine keeps the least value, the greatest value, whether a row holds NULL and whether every row
+holds the same value. They are drawn the first time a scan asks for them and belong to the chunk: a chunk never
+changes, a write makes a new chunk in its place, and the new chunk's statistics are drawn anew. Nothing is saved,
+nothing is invalidated by a clock.
+
+**What a filter does with them.** A WHERE over one relation that *opens* with conjuncts comparing such a column
+with literals, or with constants made of literals by casts, signs and sums - `=`, `<>`, `<`, `<=`, `>`, `>=`, `IN (…)`, `BETWEEN`, and their negations - is judged for each
+chunk before its rows are read:
+
+- a chunk that holds one value of the column: the filter's own evaluation of the chunk's first row answers for
+  every row, whatever the column's type and the comparison's rules (a collation, a conversion, a VARIANT);
+- a chunk of several values, all texts, all exact numbers, all dates or all timestamps with no zone and none NULL:
+  by its least and greatest value, for `=`, `<`, `<=`, `>`, `>=` where the comparison orders its operands plainly
+  (two uncollated texts, two exact numbers, two DATEs, two TIMESTAMP_NTZs: `d >= '2026-01-01'::DATE`, not
+  `d >= '2026-01-01'`, which converts);
+- any other chunk is read.
+
+Conjuncts that can fault for no row may stand ahead of the one on the key: a column of BOOLEANs, `IS [NOT] NULL` of a
+column, a comparison of columns and constants of one kind. `WHERE state = 'ACTIVE' AND tenant_id = 'x'` skips.
+
+A chunk is skipped only where such a conjunct is FALSE for every row of it; the rows of every other chunk are
+evaluated one by one as before. The filter of a common table expression or a derived table written
+`SELECT … FROM t WHERE …` is reached, because that is its own scan.
+
+The WHERE of an UPDATE or a DELETE of one table, and the conjuncts on the target that open a MERGE's `ON`, are judged
+the same way over the target's rows. A filter over a view or a derived table reaches the chunks where every item of
+its body is a plain column, renamed or not, and the body has no filter of its own; so it does through a view of such
+views, a secure view included, and the rows of the chunks skipped are never projected.
+
+**What it is not, and does not do.**
+
+- It is not an index: no structure maps a value to rows or to positions, a chunk that may match is read whole,
+  and a filter on a column that is not grouped in storage reads every chunk. The "Indexes" rule above stands.
+- A conjunct on the key behind one that may fault - a function, a division, a conversion - does not count:
+  `WHERE UPPER(state) = 'ACTIVE' AND tenant_id = 'x'` reads every row (written the other way round it skips). A row left unevaluated is one the filter answers FALSE having evaluated
+  nothing but those comparisons - no function, subquery or faulting conversion is left out.
+- A filter over a join, in a query's join `ON`, on an expression of the key, with `OR`, or reading a select alias is
+  evaluated for every row, and so are the filters of `UPDATE … FROM` and `DELETE … USING`. A filter outside a view or a
+  derived table that computes an item, filters, or selects a TIMESTAMP_LTZ or TIMESTAMP_TZ column is too.
+- Inside an open transaction that has written the table, at a past point (`AT`, `BEFORE`), through a stream, under
+  a masking or row access policy and over a table with virtual columns the rows are read whole.
+- `SYSTEM$CLUSTERING_INFORMATION`, `SYSTEM$CLUSTERING_DEPTH` and EXPLAIN's `partitionsTotal` /
+  `partitionsAssigned` answer what an account answers for a small table - one partition - and do not count these
+  chunks: a chunk of 1,024 rows is not a micro-partition, and those answers were measured.
+- A regular table's rows stay in the order they were written. The skipping helps where that order already groups
+  the key (rows loaded tenant by tenant, a key that grows with time); nothing reorders a regular table.
+
+**A dynamic table's rows, grouped.** A dynamic table whose key names a column as it is keeps, beside the rows
+its last refresh left, the same rows laid out grouped by the first such column: the rows of one value together -
+the values in the order in which the rows first show them, not sorted - and the rows of one value in the order the
+refresh left them in. A read whose WHERE opens with a comparison of that column reads that list, so a value's rows
+lie in few chunks and the others are skipped; `docs/dynamic-tables.md` says when the list is laid out and what it
+costs. It is the table's rows in another order with each chunk's least and greatest value: nothing maps a value to
+rows or to positions. A column that holds more than one value for every eight rows does not group them (grouping
+would put every row in a group of its own), and the rows then stand as the refresh left them.
+
+- What stays as it was: a read that is not filtered on that column (`SELECT * FROM t`, a filter on another
+  column, a join, a filter with a LIMIT and nothing else) reads the rows in the order the refresh left; a read of
+  ONE value of it (`WHERE k = 'x' …`) answers the same rows in the same order whichever list it read.
+- **The exception**: a read filtered on that column over SEVERAL of its values with no ORDER BY (`WHERE k IN
+  ('a', 'b')`, `WHERE k >= 'c'`) answers the same rows value by value where it read the grouped list, and in the
+  refresh's order where it did not - while another reader was laying the list out, or on a thread that holds the
+  engine alone. The order of such a read was never promised; it is no longer one order.
+- A refresh of another dynamic table reads the table in the order its own refresh left, always.
+
 ## STORAGE LIFECYCLE AND PRIVACY POLICIES — metadata only
 
 Both kinds are modelled as the account declares them: created (a storage lifecycle policy with its tags), listed,
@@ -30,6 +120,8 @@ arguments read, a privacy policy to a table or a view with its entity key — an
 GET_DDL. Archival tiering and privacy budgets mean nothing to an in-memory engine, so neither kind changes what a
 query does: no row is archived or expires, and no budget is charged. As with SEARCH OPTIMIZATION, the observable
 surface is the metadata, and that is what Frostlake records and reports.
+A privacy policy takes APPLY and OWNERSHIP (`GRANT APPLY ON PRIVACY POLICY`), and is set on a table or a view by a
+role that holds APPLY on the policy or its ownership, or by an account administrator.
 
 ## DBT PROJECT — never created
 
@@ -143,6 +235,15 @@ ACCOUNTADMIN does not see a table that another role owns and it was granted noth
 procedure that runs with owner's rights the rights are the owner's. The SHOW commands are not filtered this
 way: they list every object, as the account's do.
 
+A STATEMENT KNOWS THE OBJECTS ITS ROLE HOLDS A PRIVILEGE ON. One that names a table, a view, a sequence, a stage, a
+routine or another object of a schema on which the role holds no privilege at all is refused as if it were not
+there, in the words it has for a missing one; with some other privilege held, the refusal names the one it lacks.
+Owning the schema or holding MANAGE GRANTS shows nothing more. ACCOUNTADMIN knows every object, and tags, network
+rules, schemas and databases are known to whoever reaches them. A view, a procedure with owner's rights, a task, a
+dynamic table's refresh and a column's DEFAULT read with the rights of their owner. The name of an object the role does
+not know is taken all the same: a CREATE or a rename that would use it is refused, with OR REPLACE and IF NOT EXISTS too.
+A role that decides every grant, or owns the object's managed access schema, grants on objects it does not know.
+
 ## A Python handler catching a refused statement under a JavaScript procedure — a known limit with `-ea`
 
 The JavaScript and the Python runtimes are separate GraalVM polyglot engines: JavaScript builds a context per
@@ -156,16 +257,23 @@ statement escape or catches a pure-Python exception, and a JavaScript handler un
 Evaluating both languages in one polyglot context, or a nested Python evaluation on a thread of its own with the
 session's state carried over, would lift it; neither is done, since both reach deep into how a routine runs.
 
-## Python routines on one thread share one interpreter — module state can cross them, by design
+## Python routines share interpreters — module state can cross them, by design
 
-Python keeps one interpreter per thread (a GraalPy context, or a CPython worker process with `python.runtime`),
-and every engine and every routine that runs on that thread uses it. A routine's own names never reach another:
+A statement that runs Python holds one interpreter (a GraalPy context, or a CPython worker process with
+`python.runtime`) from its first Python call to its end, taken from those the JVM keeps (`python.maxInterpreters`)
+and let go for a later statement, on any thread, as it ends. Every engine and every routine the statement runs
+uses that interpreter. A routine's own names never reach another:
 each call starts with an empty module namespace. When an outermost statement ends, the runtime puts back what
 the interpreter shares between calls: the built-in names, the environment, the working directory, the decimal
 context, `sys.path`, `sys.meta_path`, `sys.path_hooks`, the importer cache, the recursion limit, its own modules
 and classes, and the members a routine replaced or deleted on the standard-library modules imported by then.
 
-Some state is not put back, and the next statement's routines on that thread see it, whichever engine runs them:
+On GraalPy the working directory a routine's `os.chdir` moves is its own thread's, its Python threads' and its child
+processes', and the JVM's stays. That takes Linux and leave to call `unshare`, which a container's default seccomp profile
+withholds: without them the whole JVM moves until the statement ends. A CPython worker moves its own process.
+
+Some state is not put back, and the routines of a later statement given that interpreter see it, whichever engine
+runs them:
 
 - a member a routine **adds** to a module (`json.SECRET = 1` after `import json`), and any change to a module
   first imported after the runtime started, such as a package's;
@@ -188,40 +296,107 @@ service stands behind an integration here. OVERLAP_POLICY is kept and read back,
 before the next run starts, so no run overlaps another. USER_TASK_TIMEOUT_MS is kept and shown and not enforced: a
 task's statement runs to completion.
 
-## Resource monitors, shares, failover and replication groups, connections, secondary databases and external tables — declared, never acted on
+## Database replication — between the engines of one process
+
+`ALTER DATABASE … ENABLE | DISABLE REPLICATION TO ACCOUNTS`, `CREATE DATABASE … AS REPLICA OF`, `ALTER DATABASE …
+REFRESH` and `SHOW REPLICATION DATABASES` work between Frostlake accounts that are engines of one process, and a
+secondary database is read-only and kept by snapshots and the write-ahead log: [replication.md](replication.md)
+has the statements, how an account finds another, and the rules. Not built: replication from a server at a URL
+(the peer can be configured and is known, nothing is fetched from it), failover (`ENABLE FAILOVER` keeps its
+accounts, `ALTER DATABASE … PRIMARY` is refused), the organization's `SYSTEM$GLOBAL_ACCOUNT_SET_PARAMETER`, the
+refresh and usage history functions, and rows of `SHOW REPLICATION ACCOUNTS`. A secondary database whose primary's
+account no peer is known for is declared and never refreshed, unless `replication.unknownAccounts=refuse` refuses
+it.
+
+## Resource monitors, shares, listings, failover and replication groups, connections and external tables — declared, never acted on
 
 `CREATE | ALTER | DROP RESOURCE MONITOR`, `CREATE | ALTER | DROP | DESCRIBE SHARE`, `CREATE | ALTER | DROP FAILOVER
 GROUP`, `CREATE | ALTER | DROP REPLICATION GROUP`, `CREATE | ALTER | DROP CONNECTION` (and `COMMENT ON CONNECTION`),
-`CREATE DATABASE … AS REPLICA OF` and `CREATE | ALTER | DROP | DESCRIBE EXTERNAL TABLE` run, so that
+and `CREATE | ALTER | DROP | DESCRIBE EXTERNAL TABLE` run, so that
 infrastructure tooling (the Snowflake Terraform provider among it) can manage these objects against the engine,
 and `SHOW RESOURCE MONITORS`, `SHOW SHARES`, `SHOW FAILOVER GROUPS`, `SHOW REPLICATION GROUPS` (both kinds of group),
-`SHOW CONNECTIONS`, `SHOW REPLICATION DATABASES`, `SHOW DATABASES | SHARES IN FAILOVER | REPLICATION GROUP` and `SHOW
+`SHOW CONNECTIONS`, `SHOW DATABASES | SHARES IN FAILOVER | REPLICATION GROUP` and `SHOW
 EXTERNAL TABLES` list what was declared. Nothing stands behind them:
 
 - a **resource monitor** keeps its quota, frequency, start and end, notified users and triggers; no credit is
   metered, so `used_credits` stays `0.00` and no trigger ever notifies or suspends;
-- a **share** keeps its comment and the accounts it was given; no account reads through it and `DESCRIBE SHARE`
-  answers no object;
+- a **share** keeps its comment, its tags, the accounts it was given and the privileges granted to it, which
+  `SHOW GRANTS TO SHARE` and `DESCRIBE SHARE` list; no account reads through it. `CREATE DATABASE … FROM SHARE`
+  declares the read-only database of another account's share, which holds nothing;
+- an **external listing** keeps its manifest, a draft beside the published one, its share and its state. One that
+  targets accounts is published and unpublished as told; one of the marketplace stays a draft, as nobody reviews it.
+  Organization listings, application packages, a manifest on a stage, versions and grants on a listing are not read;
 - a **failover group** keeps its object types, allowed databases, shares, integration types and accounts and its
   schedule; nothing is replicated, refreshed or failed over, and `REFRESH`, `PRIMARY`, `SUSPEND` and `RESUME` change
   nothing. A **replication group** is kept the same way, with the type REPLICATION; the two kinds share the
   account's group names, and each statement acts only on a group of the kind it names;
 - a **connection** keeps its comment, the primary a secondary was declared a replica of, and the accounts failover
   was enabled to; no client is redirected, and `PRIMARY` only makes the connection its own primary;
-- a **secondary database** is an empty database that remembers its primary; nothing is refreshed into it;
 - an **external table** is a table of `VALUE` and its declared columns over an external stage, with its location
   and file format kept for the listing. **No file is read through it**: a query over it answers no rows, and a
-  refresh finds nothing.
+  refresh finds nothing. Its FILE_FORMAT list, partition columns and COPY GRANTS are judged as an account judges
+  them.
 
-These objects are not kept by a snapshot: a restored engine holds them only when its write-ahead log replays the
-statements that made them. The statements follow Snowflake's documentation; an account's answers for them were
+A snapshot keeps these objects as they were declared, and a write-ahead log replays the statements that made
+them. The statements follow Snowflake's documentation; an account's answers for them were
 not measured, apart from the refusals of a malformed `CREATE EXTERNAL TABLE` and how the replication group and
 connection statements are read.
+
+## Interactive warehouses, interactive tables and externally managed Iceberg tables — what is recorded and what runs
+
+The three follow Snowflake's documentation; no account's answers for them were measured, so every refusal below is
+in the engine's own words.
+
+- an **interactive warehouse** (`CREATE [OR REPLACE] INTERACTIVE WAREHOUSE`) keeps its size, cluster counts,
+  suspension settings, resource monitor, comment, tags and parameters, the tables attached to it (`TABLES (…)`,
+  `ALTER WAREHOUSE … ADD | DROP TABLES (…)`) and its fallback warehouse (`FALLBACK_WAREHOUSE`). `SHOW WAREHOUSES`
+  reports the type `INTERACTIVE` and the attached tables, `SHOW PARAMETERS … FOR WAREHOUSE` the fallback warehouse
+  and the statement timeout of five seconds. **There is no compute behind it**: no table is warmed, and a session
+  standing in one reads tables of every kind as it does in any warehouse. The timeout is enforced: a statement that
+  outlives the warehouse's `STATEMENT_TIMEOUT_IN_SECONDS` (five at most) is cancelled, unless a fallback warehouse
+  takes it over - one that is set, runs or resumes by itself, and that the role may use. An account runs the statement
+  again there; here it goes on, held to the fallback warehouse's own timeout. On a machine that needs longer,
+  `interactiveWarehouse.statementTimeout=report` in `frostlake.properties` cancels nothing. What the documentation rules out is refused: the properties such a
+  warehouse does not take (`WAREHOUSE_TYPE`, `SCALING_POLICY`, the query acceleration pair, `GENERATION`,
+  `RESOURCE_CONSTRAINT`, the two largest sizes), an `AUTO_SUSPEND` under 3600 seconds, a resize while it runs, more
+  than a hundred tables, a table that is not there, and CALL and the flow operator `->>` in a session standing in
+  one. A table of any kind, a dynamic table and a materialized view may be attached; a view may not. MANAGE ATTACHED
+  TABLES or MODIFY on the warehouse attaches and detaches.
+- an **interactive table** (`CREATE [OR REPLACE] INTERACTIVE TABLE … CLUSTER BY (…) AS <query>`) is stored as an
+  ordinary table and keeps its kind: `SHOW INTERACTIVE TABLES` lists it, and of the statements that change rows only
+  `INSERT OVERWRITE` writes it. A stream on one, a dynamic table over one and ALTER TABLE … ADD | DROP COLUMN are
+  refused. One created with `TARGET_LAG = '<time>' WAREHOUSE = <warehouse>` (and `INITIALIZATION_WAREHOUSE`)
+  **refreshes itself**, as a dynamic table does ([dynamic-tables.md](dynamic-tables.md)): when it is created, on its
+  lag, and by `ALTER INTERACTIVE TABLE … REFRESH`; `SUSPEND` and `RESUME` stop and start its schedule. It is listed by
+  `SHOW INTERACTIVE TABLES` and not by `SHOW DYNAMIC TABLES`. The warehouses are recorded and compute nothing. Such a
+  table keeps no row access, aggregation, join, privacy or storage lifecycle policy: a CREATE that writes one is
+  refused as an unsupported feature.
+- an **interactive materialized view** (`CREATE [SECURE] INTERACTIVE MATERIALIZED VIEW`) reads one interactive table,
+  and no standard materialized view does.
+- an **Iceberg table an external catalog manages** (`CREATE ICEBERG TABLE … CATALOG = '<catalog integration>'` with
+  `CATALOG_TABLE_NAME`, `METADATA_FILE_PATH` or `BASE_LOCATION` and no column list) is recorded with the volume, the
+  catalog, and what names it there, and listed by `SHOW ICEBERG TABLES` as `UNMANAGED`. **The engine reads no
+  catalog and no file outside**: the table has no column here, `DESCRIBE` answers no rows, and every statement that
+  would read or write its rows or needs its columns — a query, `CREATE VIEW` over it, DML, a clone, a stream — is
+  refused as an unsupported feature rather than answered with no rows. `ALTER ICEBERG TABLE … REFRESH` is taken and changes
+  nothing.
+
+## Semantic views — defined, listed and queried through SEMANTIC_VIEW( … )
+
+A semantic view is created, altered, described, granted and queried: `SELECT * FROM SEMANTIC_VIEW(v DIMENSIONS …
+METRICS … WHERE …)`. A metric's table is joined, `LEFT OUTER`, to the tables of the asked dimensions from foreign key
+to referenced key, so a metric is asked by dimensions of its own table or of one it references, directly or through
+others. Metrics of several tables are aggregated apart and put together by the dimensions, a value only one of them has
+kept with NULL for the other. How an account joins them and words its refusals was not measured.
+
+Not read: a plain `SELECT … FROM v` with `AGG(…)`, window function metrics, subqueries inside the clause, `SHOW
+SEMANTIC DIMENSIONS FOR METRIC`, and two tables related in more than one way. The functions a query's own expressions
+call are resolved in the view's schema, with its owner's rights, as the view's are.
 
 ## Object kinds that are listed but not modelled — the listing answers its columns and no rows
 
 A client that walks an account's metadata issues SHOW commands for kinds Frostlake has no object of:
-applications and application packages, indexes, channels, snapshots, Git repositories, semantic views, DBT projects,
+applications and application packages, indexes, snapshots, Git repositories, DBT projects,
 external and data metric functions, replication accounts, and delegated authorizations. None of these can be
 created here, and none is planned for its own sake: they are account
 administration, sharing, replication and ingestion surfaces with nothing behind them in an in-memory engine.
@@ -253,6 +428,27 @@ travel and persistence.
 Two cases still differ. A row fault in the expression, such as `1 / a` over a zero, refuses the statement that
 writes the row, where the account refuses only a query that reads the column. A value that depends on a session
 parameter, such as a TIMESTAMP_LTZ rendered as text, follows the writing session's setting.
+
+## Correlated subqueries — the shapes an account answers by default, any shape by a setting
+
+An account plans a correlated subquery as a join and refuses a shape it cannot turn into one. Accounts differ in how
+many they answer, so `query.correlatedSubqueries` in `frostlake.properties` chooses:
+
+| | `restricted` (default) | `any` |
+|---|---|---|
+| a value's subquery that aggregates the rows its filter picks, `(SELECT f.w)`, EXISTS, IN, ANY, ALL | answered | answered |
+| a value's subquery with no aggregate, or with GROUP BY, LIMIT, DISTINCT or UNION ALL; an aggregate whose argument reads the outer row; EXISTS with LIMIT; an EXISTS or IN testing an outer value for NULL, as a value, in a JOIN's ON or in a SET | `Unsupported subquery type cannot be evaluated at line L, position P` | computed for each outer row; a second row is `SUBQUERY EXECUTION ERROR: Produced more than one row` |
+| a subquery inside a LATERAL query that reads the row to the lateral's left itself | `Unsupported subquery type cannot be evaluated` | computed for each row |
+| LEFT or FULL JOIN LATERAL of a subquery, no ON | drops the rows to its left the subquery answers none for | keeps them, null-extended |
+
+SQL written for accounts in general should run under `restricted`; what it answers, `any` answers alike, but for the
+lateral joins. Any other value stops the engine from starting. The setting is each engine's own: two engines of one
+process may differ, and views, functions, procedures and prepared statements are judged by the engine that runs them.
+
+An engine started on a state another setting saved reads all of it. Tables and dynamic tables keep their rows and
+views their definitions; reading a view whose query `restricted` refuses gives that refusal, and so does refreshing
+such a dynamic table, whose last rows stay readable. The write-ahead log keeps the setting each statement was judged
+by and replays it so, whatever the engine is set to since.
 
 ## Related
 

@@ -29,11 +29,11 @@ public class DollarStringLiteralPlacesTest extends MeasuredCellsTestSupport {
     @Test
     public void wherePropertiesAndLiteralsTakeOne() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE cb (a INT)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-            answer(
+            engine.execute(
                 "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
             assertAnswer(
                 "Statement executed successfully.",
@@ -147,7 +147,8 @@ public class DollarStringLiteralPlacesTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "Statement executed successfully.",
                 "ALTER TAG tq SET COMMENT = $$d$$");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected '$z'.",
                 "ALTER TABLE cb SET COMMENT = $x$z$x$");
             assertAnswer(
                 "1",
@@ -159,24 +160,24 @@ public class DollarStringLiteralPlacesTest extends MeasuredCellsTestSupport {
                 "null",
                 "SELECT TRY_TO_DATE($$x$$)");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET dq");
         }
     }
 
     @Test
     public void commentsTagsRoutinesAndRefusals() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE cb (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tq");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FILE FORMAT ffq TYPE = CSV");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION fq() RETURNS INT AS '1'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE pq() RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN 1; END'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE cq2 (a INT)");
         assertAnswer(
             "Statement executed successfully.",
@@ -286,7 +287,8 @@ public class DollarStringLiteralPlacesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "10:00",
             "SELECT TIME $$10:00:00$$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected '$$2020-01-01 00:00:00$$'.",
             "SELECT TIMESTAMP_NTZ $$2020-01-01 00:00:00$$ = TIMESTAMP $$2020-01-01 00:00:00$$");
         assertAnswer(
             "1",

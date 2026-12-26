@@ -139,8 +139,8 @@ public class BeginSemicolonTransactionTest extends MeasuredCellsTestSupport {
                 + "error line 1 at position 19 unexpected 'y'.",
             "BEGIN; SELECT (1 x y)");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 11 unexpected 'x'. | syntax "
-                + "error line 1 at position 12 unexpected ';'. | syntax error line 1 at position 35 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 12 unexpected ';'. | syntax error line "
+                + "1 at position 35 unexpected 'y'.",
             "BEGIN; SET x; SELECT 2; SELECT 3 x y");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected ';'. | syntax "

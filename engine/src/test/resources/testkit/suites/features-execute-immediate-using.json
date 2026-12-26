@@ -7,7 +7,7 @@
       "name": "using-is-rejected-in-a-top-level-statement",
       "steps": [
         {"sql": "CREATE TABLE t (id INTEGER, name VARCHAR)"},
-        {"sql": "EXECUTE IMMEDIATE 'INSERT INTO t VALUES (?, ?)' USING (1, 'Alice')", "expect": {"error": {}}},
+        {"sql": "EXECUTE IMMEDIATE 'INSERT INTO t VALUES (?, ?)' USING (1, 'Alice')", "expect": {"error": {"messageContains": "syntax error"}}},
         {"sql": "SELECT name FROM t", "expect": {"rowCount": 0}}
       ]
     },
@@ -40,7 +40,7 @@
       "name": "execute-immediate-inside-return-expression-is-rejected",
       "steps": [
         {"sql": "CREATE TABLE r (id INTEGER)"},
-        {"sql": "DECLARE q STRING DEFAULT 'SELECT COUNT(*) FROM r'; BEGIN   RETURN (EXECUTE IMMEDIATE :q); END", "expect": {"error": {}}}
+        {"sql": "DECLARE q STRING DEFAULT 'SELECT COUNT(*) FROM r'; BEGIN   RETURN (EXECUTE IMMEDIATE :q); END", "expect": {"error": {"messageContains": "syntax error"}}}
       ]
     },
     {

@@ -76,6 +76,53 @@ public class VariantMemberTypesPersistenceTest {
         return cfg;
     }
 
+    /** The members of a document whose whole numbers are written with a point, each cell with its runtime class. */
+    private static String pointedWholes(final DatabaseEngine engine) {
+        final StringBuilder cells = new StringBuilder();
+        for (final Object value : engine.executeQuery("SELECT v:a, v:b, v:c, v:d, v:e, v:f, v:g[0], v:g[1], w"
+                + " FROM d.PUBLIC.p").getRows().get(0).getValues()) {
+            cells.append(cells.length() > 0 ? ", " : "").append(value).append(' ')
+                .append(value.getClass().getSimpleName());
+        }
+        return cells.toString();
+    }
+
+    private static final String POINTED = "5 Long, 1 Long, 5 Long, 100 Long, 100.0 Double,"
+        + " 1.5 BigDecimal, 2 Long, 2 Long, 1 VariantValue";
+
+    private static void fillPointed(final DatabaseEngine engine) {
+        engine.execute("CREATE DATABASE d");
+        engine.execute("CREATE TABLE d.PUBLIC.p (v VARIANT, w VARIANT)");
+        engine.execute("INSERT INTO d.PUBLIC.p SELECT PARSE_JSON('{\"a\":5.,\"b\":1.0,\"c\":5,\"d\":100.00,\"e\":1e2,"
+            + "\"f\":1.50,\"g\":[2.0,2]}'), PARSE_JSON('1.0')");
+    }
+
+    @Test
+    public void aWholeNumberJsonWroteWithAPointReadsAlikeAfterARestart() {
+        final DatabaseEngine engine = new DatabaseEngine(walConfig());
+        try {
+            fillPointed(engine);
+            assertEquals(POINTED, pointedWholes(engine));
+            engine.checkpoint();
+        } finally {
+            engine.shutdown();
+        }
+        final DatabaseEngine recovered = new DatabaseEngine(walConfig());
+        try {
+            assertEquals(POINTED, pointedWholes(recovered));
+            // And once more from a checkpoint of what was read back.
+            recovered.checkpoint();
+        } finally {
+            recovered.shutdown();
+        }
+        final DatabaseEngine again = new DatabaseEngine(walConfig());
+        try {
+            assertEquals(POINTED, pointedWholes(again));
+        } finally {
+            again.shutdown();
+        }
+    }
+
     /** Fill a table of semi-structured values holding one member of each kind. */
     private static void fill(final DatabaseEngine engine) {
         engine.execute("CREATE DATABASE d");

@@ -137,23 +137,23 @@ public class UsingKeysCompareAsEqualityTest extends MeasuredCellsTestSupport {
                 "1",
                 "SELECT COUNT(*) FROM a JOIN b USING (k)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS a");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS b");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS d");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS f");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ci1");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ci2");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS sv");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS p1");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS p2");
         }
     }

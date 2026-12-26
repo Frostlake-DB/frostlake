@@ -36,11 +36,15 @@ public class SqlFunctionQueryBodyFaultTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position "
                 + "1 unexpected 'SELECT'.",
             "CREATE OR REPLACE FUNCTION fq5() RETURNS INT AS 'SELECT a a a FROM t'");
-        answer("CREATE OR REPLACE FUNCTION fl6() RETURNS INT AS 'SELECT a FROM t LIMIT -1'");
+        assertEngineAnswer("REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at "
+                + "position 1 unexpected 'SELECT'. | syntax error line 1 at position 25 unexpected ')'.",
+            "CREATE OR REPLACE FUNCTION fl6() RETURNS INT AS 'SELECT a FROM t LIMIT -1'");
         assertAnswer("REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position "
                 + "1 unexpected 'SELECT'.",
             "CREATE OR REPLACE FUNCTION flt() RETURNS INT AS 'SELECT TOP ''x'' a FROM t'");
-        answer("CREATE OR REPLACE FUNCTION flf() RETURNS INT AS 'SELECT a FROM t FETCH FIRST ''x'' ROWS ONLY'");
+        assertEngineAnswer("REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at "
+                + "position 29 unexpected ''x''.",
+            "CREATE OR REPLACE FUNCTION flf() RETURNS INT AS 'SELECT a FROM t FETCH FIRST ''x'' ROWS ONLY'");
         assertAnswer("Function FQ1 successfully created.",
             "CREATE OR REPLACE FUNCTION fq1() RETURNS INT AS 'SELECT a FROM t QUALIFY TRUE'");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 17 | found QUALIFY clause but no window "
@@ -54,8 +58,12 @@ public class SqlFunctionQueryBodyFaultTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position "
                 + "1 unexpected 'SELECT'.",
             "CREATE OR REPLACE FUNCTION fs7() RETURNS INT AS 'SELECT a FROM t t2 t3'");
-        answer("CREATE OR REPLACE FUNCTION c_lim(n NUMBER) RETURNS NUMBER AS 'SELECT COUNT(*) FROM (SELECT a FROM t "
-            + "LIMIT n)'");
+        assertEngineAnswer("REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at "
+                + "position 1 unexpected 'SELECT'. | syntax error line 1 at position 14 unexpected '*'. | syntax "
+                + "error line 1 at position 15 unexpected ')'. | syntax error line 1 at position 23 unexpected "
+                + "'SELECT'.",
+            "CREATE OR REPLACE FUNCTION c_lim(n NUMBER) RETURNS NUMBER AS 'SELECT COUNT(*) FROM (SELECT a FROM t "
+                + "LIMIT n)'");
         assertAnswer("REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position "
                 + "1 unexpected 'SELECT'.",
             "CREATE OR REPLACE FUNCTION fs8() RETURNS INT AS 'SELECT a FROM t WHERE'");

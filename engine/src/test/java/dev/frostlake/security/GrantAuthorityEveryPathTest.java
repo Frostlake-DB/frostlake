@@ -39,6 +39,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class GrantAuthorityEveryPathTest {
 
+    private static final String NOT_GRANTED = "Grant not executed: Insufficient privileges.";
+
     private DatabaseEngine engine;
     private String systemRole;
 
@@ -87,13 +89,37 @@ public class GrantAuthorityEveryPathTest {
         engine.setCurrentRole(systemRole);
     }
 
-    private void refused(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+    /** The refusal of a relation the active role holds no privilege on, which it does not know to be there. */
+    private static String hidden(final String name, final String role) {
+        return "SQL compilation error:\nObject '" + name + "' does not exist or not authorized. Your primary role " + role
+            + " or one of your secondary roles must have at least one privilege granted on TABLE " + name + ".";
+    }
+
+    /** The refusal of a GRANT or a REVOKE on a table the active role OWN does not know to be there. */
+    private static final String NO_TABLE = "SQL compilation error:\nTable 'T' does not exist or not authorized. Your"
+        + " primary role OWN or one of your secondary roles must have at least one privilege granted on TABLE T.";
+
+    /** The refusal of a REVOKE the active role has no right to make, for the one it would take from. */
+    private static String notRevoked(final String holder) {
+        return "Revoke not executed: Insufficient privileges.\nSome requested grants were unchanged. If this result was"
+            + " unexpected, run 'SHOW GRANTS TO " + holder + "' to review the current grants and their grantors.";
+    }
+
+    /** The refusal of a future grant by a role that does not decide every grant. */
+    private String needsManageGrants(final String container) {
+        return "SQL access control error:\nInsufficient privileges to operate on " + container + ". Your primary role OWN"
+            + " or one of your secondary roles must have MANAGE GRANTS granted on ACCOUNT "
+            + engine.getCatalog().getAccountLocator() + ".";
+    }
+
+    /** Asserts that {@code sql} is refused with exactly {@code expected}. */
+    private void refused(final String expected, final String sql) {
+        assertEquals(expected, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute(sql);
             }
-        }, sql);
+        }, sql).getMessage(), sql);
     }
 
     private String status(final String sql) {
@@ -104,14 +130,15 @@ public class GrantAuthorityEveryPathTest {
     @Test
     public void aBulkGrantAsksForEachObjectItReaches() {
         as("uo", "own");
-        refused("SELECT * FROM t");
-        refused("GRANT SELECT ON TABLE t TO ROLE own");
+        refused(hidden("T", "OWN"), "SELECT * FROM t");
+        refused(NO_TABLE, "GRANT SELECT ON TABLE t TO ROLE own");
         assertEquals("Statement executed successfully. 0 objects affected.",
             status("GRANT ALL ON ALL TABLES IN SCHEMA db.public TO ROLE own"));
         assertEquals("Statement executed successfully. 0 objects affected.",
             status("GRANT SELECT ON ALL TABLES IN DATABASE db TO ROLE own"));
-        refused("GRANT OWNERSHIP ON ALL TABLES IN SCHEMA db.public TO ROLE own COPY CURRENT GRANTS");
-        refused("SELECT * FROM t");
+        refused(NOT_GRANTED,
+            "GRANT OWNERSHIP ON ALL TABLES IN SCHEMA db.public TO ROLE own COPY CURRENT GRANTS");
+        refused(hidden("T", "OWN"), "SELECT * FROM t");
     }
 
     @Test
@@ -135,55 +162,63 @@ public class GrantAuthorityEveryPathTest {
     @Test
     public void aRoleIsGrantedByItsOwnerOrManageGrants() {
         as("uo", "own");
-        refused("GRANT ROLE ACCOUNTADMIN TO ROLE own");
-        refused("GRANT ROLE SYSADMIN TO USER uo");
-        refused("GRANT ROLE rv TO USER uo");
-        refused("USE ROLE SYSADMIN");
+        refused(NOT_GRANTED, "GRANT ROLE ACCOUNTADMIN TO ROLE own");
+        refused(NOT_GRANTED, "GRANT ROLE SYSADMIN TO USER uo");
+        refused(NOT_GRANTED, "GRANT ROLE rv TO USER uo");
+        refused("SQL access control error:\nRequested role 'SYSADMIN' is not assigned to the executing user."
+            + "  Specify another role to activate.", "USE ROLE SYSADMIN");
         asSystem();
         engine.execute("GRANT CREATE ROLE ON ACCOUNT TO ROLE own");
         as("uo", "own");
         engine.execute("CREATE ROLE sub");
         engine.execute("GRANT ROLE sub TO USER victim");
         engine.execute("REVOKE ROLE sub FROM USER victim");
-        refused("GRANT ROLE ACCOUNTADMIN TO ROLE sub");
+        refused(NOT_GRANTED, "GRANT ROLE ACCOUNTADMIN TO ROLE sub");
     }
 
     @Test
     public void aPrivilegeOnTheAccountAsksManageGrants() {
         as("uo", "own");
-        refused("GRANT MANAGE GRANTS ON ACCOUNT TO ROLE own");
-        refused("GRANT CREATE DATABASE ON ACCOUNT TO ROLE own");
-        refused("REVOKE CREATE DATABASE ON ACCOUNT FROM ROLE rv");
+        refused(NOT_GRANTED, "GRANT MANAGE GRANTS ON ACCOUNT TO ROLE own");
+        refused(NOT_GRANTED, "GRANT CREATE DATABASE ON ACCOUNT TO ROLE own");
+        refused(notRevoked("ROLE RV"), "REVOKE CREATE DATABASE ON ACCOUNT FROM ROLE rv");
     }
 
     @Test
     public void aFutureGrantAsksManageGrants() {
         as("uo", "own");
-        refused("GRANT SELECT ON FUTURE TABLES IN DATABASE db TO ROLE own");
-        refused("GRANT SELECT ON FUTURE TABLES IN SCHEMA db.public TO ROLE own");
-        refused("REVOKE SELECT ON FUTURE TABLES IN SCHEMA db.public FROM ROLE rv");
+        refused(needsManageGrants("DATABASE 'DB'"),
+            "GRANT SELECT ON FUTURE TABLES IN DATABASE db TO ROLE own");
+        refused(needsManageGrants("SCHEMA 'PUBLIC'"),
+            "GRANT SELECT ON FUTURE TABLES IN SCHEMA db.public TO ROLE own");
+        refused(needsManageGrants("SCHEMA 'PUBLIC'"),
+            "REVOKE SELECT ON FUTURE TABLES IN SCHEMA db.public FROM ROLE rv");
         asSystem();
         engine.execute("CREATE TABLE later (id INT)");
         as("uo", "own");
-        refused("SELECT * FROM later");
+        refused(hidden("LATER", "OWN"), "SELECT * FROM later");
     }
 
     @Test
     public void aDatabaseRoleIsGrantedByItsOwnerOrManageGrants() {
         as("uo", "own");
-        refused("GRANT DATABASE ROLE db.dr TO ROLE own");
-        refused("REVOKE DATABASE ROLE db.dr FROM ROLE own");
-        refused("SELECT * FROM t");
+        refused(NOT_GRANTED, "GRANT DATABASE ROLE db.dr TO ROLE own");
+        refused(notRevoked("ROLE OWN"), "REVOKE DATABASE ROLE db.dr FROM ROLE own");
+        refused(hidden("T", "OWN"), "SELECT * FROM t");
     }
 
     @Test
     public void aRevokeTakesBackOnlyTheGrantsItsRoleMade() {
         as("uo", "own");
+        refused(NO_TABLE, "REVOKE SELECT ON TABLE t FROM ROLE rv");
+        asSystem();
+        engine.execute("GRANT REFERENCES ON TABLE t TO ROLE own");
+        as("uo", "own");
         assertEquals("Statement executed successfully. 0 objects affected.",
             status("REVOKE SELECT ON TABLE t FROM ROLE rv"));
         assertEquals("Statement executed successfully. 0 objects affected.",
             status("REVOKE SELECT ON ALL TABLES IN SCHEMA db.public FROM ROLE rv"));
-        refused("REVOKE ROLE rv FROM USER victim");
+        refused(notRevoked("USER VICTIM"), "REVOKE ROLE rv FROM USER victim");
         as("victim", "rv");
         assertEquals(1, engine.executeQuery("SELECT * FROM t").getRowCount());
     }
@@ -208,8 +243,8 @@ public class GrantAuthorityEveryPathTest {
         engine.execute("CREATE ROLE rv2");
         as("uo", "own");
         engine.execute("GRANT SELECT ON TABLE t TO ROLE rv2");
-        refused("GRANT INSERT ON TABLE t TO ROLE rv2");
-        refused("GRANT SELECT, INSERT ON TABLE t TO ROLE rv2");
+        refused(NOT_GRANTED, "GRANT INSERT ON TABLE t TO ROLE rv2");
+        refused(NOT_GRANTED, "GRANT SELECT, INSERT ON TABLE t TO ROLE rv2");
         asSystem();
         final ResultSet grants = engine.executeQuery("SHOW GRANTS TO ROLE rv2");
         boolean select = false;

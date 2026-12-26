@@ -92,8 +92,8 @@ final class MergedDerivedColumn {
         final String text = statistics.columnSource(index);
         if (text == null) {
             // A relation passing every column of its source through holds the source's column at the position.
-            return statistics.passesStoredColumn(index) && index < source.getColumns().size()
-                ? new ColumnReferenceExpression(source.getColumns().get(index).getName()) : null;
+            return statistics.passesStoredColumn(index) && index < source.columnCount()
+                ? new ColumnReferenceExpression(source.columnsView().get(index).getName()) : null;
         }
         try {
             return ExpressionEvaluator.parse(text);

@@ -18,6 +18,7 @@ package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.storage.Row;
+import dev.frostlake.values.TextOrder;
 
 import java.util.List;
 
@@ -93,8 +94,8 @@ final class ColumnExtremes {
         }
         final String low = (String) least;
         final String high = (String) greatest;
-        return high.compareTo(prefix) < 0 && !high.startsWith(prefix)
-            || low.compareTo(prefix) > 0 && !low.startsWith(prefix);
+        return TextOrder.compare(high, prefix) < 0 && !high.startsWith(prefix)
+            || TextOrder.compare(low, prefix) > 0 && !low.startsWith(prefix);
     }
 
     /**

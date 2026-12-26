@@ -69,7 +69,9 @@ public class VectorMaxTest extends BaseVectorFunctionTest {
 
     @Test
     public void nonVectorArgumentIsRejected() {
-        assertRejected("SELECT VECTOR_MAX(1)");
-        assertRejected("SELECT VECTOR_MAX(id) FROM max_rows");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_MAX': (NUMBER(1,0))",
+            "SELECT VECTOR_MAX(1)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_MAX': (NUMBER(38,0))",
+            "SELECT VECTOR_MAX(id) FROM max_rows");
     }
 }

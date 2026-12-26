@@ -18,10 +18,12 @@ package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.AntlrExpressionParser;
 import dev.frostlake.executor.expressions.AstPrinterVisitor;
+import dev.frostlake.executor.expressions.BinaryOperationExpression;
 import dev.frostlake.executor.expressions.BindVariableExpression;
 import dev.frostlake.executor.expressions.CallOrdinalWalk;
 import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.executor.expressions.ColumnReferenceExpression;
+import dev.frostlake.executor.expressions.DmlTargetScope;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionCollation;
 import dev.frostlake.executor.expressions.ExpressionEvaluatorVisitor;
@@ -40,6 +42,8 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Function;
 import dev.frostlake.metastore.model.StoredRead;
 import dev.frostlake.metastore.model.Table;
+import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.storage.ChunkValueKind;
 import dev.frostlake.storage.ColumnSource;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DataType;
@@ -68,6 +72,7 @@ public class ExpressionEvaluator {
     private Map<String, Object> outerLateralContext;
     private boolean scopeOpaqueToSubqueries;
     private boolean correlationsPlanned;
+    private DmlTargetScope dmlTarget;
     private Map<String, Table> multiTableAliasToTable;
     private List<Table> multiTableAllTables;
     private Table declaredTypeBase;
@@ -104,11 +109,11 @@ public class ExpressionEvaluator {
      * Bounded (LRU + max-size guard) so sweeping distinct-literal predicates can't grow it without
      * limit; a genuinely hot expression accessed every row stays cached. See BoundedParseCache.
      * The key cap is deliberately looser than the statement-level caches': an expression over the
-     * cap here would re-parse PER ROW (a large correlated subquery text is the common case), where
-     * an over-cap statement re-parses once per execution.
+     * cap here would re-parse PER ROW (a large correlated subquery text is the common case); texts
+     * over it share a budget of a million characters of their own, so none re-parses per row.
      */
     private static final BoundedParseCache<Expression> AST_CACHE =
-        new BoundedParseCache<>(2048, 16384);
+        new BoundedParseCache<>(2048, 16384, 1L << 20);
 
     public ExpressionEvaluator(final Table table, final FunctionRegistry functionRegistry, final Catalog catalog) {
         this.table = table;
@@ -153,6 +158,16 @@ public class ExpressionEvaluator {
      */
     public void setCorrelationsPlanned(final boolean planned) {
         this.correlationsPlanned = planned;
+    }
+
+    /**
+     * Declares that this evaluator computes the values of an UPDATE joining sources or of a MERGE: an EXISTS over a
+     * source's column is TRUE or FALSE, where one over the target's own column may be NULL (live-verified).
+     *
+     * @param target the statement's target
+     */
+    public void setDmlTarget(final DmlTargetScope target) {
+        this.dmlTarget = target;
     }
 
     /**
@@ -236,6 +251,7 @@ public class ExpressionEvaluator {
         visitor.setLateralContext(outerLateralContext);
         visitor.setScopeOpaqueToSubqueries(scopeOpaqueToSubqueries);
         visitor.setCorrelationsPlanned(correlationsPlanned);
+        visitor.setDmlTarget(dmlTarget);
         if (multiTableAllTables != null) {
             visitor.setMultiTableContext(multiTableAliasToTable, multiTableAllTables);
         }
@@ -252,7 +268,15 @@ public class ExpressionEvaluator {
         // An earlier select item's alias is typed from that item while a row is read too (SYSTEM$TYPEOF of it).
         visitor.setOutputAliasTypes(outputAliasTypes);
         visitor.setOutputAliasRanges(outputAliasRanges);
-        return expression.accept(visitor);
+        final MemoryMark mark = QueryMemory.beginExpression();
+        if (mark == null) {
+            return expression.accept(visitor);
+        }
+        try {
+            return expression.accept(visitor);
+        } finally {
+            QueryMemory.backTo(mark);
+        }
     }
 
     /**
@@ -322,6 +346,36 @@ public class ExpressionEvaluator {
     }
 
     /**
+     * How a comparison orders its operands where it orders them plainly, as texts, as exact numbers or in time (see
+     * {@link ExpressionEvaluatorVisitor#plainOrderOf}).
+     *
+     * @param comparison a comparison of two operands
+     * @return its kind, or null where the comparison converts an operand or orders it another way
+     */
+    public ChunkValueKind plainOrderOf(final BinaryOperationExpression comparison) {
+        try {
+            return preparedVisitor().plainOrderOf(comparison);
+        } catch (final RuntimeException untyped) {
+            return null;
+        }
+    }
+
+    /**
+     * Whether a column, or a comparison of columns and constants, answers for every row without a fault (see
+     * {@link ExpressionEvaluatorVisitor#neverFaults}).
+     *
+     * @param condition the column or the comparison
+     * @return whether no row can fault in it
+     */
+    public boolean neverFaults(final Expression condition) {
+        try {
+            return preparedVisitor().neverFaults(condition);
+        } catch (final RuntimeException untyped) {
+            return false;
+        }
+    }
+
+    /**
      * Whether this evaluator's relations prove over their statistics that a filter keeps no row: the condition is
      * FALSE or NULL on every row.
      *
@@ -332,6 +386,11 @@ public class ExpressionEvaluator {
         return preparedVisitor().filtersEveryRow(predicate);
     }
 
+    /** Refuses a VALUES item that is a date part's word alone (see ExpressionEvaluatorVisitor#rejectBareDateUnit). */
+    public void rejectBareDateUnit(final Expression item) {
+        preparedVisitor().rejectBareDateUnit(item);
+    }
+
     /**
      * Plan-time strict-argument validation over a parsed expression: runs the Snowflake
      * argument-type checks for every function call in {@code expression} WITHOUT evaluating it,
@@ -339,6 +398,34 @@ public class ExpressionEvaluator {
      */
     public void validateStrict(final Expression expression) {
         preparedVisitor().validateStrictArgumentsWithRows(expression);
+    }
+
+    /**
+     * As {@link #validateStrict}, for an item of {@code select}, whose constant arithmetic, its scalar subqueries'
+     * that read no relation included, is folded with it. An operand of a set operation leaves its folding to the set
+     * operation, which decides it once the columns' types are known (see SetOperandFolds); so does a derived table
+     * that an operand other than the first operand of an EXCEPT, a MINUS or an INTERSECT reads (live-verified).
+     *
+     * @param expression the item
+     * @param select     the select whose item it is
+     */
+    public void validateStrictSelectItem(final Expression expression,
+                                         final FrostlakeParser.SelectClauseContext select) {
+        if (SelectItemAccessors.foldWaitsForSetOperation(select)) {
+            preparedVisitor().validateStrictSetOperandItem(expression);
+        } else {
+            preparedVisitor().validateStrictSelectItem(expression);
+        }
+    }
+
+    /**
+     * Folds a select item's constant arithmetic as the item's own, refusing the first folded root its type cannot
+     * hold: see {@link ExpressionEvaluatorVisitor#judgeSelectItemFold}.
+     *
+     * @param expression the item
+     */
+    public void judgeSelectItemFold(final Expression expression) {
+        preparedVisitor().judgeSelectItemFold(expression);
     }
 
     /**
@@ -560,6 +647,7 @@ public class ExpressionEvaluator {
         reusableVisitor.setDeclaredTypeBase(declaredTypeBase, declaredTypeAliasToTable, declaredTypeAllTables);
         reusableVisitor.setScopeOpaqueToSubqueries(scopeOpaqueToSubqueries);
         reusableVisitor.setCorrelationsPlanned(correlationsPlanned);
+        reusableVisitor.setDmlTarget(dmlTarget);
         reusableVisitor.setScopeExemptNames(scopeExemptNames);
         reusableVisitor.setWhereAliasRefusals(whereAggregateAliases, whereWindowAliases);
         reusableVisitor.setOutputScopeNames(outputScopeNames);
@@ -799,6 +887,20 @@ public class ExpressionEvaluator {
             reusableVisitor.setMultiTableContext(multiTableAliasToTable, multiTableAllTables);
         }
         return reusableVisitor.readsUntypedNull((ColumnReferenceExpression) expression);
+    }
+
+    /**
+     * Whether an expression is an aggregate or a window function that answers one of the values it is given -
+     * MAX, MIN, ANY_VALUE, MODE, MIN_BY, MAX_BY, FIRST_VALUE, LAST_VALUE, NTH_VALUE, and LAG or LEAD without a
+     * default - over an untyped NULL: the bare word, a call that folds to it, or a column holding nothing else.
+     * Such an item projects a VARCHAR(0) column, as the bare word does.
+     *
+     * @param expression the expression
+     * @return true for such a call
+     */
+    public boolean picksUntypedNull(final Expression expression) {
+        final Expression value = UntypedNullFold.pickedValue(expression);
+        return value != null && (UntypedNullFold.isUntypedNull(value) || readsUntypedNull(value));
     }
 
     /**
@@ -1307,6 +1409,7 @@ public class ExpressionEvaluator {
         if (cached != null) {
             return cached;
         }
+        QueryMemory.requireRoomToRead(expression);
         // The ANTLR grammar + ExpressionAstBuilder is the sole parser. A parse failure here means
         // a genuinely malformed expression or a construct not modeled by the builder; let it
         // propagate rather than silently producing a wrong AST.

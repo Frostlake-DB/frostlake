@@ -24,7 +24,7 @@
     {"name": "mixed-numeric-types-across-branches-sort-without-error", "steps": [
       {"sql": "CREATE TABLE mn (a INTEGER)"},
       {"sql": "INSERT INTO mn VALUES (1), (2)"},
-      {"sql": "SELECT a FROM mn UNION SELECT 1.5 ORDER BY 1", "expect": {"rows": [[1],[1.5],[2]], "ordered": true}}
+      {"sql": "SELECT a FROM mn UNION SELECT 1.5 ORDER BY 1", "expect": {"rows": [["1.0"],[1.5],["2.0"]], "ordered": true}}
     ]},
     {"name": "fetch-applies-to-the-combined-set-operation-result", "steps": [
       {"sql": "CREATE TABLE sp3 (a INTEGER)"},

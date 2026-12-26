@@ -52,7 +52,7 @@
     {"name": "a-privilege-must-suit-the-object-type", "steps": [
       {"sql": "CREATE DATABASE IF NOT EXISTS priv_test_db"},
       {"sql": "CREATE ROLE IF NOT EXISTS data_reader"},
-      {"sql": "GRANT SELECT ON DATABASE priv_test_db TO ROLE data_reader", "expect": {"error": {}}},
+      {"sql": "GRANT SELECT ON DATABASE priv_test_db TO ROLE data_reader", "expect": {"error": {"messageContains": "Invalid object type 'DATABASE' for privilege 'SELECT'"}}},
       {"sql": "GRANT USAGE ON DATABASE priv_test_db TO ROLE data_reader"},
       {"sql": "SHOW GRANTS TO ROLE data_reader"},
       {"sql": "SELECT COUNT(*) FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"privilege\" = 'USAGE' AND \"name\" = 'PRIV_TEST_DB'", "expect": {"value": 1}}

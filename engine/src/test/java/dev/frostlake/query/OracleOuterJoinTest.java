@@ -66,10 +66,18 @@ public class OracleOuterJoinTest extends BaseDatabaseTest {
 
     @Test
     public void plusOnLeftKeepsAllRightRows() {
-        // e.dept_id(+) = d.id  keeps all dept rows; both depts have employees, so 2 rows.
+        // e.dept_id(+) = d.id  ==  dept LEFT JOIN emp — Ops has no employee and is kept with a NULL name,
+        // while Carol (dept 99) has no dept row and is dropped.
+        engine.execute("INSERT INTO dept VALUES (30, 'Ops')");
         final ResultSet rs = engine.executeQuery(
             "SELECT e.name, d.dname FROM emp e, dept d WHERE e.dept_id(+) = d.id ORDER BY d.dname");
-        assertEquals(2, rs.getRowCount());
+        assertEquals(3, rs.getRowCount());
+        assertEquals("Alice", rs.getRows().get(0).getValue(0).toString());
+        assertEquals("Eng", rs.getRows().get(0).getValue(1).toString());
+        assertNull(rs.getRows().get(1).getValue(0));
+        assertEquals("Ops", rs.getRows().get(1).getValue(1).toString());
+        assertEquals("Bob", rs.getRows().get(2).getValue(0).toString());
+        assertEquals("Sales", rs.getRows().get(2).getValue(1).toString());
     }
 
     @Test

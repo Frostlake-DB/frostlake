@@ -16,13 +16,17 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A VALUES list in a subquery's FROM carries its own columns - its alias's column list, or COLUMN1 onwards - so a
- * name it does not carry reads the outer row, and a grouped query's subquery that aggregates the outer row over
- * the list is refused as an unsupported subquery (all live-verified).
+ * A VALUES list in a subquery's FROM carries its own columns - its alias's column list, or COLUMN1 onwards - so a name
+ * it does not carry reads the outer row, and a grouped query's subquery that aggregates the outer row over the list is
+ * refused as an unsupported subquery. One cell, the outer row read as plain rows over the list, is the engine's own
+ * answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ValuesScopeCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -45,8 +49,7 @@ public class ValuesScopeCorrelationTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | Subquery containing correlated aggregate function [MAX(TV.V)] "
                 + "can only appear in having or select clause",
             "SELECT (SELECT MAX(v) FROM (VALUES (5), (7)) x) FROM tv ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("100 ;; 200 ;; 300",
             "SELECT (SELECT v FROM (VALUES (5)) x) FROM tv ORDER BY 1");
         assertAnswer("1|2 ;; 2|2",
             "SELECT g, (SELECT COUNT(*) FROM (VALUES (5), (7)) x WHERE column1 > g) FROM tv GROUP BY g ORDER BY 1");

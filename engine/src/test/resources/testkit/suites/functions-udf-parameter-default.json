@@ -17,11 +17,11 @@
     ]},
     {"name": "a-parameter-without-a-default-is-still-required", "steps": [
       {"sql": "CREATE OR REPLACE FUNCTION tag(a INTEGER, b VARCHAR DEFAULT 'B', c VARCHAR DEFAULT 'C')\nRETURNS VARCHAR AS $$ a || '|' || b || '|' || c $$"},
-      {"sql": "SELECT tag()", "expect": {"error": {}}}
+      {"sql": "SELECT tag()", "expect": {"error": {"messageContains": "Invalid argument types for function 'TAG': ()"}}}
     ]},
     {"name": "too-many-arguments-are-still-rejected", "steps": [
       {"sql": "CREATE OR REPLACE FUNCTION tag(a INTEGER, b VARCHAR DEFAULT 'B', c VARCHAR DEFAULT 'C')\nRETURNS VARCHAR AS $$ a || '|' || b || '|' || c $$"},
-      {"sql": "SELECT tag(1, 'x', 'y', 'z')", "expect": {"error": {}}}
+      {"sql": "SELECT tag(1, 'x', 'y', 'z')", "expect": {"error": {"messageContains": "too many arguments for function [TAG(1, 'x', 'y', 'z')] expected 3, got 4"}}}
     ]},
     {"name": "a-named-call-may-leave-a-defaulted-parameter-unnamed", "steps": [
       {"sql": "CREATE OR REPLACE FUNCTION tag(a INTEGER, b VARCHAR DEFAULT 'B', c VARCHAR DEFAULT 'C')\nRETURNS VARCHAR AS $$ a || '|' || b || '|' || c $$"},

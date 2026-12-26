@@ -19,6 +19,7 @@ package dev.frostlake.types;
 import java.util.Locale;
 
 public class BooleanType extends DataType {
+    private static final long serialVersionUID = -26500986872275457L;
 
     public BooleanType() {
         super("BOOLEAN", TypeCategory.BOOLEAN);

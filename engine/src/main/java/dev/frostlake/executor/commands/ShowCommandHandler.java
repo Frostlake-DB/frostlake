@@ -50,6 +50,7 @@ import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.UnmodelledDropKind;
 import dev.frostlake.parser.UnmodelledKindWords;
+import dev.frostlake.security.ListingRights;
 import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionContext;
 import dev.frostlake.storage.ResultSet;
@@ -205,6 +206,20 @@ public class ShowCommandHandler implements CommandHandler {
      * only then the lookups — an account's identifier of too many parts, a model, a schema's path, the scope.
      */
     public ResultSet handleShowStatement(final FrostlakeParser.ShowStatementContext ctx) {
+        // The rights that decide which objects a SHOW lists are the same for every row: they are worked out once for
+        // the listing (see SecurityManager#beginListing).
+        final SecurityManager security = queryExecutor.getSecurityManager();
+        final ListingRights outer = security == null ? null : security.beginListing();
+        try {
+            return showStatement(ctx);
+        } finally {
+            if (security != null) {
+                security.endListing(outer);
+            }
+        }
+    }
+
+    private ResultSet showStatement(final FrostlakeParser.ShowStatementContext ctx) {
         requireShape(ctx);
         if (ctx.VERSIONS() != null) {
             return new AppObjectListing(catalog).showVersions(ctx);
@@ -509,6 +524,8 @@ public class ShowCommandHandler implements CommandHandler {
             return showExecutor.showHybridTables(scope.name());
         } else if (ctx.ICEBERG() != null) {
             return IcebergTables.listing(tablesInScope(showExecutor, ctx, forced), catalog);
+        } else if (ctx.INTERACTIVE() != null) {
+            return InteractiveTables.listing(tablesInScope(showExecutor, ctx, forced), catalog);
         } else if (ctx.EVENT() != null) {
             return EventTableCommandHandler.listing(tablesInScope(showExecutor, ctx, forced));
         } else if (ctx.EXTERNAL() != null && ctx.TABLES() != null) {
@@ -680,6 +697,8 @@ public class ShowCommandHandler implements CommandHandler {
             return showExecutor.showCortexSearchServices(scope.name(), cortexLike);
         } else if (ctx.COMPUTE() != null && ctx.POOLS() != null) {
             return showExecutor.showComputePools();
+        } else if (ctx.MANAGED() != null) {
+            return showExecutor.showManagedAccounts(catalog.getAccountDirectory().managedAccounts());
         } else if (ctx.COMPUTE() != null && ctx.POOL() != null && ctx.FAMILIES() != null) {
             return showExecutor.showComputePoolInstanceFamilies();
         } else if (ctx.WAREHOUSES() != null) {
@@ -837,11 +856,14 @@ public class ShowCommandHandler implements CommandHandler {
                 throw SyntaxAfter.unexpected(ctx.stringText());
             }
             // The organization's accounts are listed to its administrator alone, any other role refused as an
-            // operation on the account's own system, naming no privilege; and only the organization account lists
-            // any, which this account is not, so the administrator reads SHOW ACCOUNTS's columns and no row
-            // (live-verified).
+            // operation on the account's own system, naming the MANAGE ACCOUNTS it lacks; and only the organization
+            // account lists any, which this account is not, so the administrator reads SHOW ACCOUNTS's columns and no
+            // row (live-verified).
             if (!actsAsOrganizationAdministrator()) {
-                throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused());
+                throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused(
+                    queryExecutor.getSecurityManager().getSessionContext().getCurrentRole(),
+                    queryExecutor.getSecurityManager().getSessionContext().isSecondaryRolesInUse(),
+                    catalog.getAccountLocator()));
             }
             // HISTORY reads SHOW ACCOUNTS HISTORY's columns, with no row either (live-verified).
             final ResultSet shape = ctx.HISTORY() != null
@@ -867,7 +889,10 @@ public class ShowCommandHandler implements CommandHandler {
             // CREATE LISTING the listing needs.
             if (!actsAsOrganizationAdministrator()) {
                 if (ctx.HISTORY() != null) {
-                    throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused());
+                    throw new PrivilegeRefusal(SqlAccessControlError.organizationListingRefused(
+                    queryExecutor.getSecurityManager().getSessionContext().getCurrentRole(),
+                    queryExecutor.getSecurityManager().getSessionContext().isSecondaryRolesInUse(),
+                    catalog.getAccountLocator()));
                 }
                 final SecurityManager security = queryExecutor.getSecurityManager();
                 if (!security.actsAsAccountAdministrator()) {
@@ -884,7 +909,7 @@ public class ShowCommandHandler implements CommandHandler {
             // SHOW LOCKS [IN ACCOUNT] — the account scope prepends a session column (live shape).
             return showExecutor.showLocks(ctx.ACCOUNT() != null);
         } else if (ctx.TRANSACTIONS() != null) {
-            return showExecutor.showTransactions(null);
+            return showExecutor.showTransactions(null, ctx.ACCOUNT() != null);
         } else if (ctx.VARIABLES() != null) {
             // SHOW VARIABLES [LIKE '<pattern>'] — the pattern matches the variable's name, and matches it
             // case-insensitively as every other listing's does (live-verified). There is no IN scope.
@@ -1262,10 +1287,11 @@ public class ShowCommandHandler implements CommandHandler {
      * DESCRIBE ROLE describes no role (live-verified): its properties are judged first, then a name of more than one
      * part is refused as a USE of nothing is, a role that is not there as any missing role, and one that is there is
      * an unsupported feature to a session acting as the account's administrator, primary or secondary, and a privilege
-     * refusal asking for MONITOR ROLE on the account to any other — SECURITYADMIN's MANAGE GRANTS included.
+     * refusal asking for MONITOR ROLE on the account to any other — SECURITYADMIN's MANAGE GRANTS included. An EXPLAIN
+     * of it plans what the administrator's session would describe, and refuses the rest alike.
      *
      * @param ctx the statement
-     * @return the refusal to throw
+     * @return the refusal to throw, or null when an EXPLAIN plans the statement
      */
     private RuntimeException describeRole(final FrostlakeParser.DescribeStatementContext ctx) {
         DescribeProperties.describesStage(ctx, queryExecutor);
@@ -1280,7 +1306,7 @@ public class ShowCommandHandler implements CommandHandler {
         final SecurityManager security = queryExecutor.getSecurityManager();
         if (security == null || !security.getSessionContext().isSecurityEnabled()
                 || security.actsAsAccountAdministrator()) {
-            return new RuntimeException("Unsupported feature 'ROLE'.");
+            return QueryExecutor.planningOnly() ? null : new RuntimeException("Unsupported feature 'ROLE'.");
         }
         return new PrivilegeRefusal(SqlAccessControlError.insufficientPrivileges("role", name)
             + PrivilegeHint.toHoldOnAccount("MONITOR ROLE"));
@@ -1330,8 +1356,16 @@ public class ShowCommandHandler implements CommandHandler {
             }
             throw describeUnmodelled(unmodelled, parts);
         }
+        if (ctx.DATABASE() != null && ctx.ROLE() != null) {
+            // A database role is described by none, whatever is named (live-verified under EXPLAIN).
+            throw new RuntimeException("Unsupported feature 'TOK_DATABASE_ROLE'.");
+        }
         if (ctx.ROLE() != null) {
-            throw describeRole(ctx);
+            final RuntimeException refusal = describeRole(ctx);
+            if (refusal != null) {
+                throw refusal;
+            }
+            return new ResultSet(new ArrayList<ResultSetColumn>(), new ArrayList<Row>());
         }
         if (ctx.IMAGE() != null && ctx.REPOSITORY() != null) {
             // The account describes no image repository, whatever one is named; a property's name left without
@@ -1353,6 +1387,10 @@ public class ShowCommandHandler implements CommandHandler {
                 DescribeProperties.describesStage(ctx, queryExecutor);
                 throw describeUnmodelled(UnmodelledDropKind.valueOf(ctx.IDENTIFIER().getText()
                     .toUpperCase(Locale.ROOT)), ParseTreeText.qualifiedNameParts(ctx.qualifiedName()));
+            }
+            if (UnmodelledKindWords.is(ctx.IDENTIFIER().getSymbol(), "LISTING")
+                    && ctx.describeTypeProperty() == null) {
+                return new ListingCommandHandler(catalog, queryExecutor).describe(ctx);
             }
             DescribeProperties.refuseAfterBareName(ctx.describeTypeProperty());
             throw new RuntimeException("Unsupported feature 'DESCRIBE "

@@ -100,15 +100,17 @@ public class OwnerRightsProcedureRightsTest {
 
     @Test
     public void anOwnersRightsBodyReadsWhatTheOwnerMayAndNotWhatOnlyTheCallerMay() {
-        assertTrue(refusal("SELECT COUNT(*) FROM owners").contains("table 'OWNERS'"));
+        assertTrue(refusal("SELECT COUNT(*) FROM owners").contains("Object 'OWNERS' does not exist or not authorized."));
         assertEquals(2L, ((Number) scalar("CALL read_owners_o()")).longValue());
-        assertTrue(refusal("CALL read_callers_o()").contains("table 'CALLERS'"), refusal("CALL read_callers_o()"));
+        assertTrue(refusal("CALL read_callers_o()").contains("Object 'CALLERS' does not exist or not authorized."),
+            refusal("CALL read_callers_o()"));
     }
 
     @Test
     public void aCallersRightsBodyReadsWhatTheCallerMay() {
         assertEquals(1L, ((Number) scalar("CALL read_callers_c()")).longValue());
-        assertTrue(refusal("CALL read_owners_c()").contains("table 'OWNERS'"), refusal("CALL read_owners_c()"));
+        assertTrue(refusal("CALL read_owners_c()").contains("Object 'OWNERS' does not exist or not authorized."),
+            refusal("CALL read_owners_c()"));
     }
 
     @Test

@@ -16,11 +16,13 @@
 
 package dev.frostlake.functions.aggregate;
 
+import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.functions.AggregateFunction;
 import dev.frostlake.functions.MultiArgumentAccumulator;
 
 import java.nio.charset.StandardCharsets;
-import java.util.Arrays;
+import java.time.OffsetDateTime;
+import java.time.ZonedDateTime;
 import java.util.List;
 
 /**
@@ -54,7 +56,7 @@ public class HllAccumulator implements AggregateFunction.Accumulator, MultiArgum
             if (member == null) {
                 return;
             }
-            tuple.append(member.toString()).append('\u0001');
+            tuple.append(keyOf(member)).append('\u0001');
         }
         accumulateKey(tuple.toString());
     }
@@ -64,7 +66,13 @@ public class HllAccumulator implements AggregateFunction.Accumulator, MultiArgum
         if (value == null) {
             return;
         }
-        accumulateKey(value.toString());
+        accumulateKey(keyOf(value));
+    }
+
+    /** The text a value is hashed by; a zoned timestamp by its instant, as COUNT(DISTINCT) keys it (live-verified). */
+    private static String keyOf(final Object value) {
+        return value instanceof OffsetDateTime || value instanceof ZonedDateTime
+            ? ValueComparisons.canonicalGroupKeyValue(value).toString() : value.toString();
     }
 
     private void accumulateKey(final String key) {
@@ -118,21 +126,6 @@ public class HllAccumulator implements AggregateFunction.Accumulator, MultiArgum
             estimate = M * Math.log((double) M / zeroRegisters);
         }
         return Math.round(estimate);
-    }
-
-    @Override
-    public void reset() {
-        Arrays.fill(registers, (byte) 0);
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final byte[] otherRegisters = ((HllAccumulator) other).registers;
-        for (int i = 0; i < M; i++) {
-            if (otherRegisters[i] > registers[i]) {
-                registers[i] = otherRegisters[i];
-            }
-        }
     }
 
     /** 64-bit hash of a string: FNV-1a followed by a SplitMix64 finalizer for good bit avalanche. */

@@ -86,6 +86,52 @@ final class CloudStageUrls {
         judge(url, endpoint);
     }
 
+    /**
+     * Refuse a location on S3 in the Government cloud, which a CREATE STAGE judges last of its location's checks:
+     * {@code on non-Government deployments, using an S3GOV storage location is not allowed.} An ALTER STAGE ... SET
+     * URL takes such a location (live-verified).
+     *
+     * @param url the location as the statement writes it, or null for none
+     */
+    static void requireDeployment(final String url) {
+        if (url != null && url.regionMatches(true, 0, "s3gov://", 0, 8)) {
+            throw new RuntimeException(SqlCompilationError.PREFIX
+                + " on non-Government deployments, using an S3GOV storage location is not allowed.");
+        }
+    }
+
+    /**
+     * A stage location without the blanks written ahead of it - spaces, tabs, line breaks - which a CREATE STAGE and
+     * an ALTER STAGE ... SET URL read past: {@code URL = ' s3://bucket/'} stands on {@code s3://bucket/}, and a
+     * refusal names the location without them (live-verified). A location of blanks alone is kept as written.
+     *
+     * @param url the location as the statement writes it, or null for none
+     * @return the location from its first other character, or null for none
+     */
+    static String withoutLeadingBlanks(final String url) {
+        if (url == null) {
+            return null;
+        }
+        int start = 0;
+        while (start < url.length() && url.charAt(start) <= ' ') {
+            start++;
+        }
+        return start == url.length() ? url : url.substring(start);
+    }
+
+    /**
+     * Refuse a local location written after blanks, named as written: {@code ' file:///tmp/x/'} is an unknown prefix
+     * whatever the engine takes (live-verified).
+     *
+     * @param written the location as the statement writes it, or null for none
+     */
+    static void refuseBlankLedLocalLocation(final String written) {
+        final String judged = withoutLeadingBlanks(written);
+        if (judged != null && judged.length() < written.length() && judged.regionMatches(true, 0, "file:", 0, 5)) {
+            throw invalidPrefix(written);
+        }
+    }
+
     private static RuntimeException invalidPrefix(final String url) {
         return new RuntimeException(SqlCompilationError.of("invalid URL prefix found in: '" + url + "'"));
     }

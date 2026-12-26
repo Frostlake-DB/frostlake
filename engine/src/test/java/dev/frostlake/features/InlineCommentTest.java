@@ -18,10 +18,14 @@ package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 public class InlineCommentTest extends BaseDatabaseTest {
+
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     @Override
     protected void setupTest() {
@@ -33,21 +37,12 @@ public class InlineCommentTest extends BaseDatabaseTest {
 
     @Test
     public void testInlineCommentInsideInClause() {
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("DELETE FROM t WHERE i IN (1 -- comment\n )");
-            }
-        });
+        engine.execute("DELETE FROM t WHERE i IN (1 -- comment\n )");
+        assertEquals("2", answerOf("SELECT LISTAGG(i, ',') WITHIN GROUP (ORDER BY i) FROM t"));
     }
 
     @Test
     public void testInlineCommentInsideSelect() {
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT * FROM t WHERE i IN (\n  1, -- first\n  2  -- second\n)");
-            }
-        });
+        assertEquals("2", answerOf("SELECT COUNT(*) FROM t WHERE i IN (\n  1, -- first\n  2  -- second\n)"));
     }
 }

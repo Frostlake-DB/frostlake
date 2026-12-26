@@ -29,7 +29,7 @@ import java.util.regex.Matcher;
  * {@code occurrence}-th match (default 1) at or after {@code position} (1-based, default 1). With the
  * {@code e} flag or an explicit {@code group_num} (which implies {@code e}), the matching capture group is
  * returned instead of the whole match — group 1 by default; a pattern with no groups falls back to the
- * whole match. Returns NULL when there is no such match.
+ * whole match. Returns NULL when there is no such match, and the empty text for a group that took no part in it.
  */
 public class RegexpSubstr extends TextArgumentFunction {
     public RegexpSubstr() { super("REGEXP_SUBSTR", StringType.VARCHAR); }

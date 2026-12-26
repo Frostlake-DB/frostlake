@@ -4,10 +4,10 @@
   "tags": ["functions", "converted"],
   "tests": [
     {"name": "normal-division", "steps": [
-      {"sql": "SELECT DIV0(10, 2)", "expect": {"value": "5"}}
+      {"sql": "SELECT DIV0(10, 2)", "expect": {"value": "5.000000"}}
     ]},
     {"name": "dividing-by-zero-returns-zero", "steps": [
-      {"sql": "SELECT DIV0(10, 0)", "expect": {"value": "0"}}
+      {"sql": "SELECT DIV0(10, 0)", "expect": {"value": "0.000000"}}
     ]},
     {"name": "a-null-divisor-follows-standard-division", "steps": [
       {"sql": "SELECT DIV0(10, NULL)", "expect": {"rows": [[null]]}}

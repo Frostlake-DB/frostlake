@@ -248,15 +248,26 @@ public class SnowparkVariantZoneTest extends MeasuredCellsTestSupport {
                     + "x.asString().replace('-', '/').replace(':', ';')), g(() -> x.asJsonString().replace('-', "
                     + "'/').replace(':', ';')), msg(() -> x.asTimestamp().getTime()), msg(() -> x.asList().size())); "
                     + "} } $$");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 10;11;12.123456789|\"2024/03/05 "
+                    + "10;11;12.123456789\"|OK:1709633472123|UncheckedIOException:java.io.IOException: Failed to "
+                    + "convert 2024-03-05 10:11:12.123456789 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.123456789'::TIMESTAMP_NTZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 10;11;12.0|\"2024/03/05 10;11;12.0\"|OK:1709633472000|UncheckedIOException:jav"
+                    + "a.io.IOException: Failed to convert 2024-03-05 10:11:12.0 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12'::TIMESTAMP_NTZ(0)))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 10;11;12.345|\"2024/03/05 10;11;12.345\"|OK:1709633472345|UncheckedIOException"
+                    + ":java.io.IOException: Failed to convert 2024-03-05 10:11:12.345 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_LTZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 08;11;12.345|\"2024/03/05 08;11;12.345\"|OK:1709626272345|UncheckedIOException"
+                    + ":java.io.IOException: Failed to convert 2024-03-05 08:11:12.345 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.345 +02:00'::TIMESTAMP_TZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 10;11;12.1|\"2024/03/05 10;11;12.1\"|OK:1709633472100|UncheckedIOException:jav"
+                    + "a.io.IOException: Failed to convert 2024-03-05 10:11:12.1 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.100'::TIMESTAMP_NTZ))");
             assertAnswer(
                 "STRING/null|10;11;12|\"10;11;12\"|UncheckedIOException:java.io.IOException: Conversion from "
@@ -295,15 +306,26 @@ public class SnowparkVariantZoneTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "Statement executed successfully.",
                 "ALTER SESSION SET TIMEZONE = 'America/Los_Angeles'");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 02;11;12.123456789|\"2024/03/05 "
+                    + "02;11;12.123456789\"|OK:1709633472123|UncheckedIOException:java.io.IOException: Failed to "
+                    + "convert 2024-03-05 02:11:12.123456789 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.123456789'::TIMESTAMP_NTZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 02;11;12.0|\"2024/03/05 02;11;12.0\"|OK:1709633472000|UncheckedIOException:jav"
+                    + "a.io.IOException: Failed to convert 2024-03-05 02:11:12.0 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12'::TIMESTAMP_NTZ(0)))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 10;11;12.345|\"2024/03/05 10;11;12.345\"|OK:1709662272345|UncheckedIOException"
+                    + ":java.io.IOException: Failed to convert 2024-03-05 10:11:12.345 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_LTZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 00;11;12.345|\"2024/03/05 00;11;12.345\"|OK:1709626272345|UncheckedIOException"
+                    + ":java.io.IOException: Failed to convert 2024-03-05 00:11:12.345 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.345 +02:00'::TIMESTAMP_TZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|2024/03/05 02;11;12.1|\"2024/03/05 02;11;12.1\"|OK:1709633472100|UncheckedIOException:jav"
+                    + "a.io.IOException: Failed to convert 2024-03-05 02:11:12.1 to Array",
                 "SELECT tx(TO_VARIANT('2024-03-05 10:11:12.100'::TIMESTAMP_NTZ))");
             assertAnswer(
                 "STRING/null|02;11;12|\"02;11;12\"|UncheckedIOException:java.io.IOException: Conversion from "
@@ -325,7 +347,7 @@ public class SnowparkVariantZoneTest extends MeasuredCellsTestSupport {
                 "OK:1969/12/31",
                 "SELECT tm(42)");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }
@@ -333,7 +355,7 @@ public class SnowparkVariantZoneTest extends MeasuredCellsTestSupport {
     @Test
     public void aTemporalValueComesBackThroughTheSessionsZone() {
         try {
-            answer(
+            engine.execute(
                 "ALTER SESSION SET TIMEZONE = 'America/Los_Angeles'");
             assertAnswer(
                 "Function RV successfully created.",
@@ -476,7 +498,7 @@ public class SnowparkVariantZoneTest extends MeasuredCellsTestSupport {
                 "null|null",
                 "SELECT TYPEOF(rv(NULL)), REPLACE(REPLACE(TO_JSON(rv(NULL)), '-', '/'), ':', ';')");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

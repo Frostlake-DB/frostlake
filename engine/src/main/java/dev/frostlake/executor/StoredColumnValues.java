@@ -15,9 +15,14 @@
  */
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
+import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.RowsAtPoint;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.BooleanType;
 import dev.frostlake.types.DataType;
@@ -30,7 +35,9 @@ import dev.frostlake.values.DayTimeInterval;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
+import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Map;
 
@@ -49,15 +56,114 @@ public final class StoredColumnValues {
     private final Map<String, String[]> textRanges = new HashMap<>();
     private final Map<String, Boolean> nulls = new HashMap<>();
     private final Map<String, Boolean> onlyNulls = new HashMap<>();
+    /** Whether the rows a reader is handed hold a NULL, where the stored ones may not tell. */
+    private final Map<String, Boolean> nullsAsRead = new HashMap<>();
     private final Map<String, Object> firstValues = new HashMap<>();
+    /** The versions of tables' rows read at a point, in the order they were met. */
+    private final List<RowsAtPoint> versions = new ArrayList<>();
     /** Each whole-number column's least and greatest value, an empty array where it holds none or another value. */
     private final Map<String, BigInteger[]> wholeRanges = new HashMap<>();
+
+    /** What each common table expression's columns answer NULL by, null where its definition cannot be read. */
+    private final Map<ResultSet, Boolean[]> definitions = new IdentityHashMap<>();
 
     /**
      * @param executor the executor whose storage the rows are read from
      */
     public StoredColumnValues(final QueryExecutor executor) {
         this.executor = executor;
+    }
+
+    /**
+     * Whether the statistics of a select's one relation settle a condition over it.
+     *
+     * @param condition    the condition
+     * @param relation     the relation
+     * @param aliasToTable the names a qualified column reaches it by, or null
+     * @return TRUE or FALSE where every row answers so, null where the statistics leave it open
+     */
+    Boolean settles(final Expression condition, final Table relation, final Map<String, Table> aliasToTable) {
+        final Map<String, Table> relations = new HashMap<>();
+        if (aliasToTable != null) {
+            relations.putAll(aliasToTable);
+        }
+        if (relations.isEmpty()) {
+            relations.put(relation.getName(), relation);
+        }
+        return new CorrelatedFilterFold(executor, relations).settles(condition);
+    }
+
+    /**
+     * What the statistics of a relation settle a written condition over it to.
+     *
+     * @param condition the condition as written
+     * @param names     the relation by the names a qualified column reaches it by
+     * @return the one answer every row gives, or null where the statistics leave it open
+     */
+    Boolean settles(final String condition, final Map<String, Table> names) {
+        return new CorrelatedFilterFold(executor, names).settles(condition);
+    }
+
+    /**
+     * Whether the statistics of a relation prove that a written condition over it keeps no row; a NULL it holds is
+     * kept by none.
+     *
+     * @param condition the condition as written
+     * @param names     the relation by the names a qualified column reaches it by
+     * @return whether no row satisfies it; false where the statistics leave it open
+     */
+    boolean excludes(final String condition, final Map<String, Table> names) {
+        final CorrelatedFilterFold fold = new CorrelatedFilterFold(executor, names);
+        return Boolean.FALSE.equals(fold.settles(condition)) || fold.filtersEveryRow(condition);
+    }
+
+    /**
+     * Tells the columns of a relation read from a common table expression whether its definition may answer NULL in
+     * them, judged by the rows of the tables it reads: over an {@code nn.k} declared nullable that holds no NULL,
+     * {@code WITH c AS (SELECT k FROM nn) SELECT k NOT IN (SELECT k FROM c) FROM o} answers as the query over
+     * {@code nn} does, {@code SELECT * FROM nn} and a column list alike (live-verified). A recursive expression, and
+     * one that cannot be read on its own, keeps what its result tells.
+     *
+     * @param relation the relation the reader is handed
+     * @param result   the expression's result
+     * @param name     the expression's name
+     * @param scope    the expressions in scope where it is read
+     */
+    void tellOfDefinition(final Table relation, final ResultSet result, final String name,
+                          final Map<String, ResultSet> scope) {
+        Boolean[] nullable = definitions.get(result);
+        if (nullable == null && !definitions.containsKey(result)) {
+            definitions.put(result, null);
+            nullable = definedNulls(CteDefinitions.of(result), name, scope);
+            definitions.put(result, nullable);
+        }
+        for (int i = 0; nullable != null && nullable.length == relation.columnCount() && i < nullable.length; i++) {
+            relation.columnAt(i).setHeldNull(nullable[i]);
+        }
+    }
+
+    /** Whether each column a definition answers may be NULL, read for its shape alone; null where it cannot be. */
+    private Boolean[] definedNulls(final FrostlakeParser.CteDefinitionContext definition, final String name,
+                                   final Map<String, ResultSet> scope) {
+        if (definition == null || executor.isRecursiveCte(definition, name)) {
+            return null;
+        }
+        final Map<String, ResultSet> others = new HashMap<>(scope);
+        others.remove(name);
+        final boolean previous = RelationShapeOnly.begin();
+        try {
+            final List<ResultSetColumn> columns = executor.executeSelectFromContextWithCTEs(
+                definition.selectStatement(), new HashMap<String, Object>(), others).getColumns();
+            final Boolean[] nullable = new Boolean[columns.size()];
+            for (int i = 0; i < nullable.length; i++) {
+                nullable[i] = Boolean.valueOf(NullableAntiJoins.answersNull(columns.get(i)));
+            }
+            return nullable;
+        } catch (final RuntimeException unread) {
+            return null;
+        } finally {
+            RelationShapeOnly.end(previous);
+        }
     }
 
     /**
@@ -115,7 +221,7 @@ public final class StoredColumnValues {
      */
     BigInteger[] wholeRange(final Table owner, final String column) {
         final String key = read(owner, column);
-        if (key == null) {
+        if (key == null || owner.residentSource().getColumn(column).isVirtual()) {
             return null;
         }
         BigInteger[] range = wholeRanges.get(key);
@@ -123,7 +229,7 @@ public final class StoredColumnValues {
             range = new BigInteger[0];
             final Table stored = owner.residentSource();
             final int index = stored.getColumnIndex(stored.getColumn(column).getName());
-            for (final Row row : executor.statisticsRowsFor(stored.getQualifiedName())) {
+            for (final Row row : executor.statisticsRowsFor(stored)) {
                 final Object value = index < row.size() ? row.getValue(index) : null;
                 if (value == null) {
                     continue;
@@ -157,13 +263,25 @@ public final class StoredColumnValues {
     }
 
     /**
-     * Whether some row of a column is NULL.
+     * Whether some row of a column is NULL, of the rows as the reader is handed them.
      *
      * @return the answer, or null where the rows cannot be read
      */
     Boolean holdsNull(final Table owner, final String column) {
         final String key = read(owner, column);
-        return key == null ? null : nulls.get(key);
+        if (key != null) {
+            return nulls.get(key);
+        }
+        final Table stored = owner == null ? null : owner.residentSource();
+        if (stored == null || column == null || !stored.hasColumn(column) || stored.getQualifiedName() == null) {
+            return null;
+        }
+        final String asked = stored.getQualifiedName() + "\u0000" + stored.getColumn(column).getName() + "\u0000"
+            + versionNumber(stored);
+        if (!nullsAsRead.containsKey(asked)) {
+            nullsAsRead.put(asked, executor.holdsNullAsRead(stored, column));
+        }
+        return nullsAsRead.get(asked);
     }
 
     /** The key a column's summary is kept under once its rows are read, or null where they cannot be read. */
@@ -172,20 +290,23 @@ public final class StoredColumnValues {
         if (stored == null || column == null || !stored.hasColumn(column)) {
             return null;
         }
-        final String qualifiedName = stored.getQualifiedName();
-        if (qualifiedName == null || !executor.getStorageEngine().hasTable(qualifiedName)) {
+        final TableColumn declared = stored.getColumn(column);
+        // A virtual column's values are computed as the session reads them, so of those a write computed only the
+        // NULLs are told, and none beside a masked column its expression may read.
+        if (declared.isVirtual() ? !executor.tellsOfRows(stored) || executor.masksAny(stored)
+                : !executor.tellsOfColumn(stored, declared.getName())) {
             return null;
         }
-        final TableColumn declared = stored.getColumn(column);
-        final String key = qualifiedName + "\u0000" + declared.getName();
+        final String key = stored.getQualifiedName() + "\u0000" + declared.getName() + "\u0000" + versionNumber(stored);
         if (nulls.containsKey(key)) {
             return key;
         }
         final int index = stored.getColumnIndex(declared.getName());
-        final boolean text = declared.getDataType() instanceof StringType && declared.getCollation() == null;
-        final List<Row> rows = executor.statisticsRowsFor(qualifiedName);
+        final boolean text = declared.getDataType() instanceof StringType && declared.getCollation() == null
+            && !declared.isVirtual();
+        final List<Row> rows = executor.statisticsRowsFor(stored);
         boolean holdsNull = false;
-        boolean same = !rows.isEmpty() && keepsStatistics(declared.getDataType());
+        boolean same = !rows.isEmpty() && keepsStatistics(declared.getDataType()) && !declared.isVirtual();
         Object first = null;
         String least = null;
         String greatest = null;
@@ -220,6 +341,21 @@ public final class StoredColumnValues {
             textRanges.put(key, new String[] {least, greatest});
         }
         return key;
+    }
+
+    /** A number for the version of its rows a table is read at, 0 for the table as it is. */
+    private int versionNumber(final Table stored) {
+        final RowsAtPoint version = executor.versionOf(stored);
+        if (version == null) {
+            return 0;
+        }
+        for (int i = 0; i < versions.size(); i++) {
+            if (versions.get(i) == version) {
+                return i + 1;
+            }
+        }
+        versions.add(version);
+        return versions.size();
     }
 
     /** Whether the account keeps a column family's least and greatest value: every scalar family but the semi-structured. */

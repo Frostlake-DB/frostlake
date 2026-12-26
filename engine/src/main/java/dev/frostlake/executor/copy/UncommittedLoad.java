@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor.copy;
 
+import dev.frostlake.metastore.model.Table;
+
 import java.util.Set;
 
 /**
@@ -24,20 +26,20 @@ import java.util.Set;
  */
 final class UncommittedLoad {
 
-    private final String history;
+    private final Table table;
     private final Set<String> keys;
 
     /**
-     * @param history the table's key: its qualified name, marked when the table is temporary
-     * @param keys    the load keys of the files
+     * @param table the table, which a rename, a swap or a drop during the transaction leaves the same one
+     * @param keys  the load keys of the files
      */
-    UncommittedLoad(final String history, final Set<String> keys) {
-        this.history = history;
+    UncommittedLoad(final Table table, final Set<String> keys) {
+        this.table = table;
         this.keys = keys;
     }
 
-    String history() {
-        return history;
+    Table table() {
+        return table;
     }
 
     Set<String> keys() {

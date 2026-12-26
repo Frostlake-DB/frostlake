@@ -131,7 +131,7 @@ public final class ConnectByExpander {
     public List<Row> expand(final List<Row> baseRows, final Table baseTable, final Table expandedTable,
                             final FrostlakeParser.ConnectByClauseContext clause,
                             final Map<String, Table> aliasToTable, final List<Table> allTables) {
-        final int width = baseTable.getColumns().size();
+        final int width = baseTable.columnCount();
 
         final boolean[] isSeed = new boolean[baseRows.size()];
         if (clause.startWithClause() != null) {
@@ -183,7 +183,8 @@ public final class ConnectByExpander {
                 values.add(c < rootRow.getValues().size() ? rootRow.getValue(c) : null);
             }
             values.add(Collections.unmodifiableList(path));
-            result.add(new Row(values));
+            result.add(QueryMemory.charge(new Row(values), row));
+            QueryMemory.gatherRows(path.size());
 
             // Children are pushed in reverse so the walk emits them in source order.
             for (int i = baseRows.size() - 1; i >= 0; i--) {

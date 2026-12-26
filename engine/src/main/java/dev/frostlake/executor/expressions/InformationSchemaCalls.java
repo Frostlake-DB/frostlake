@@ -26,8 +26,9 @@ import java.util.Locale;
  * {@code SNOWFLAKE.INFORMATION_SCHEMA.SYSTEM$TYPEOF(1)} — is the built-in itself: it runs, a CALL of it too, and its
  * refusals name it bare, {@code too many arguments for function [UPPER('a', 'b')]}; a database written before the
  * schema is looked up, {@code Object 'NOSUCH_DB' does not exist or not authorized.} A name no built-in has is no
- * user's function there: {@code Unknown function INFORMATION_SCHEMA.NOSUCH.}, listed with the bare unknown names
- * (all live-verified).
+ * user's function there: {@code Unknown function INFORMATION_SCHEMA.NOSUCH.}, listed with the bare unknown names, and
+ * neither is a table function's, {@code Unknown function DB.INFORMATION_SCHEMA.TAG_REFERENCES.}; under a database
+ * that is not there any name is refused for the database (all live-verified).
  */
 public final class InformationSchemaCalls {
 
@@ -48,7 +49,7 @@ public final class InformationSchemaCalls {
         }
         final String name = parts.get(parts.size() - 1);
         final String upper = name.toUpperCase(Locale.ROOT);
-        return SystemFunctionNames.contains(upper) || FunctionRegistry.isBuiltInName(upper) ? name : null;
+        return SystemFunctionNames.contains(upper) || FunctionRegistry.isCallableBuiltInName(upper) ? name : null;
     }
 
     /**

@@ -34,6 +34,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class SearchTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @BeforeEach
     public void seed() {
         engine.execute("CREATE TABLE lines (play VARCHAR, line VARCHAR)");
@@ -78,12 +89,8 @@ public class SearchTest extends BaseDatabaseTest {
         // Snowflake ships exactly three analyzers. Live-verified on a real account:
         // ANALYZER => 'PATTERN_ANALYZER' (and any other name) fails "Object 'PATTERN_ANALYZER' does not
         // exist or not authorized.", while NO_OP_ANALYZER and DEFAULT_ANALYZER resolve.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                scalar("SELECT SEARCH('the king', 'king', ANALYZER => 'PATTERN_ANALYZER')");
-            }
-        });
+        assertEquals("SQL compilation error:\nObject 'PATTERN_ANALYZER' does not exist or not authorized.",
+            refusal("SELECT SEARCH('the king', 'king', ANALYZER => 'PATTERN_ANALYZER')"));
     }
 
     @Test

@@ -42,6 +42,7 @@ public class InMemoryJavaFileManager extends ForwardingJavaFileManager<StandardJ
     private final Map<String, ByteArrayOutputStream> classBytes;
     /** Whether Snowpark's classes are on the class path. */
     private final boolean snowpark;
+    private JarClassLevels jarLevels;
 
     public InMemoryJavaFileManager(final StandardJavaFileManager fileManager) {
         this(fileManager, true);
@@ -57,12 +58,21 @@ public class InMemoryJavaFileManager extends ForwardingJavaFileManager<StandardJ
         this.snowpark = snowpark;
     }
 
+    /**
+     * Has the class files of a routine's imported jars read as the compiler of the routine's level reads them.
+     *
+     * @param levels the routine's jars and level
+     */
+    void readJarsAt(final JarClassLevels levels) {
+        this.jarLevels = levels;
+    }
+
     @Override
     public Iterable<JavaFileObject> list(final Location location, final String packageName,
                                          final Set<JavaFileObject.Kind> kinds, final boolean recurse)
             throws IOException {
         if (snowpark || location != StandardLocation.CLASS_PATH || !SnowparkPackage.holds(packageName)) {
-            return super.list(location, packageName, kinds, recurse);
+            return leveled(location, super.list(location, packageName, kinds, recurse));
         }
         if (!SnowflakeFileClass.PACKAGE.equals(packageName) || !kinds.contains(JavaFileObject.Kind.CLASS)) {
             return Collections.emptyList();
@@ -72,9 +82,32 @@ public class InMemoryJavaFileManager extends ForwardingJavaFileManager<StandardJ
         return kept;
     }
 
+    /** The class path's class files with each of an imported jar read at the routine's level. */
+    private Iterable<JavaFileObject> leveled(final Location location, final Iterable<JavaFileObject> files) {
+        if (jarLevels == null || location != StandardLocation.CLASS_PATH) {
+            return files;
+        }
+        final List<JavaFileObject> read = new ArrayList<JavaFileObject>();
+        for (final JavaFileObject file : files) {
+            read.add(file.getKind() == JavaFileObject.Kind.CLASS && jarLevels.imports(file)
+                ? new LeveledClassFile(file, jarLevels) : file);
+        }
+        return read;
+    }
+
     @Override
     public String inferBinaryName(final Location location, final JavaFileObject file) {
-        return file instanceof SnowflakeFileClass ? SnowflakeFileClass.NAME : super.inferBinaryName(location, file);
+        if (file instanceof SnowflakeFileClass) {
+            return SnowflakeFileClass.NAME;
+        }
+        return super.inferBinaryName(location, file instanceof LeveledClassFile
+            ? ((LeveledClassFile) file).original() : file);
+    }
+
+    @Override
+    public boolean isSameFile(final FileObject a, final FileObject b) {
+        return super.isSameFile(a instanceof LeveledClassFile ? ((LeveledClassFile) a).original() : a,
+            b instanceof LeveledClassFile ? ((LeveledClassFile) b).original() : b);
     }
 
     @Override

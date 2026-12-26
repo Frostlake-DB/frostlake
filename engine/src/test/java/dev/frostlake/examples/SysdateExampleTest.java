@@ -22,6 +22,8 @@ import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+
 public class SysdateExampleTest {
     private static final Logger logger = LoggerFactory.getLogger(SysdateExampleTest.class);
 
@@ -38,6 +40,7 @@ public class SysdateExampleTest {
             // Example 1: Get current timestamp
             logger.info("\n1. Get current timestamp using SYSDATE():");
             final ResultSet rs1 = engine.executeQuery("SELECT SYSDATE() AS current_time");
+            assertEquals("TIMESTAMP_NTZ(9)[SB16]", ExampleRows.of(engine, "SELECT SYSTEM$TYPEOF(SYSDATE())"));
             logger.info("Current time: {}", rs1.getRows().get(0).getValue(0));
 
             // Example 2: Use SYSDATE in INSERT
@@ -48,6 +51,8 @@ public class SysdateExampleTest {
             engine.execute("INSERT INTO audit_log VALUES (3, 'Report generated', SYSDATE())");
 
             final ResultSet rs2 = engine.executeQuery("SELECT * FROM audit_log ORDER BY id");
+            assertEquals("3|true", ExampleRows.of(engine, "SELECT COUNT(created_at), MAX(created_at) <= SYSDATE()"
+                + " FROM audit_log"));
             logger.info("Audit log entries:");
             for (int i = 0; i < rs2.getRowCount(); i++) {
                 logger.info("  ID {}: {} at {}",
@@ -62,6 +67,7 @@ public class SysdateExampleTest {
             final ResultSet rs3 = engine.executeQuery(
                 "SELECT SYSDATE() > TO_TIMESTAMP_NTZ('2020-01-01 00:00:00') AS is_after_2020"
             );
+            assertEquals("true", ExampleRows.of(rs3));
             logger.info("Is current time after 2020-01-01? {}", rs3.getRows().get(0).getValue(0));
 
             // Example 4: Filter records by timestamp
@@ -74,6 +80,7 @@ public class SysdateExampleTest {
             final ResultSet rs4 = engine.executeQuery(
                 "SELECT id, status FROM orders WHERE order_date <= SYSDATE() ORDER BY id"
             );
+            assertEquals("1|completed ;; 2|completed ;; 3|pending", ExampleRows.of(rs4));
             logger.info("Orders up to now:");
             for (int i = 0; i < rs4.getRowCount(); i++) {
                 logger.info("  Order {}: {}",
@@ -94,6 +101,8 @@ public class SysdateExampleTest {
             final ResultSet rs6 = engine.executeQuery(
                 "SELECT SYSDATE() AS ts1, SYSDATE() AS ts2"
             );
+            assertEquals(rs6.getRows().get(0).getValue(0), rs6.getRows().get(0).getValue(1),
+                "one statement reads one time");
             logger.info("First call: {}", rs6.getRows().get(0).getValue(0));
             logger.info("Second call: {}", rs6.getRows().get(0).getValue(1));
 
@@ -108,6 +117,8 @@ public class SysdateExampleTest {
             logger.info("\n8. Create snapshot table with current timestamp:");
             engine.execute("CREATE TABLE order_snapshot AS SELECT *, SYSDATE() AS snapshot_time FROM orders");
             final ResultSet rs8 = engine.executeQuery("SELECT id, snapshot_time FROM order_snapshot LIMIT 1");
+            assertEquals("3|1", ExampleRows.of(engine,
+                "SELECT COUNT(snapshot_time), COUNT(DISTINCT snapshot_time) FROM order_snapshot"));
             logger.info("Snapshot created at: {}", rs8.getRows().get(0).getValue(1));
 
         } finally {

@@ -48,7 +48,7 @@
        "expect": {"value": "true"}}
     ]},
     {"name": "unparseable-text-is-refused", "steps": [
-      {"sql": "SELECT TO_TIMESTAMP_NTZ('invalid-timestamp')", "expect": {"error": {}}}
+      {"sql": "SELECT TO_TIMESTAMP_NTZ('invalid-timestamp')", "expect": {"error": {"messageContains": "Timestamp 'invalid-timestamp' is not recognized"}}}
     ]}
   ]
 }

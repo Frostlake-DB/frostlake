@@ -119,6 +119,8 @@ public class UnnamedBindRefusalTest extends BaseDatabaseTest {
     public void aStoredProcedureBodyIsCreated() {
         engine.execute("CREATE OR REPLACE PROCEDURE bind_proc() RETURNS NUMBER LANGUAGE SQL"
             + " AS $$ BEGIN RETURN ?; END; $$");
+        assertEquals("BIND_PROC() RETURN NUMBER", rowsInAnyOrder(
+            engine.executeQuery("SHOW PROCEDURES LIKE 'bind_proc' ->> SELECT \"arguments\" FROM $1")));
     }
 
     /** An ordinary statement keeps the unset-bind sentence, an UPDATE over an empty table included. */

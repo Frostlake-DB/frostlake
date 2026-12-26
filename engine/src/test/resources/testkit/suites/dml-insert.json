@@ -66,14 +66,14 @@
       "name": "too-few-values-throws-cleanly",
       "steps": [
         {"sql": "CREATE TABLE t (a INTEGER, b INTEGER)"},
-        {"sql": "INSERT INTO t (a, b) VALUES (1)", "expect": {"error": {}}}
+        {"sql": "INSERT INTO t (a, b) VALUES (1)", "expect": {"error": {"messageContains": "Insert value list does not match column list expecting 2 but got 1"}}}
       ]
     },
     {
       "name": "too-many-values-throws-cleanly",
       "steps": [
         {"sql": "CREATE TABLE t (a INTEGER, b INTEGER)"},
-        {"sql": "INSERT INTO t (a) VALUES (1, 2)", "expect": {"error": {}}}
+        {"sql": "INSERT INTO t (a) VALUES (1, 2)", "expect": {"error": {"messageContains": "Insert value list does not match column list expecting 1 but got 2"}}}
       ]
     }
   ]

@@ -19,6 +19,9 @@ package dev.frostlake.metastore;
 import dev.frostlake.metastore.model.AppObject;
 import dev.frostlake.metastore.model.AppObjectKind;
 import dev.frostlake.metastore.model.ArtifactRepository;
+import dev.frostlake.metastore.model.BackupAndBundleObjects;
+import dev.frostlake.metastore.model.BackupPolicy;
+import dev.frostlake.metastore.model.CodeBundle;
 import dev.frostlake.metastore.model.ContainerObjects;
 import dev.frostlake.metastore.model.ContainerService;
 import dev.frostlake.metastore.model.CortexSearchService;
@@ -120,6 +123,7 @@ public final class RoleOwnership {
                     }
                 }
                 reownContainerObjects(schema.getContainerObjects(), from, to);
+                reownBackupAndBundleObjects(schema.getBackupAndBundleObjects(), from, to);
                 reownSecurityObjects(schema.getSecurityObjects(), from, to);
             }
         }
@@ -128,6 +132,7 @@ public final class RoleOwnership {
         reownAll(catalog.getExternalVolumes().all(), from, to);
         reownAll(catalog.getResourceMonitors().all(), from, to);
         reownAll(catalog.getShares().all(), from, to);
+        reownAll(catalog.getListings().all(), from, to);
         reownAll(catalog.getFailoverGroups().all(), from, to);
         reownAll(catalog.getComputePools(), from, to);
         for (final Warehouse warehouse : catalog.getAllWarehouses()) {
@@ -165,6 +170,20 @@ public final class RoleOwnership {
         }
     }
 
+    private static void reownBackupAndBundleObjects(final BackupAndBundleObjects objects, final String from,
+                                                    final String to) {
+        for (final BackupPolicy policy : objects.getBackupPolicies()) {
+            if (owns(from, policy.getOwner())) {
+                policy.setOwner(to);
+            }
+        }
+        for (final CodeBundle bundle : objects.getCodeBundles()) {
+            if (owns(from, bundle.getOwner())) {
+                bundle.setOwner(to);
+            }
+        }
+    }
+
     private static void reownSecurityObjects(final SecurityObjectStore objects, final String from, final String to) {
         for (final SecurityObjectKind kind : SecurityObjectKind.values()) {
             reownAll(objects.list(kind), from, to);
@@ -184,6 +203,6 @@ public final class RoleOwnership {
     }
 
     private static boolean owns(final String role, final String owner) {
-        return owner != null && owner.equalsIgnoreCase(role);
+        return owner != null && owner.equals(role);
     }
 }

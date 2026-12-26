@@ -19,6 +19,7 @@ import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.AccountDirectory;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.ExternalVolumeRegistry;
+import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.model.Account;
 import dev.frostlake.metastore.model.Alert;
@@ -28,7 +29,9 @@ import dev.frostlake.metastore.model.AppObject;
 import dev.frostlake.metastore.model.AppObjectKind;
 import dev.frostlake.metastore.model.AppObjectVersion;
 import dev.frostlake.metastore.model.ArtifactRepository;
+import dev.frostlake.metastore.model.BackupPolicy;
 import dev.frostlake.metastore.model.CallerGrant;
+import dev.frostlake.metastore.model.CodeBundle;
 import dev.frostlake.metastore.model.ComputePool;
 import dev.frostlake.metastore.model.ComputePoolState;
 import dev.frostlake.metastore.model.ContainerObjects;
@@ -49,6 +52,7 @@ import dev.frostlake.metastore.model.PropertyValue;
 import dev.frostlake.metastore.model.PropertyValueKind;
 import dev.frostlake.metastore.model.Role;
 import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.ShareGrantee;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.User;
@@ -319,6 +323,29 @@ final class RestCatalogSnapshots {
             saved.createdOn = repository.getCreatedOn();
             snapshot.artifactRepositories.add(saved);
         }
+        for (final BackupPolicy policy : schema.getBackupAndBundleObjects().getBackupPolicies()) {
+            final BackupPolicySnapshot saved = new BackupPolicySnapshot();
+            saved.name = policy.getName();
+            saved.schedule = policy.getSchedule();
+            saved.expireAfterDays = policy.getExpireAfterDays();
+            saved.owner = policy.getOwner();
+            saved.comment = policy.getComment();
+            saved.createdOn = policy.getCreatedOn();
+            saved.tags = SnapshotTags.of(policy);
+            snapshot.backupPolicies.add(saved);
+        }
+        for (final CodeBundle bundle : schema.getBackupAndBundleObjects().getCodeBundles()) {
+            final CodeBundleSnapshot saved = new CodeBundleSnapshot();
+            saved.name = bundle.getName();
+            saved.sourceLocation = bundle.getSourceLocation();
+            saved.stageDatabase = bundle.getStageDatabase();
+            saved.stageName = bundle.getStageName();
+            saved.owner = bundle.getOwner();
+            saved.comment = bundle.getComment();
+            saved.createdOn = bundle.getCreatedOn();
+            saved.updatedOn = bundle.getUpdatedOn();
+            snapshot.codeBundles.add(saved);
+        }
         for (final Alert alert : schema.getAlerts()) {
             final AlertSnapshot saved = new AlertSnapshot();
             saved.name = alert.getName();
@@ -338,13 +365,7 @@ final class RestCatalogSnapshots {
             saved.createdOn = alert.getCreatedTime();
             saved.history = new ArrayList<>();
             for (final AlertExecution execution : alert.getHistory()) {
-                final AlertExecutionSnapshot run = new AlertExecutionSnapshot();
-                run.scheduledTime = execution.getScheduledTime();
-                run.completedTime = execution.getCompletedTime();
-                run.state = execution.getState();
-                run.errorMessage = execution.getErrorMessage();
-                run.scheduledFrom = execution.getScheduledFrom();
-                saved.history.add(run);
+                saved.history.add(RunSnapshots.of(execution));
             }
             snapshot.alerts.add(saved);
         }
@@ -405,6 +426,27 @@ final class RestCatalogSnapshots {
                 containers.putArtifactRepository(repository);
             }
         }
+        if (snapshot.backupPolicies != null) {
+            for (final BackupPolicySnapshot saved : snapshot.backupPolicies) {
+                final BackupPolicy policy = new BackupPolicy(saved.name, saved.createdOn);
+                policy.setSchedule(saved.schedule);
+                policy.setExpireAfterDays(saved.expireAfterDays);
+                policy.setOwner(saved.owner);
+                policy.setComment(saved.comment);
+                SnapshotTags.restore(policy, saved.tags);
+                schema.getBackupAndBundleObjects().putBackupPolicy(policy);
+            }
+        }
+        if (snapshot.codeBundles != null) {
+            for (final CodeBundleSnapshot saved : snapshot.codeBundles) {
+                final CodeBundle bundle = new CodeBundle(saved.name, saved.sourceLocation, saved.stageDatabase,
+                    saved.stageName, saved.createdOn);
+                bundle.restoreUpdatedOn(saved.updatedOn);
+                bundle.setOwner(saved.owner);
+                bundle.setComment(saved.comment);
+                schema.getBackupAndBundleObjects().putCodeBundle(bundle);
+            }
+        }
         if (snapshot.alerts != null) {
             for (final AlertSnapshot saved : snapshot.alerts) {
                 final Alert alert = new Alert(saved.name, saved.condition, saved.action, orNow(saved.createdOn));
@@ -422,8 +464,7 @@ final class RestCatalogSnapshots {
                 alert.setWasAutoSuspended(saved.wasAutoSuspended);
                 if (saved.history != null) {
                     for (final AlertExecutionSnapshot run : saved.history) {
-                        alert.recordExecution(new AlertExecution(run.scheduledTime, run.completedTime, run.state,
-                            run.errorMessage, run.scheduledFrom));
+                        alert.recordExecution(RunSnapshots.read(run));
                     }
                 }
                 restoreOwnership(alert, saved.owner, saved.comment, saved.tags);
@@ -464,11 +505,18 @@ final class RestCatalogSnapshots {
             saved.catalogTableName = iceberg.getCatalogTableName();
             saved.catalogNamespace = iceberg.getCatalogNamespace();
             saved.metadataFilePath = iceberg.getMetadataFilePath();
+            saved.parameters = new LinkedHashMap<>(iceberg.getParameters());
             snapshot.icebergMetadata = saved;
         }
         snapshot.dataMetrics = DataMetricSnapshots.of(table.dataMetricAttachments());
         snapshot.dataMetricSchedule = table.getDataMetricSchedule();
         snapshot.stageFileFormat = new HashMap<>(table.getStageFileFormat());
+        // The files the table has loaded, so a COPY after a restore, or in a clone of the engine, skips them.
+        snapshot.loadedFiles = table.getLoads().files();
+        snapshot.loads = new ArrayList<>();
+        for (final LoadRecord load : table.getLoads().records()) {
+            snapshot.loads.add(LoadRecordSnapshot.of(load));
+        }
         snapshot.stageCopyOptions = new HashMap<>(table.getStageCopyOptions());
     }
 
@@ -506,14 +554,27 @@ final class RestCatalogSnapshots {
             iceberg.setCatalogTableName(saved.catalogTableName);
             iceberg.setCatalogNamespace(saved.catalogNamespace);
             iceberg.setMetadataFilePath(saved.metadataFilePath);
+            if (saved.parameters != null) {
+                iceberg.getParameters().putAll(saved.parameters);
+            }
             table.setIcebergMetadata(iceberg);
         }
         DataMetricSnapshots.restore(snapshot.dataMetrics, snapshot.dataMetricSchedule, table.dataMetricAttachments());
+        if (snapshot.loadedFiles != null) {
+            table.getLoads().addFiles(snapshot.loadedFiles);
+        }
+        if (snapshot.loads != null) {
+            final List<LoadRecord> loads = new ArrayList<>();
+            for (final LoadRecordSnapshot load : snapshot.loads) {
+                loads.add(load.toRecord());
+            }
+            table.getLoads().addRecords(loads);
+        }
         if (snapshot.stageFileFormat != null) {
-            table.getStageFileFormat().putAll(snapshot.stageFileFormat);
+            table.stageFileFormatToWrite().putAll(snapshot.stageFileFormat);
         }
         if (snapshot.stageCopyOptions != null) {
-            table.getStageCopyOptions().putAll(snapshot.stageCopyOptions);
+            table.stageCopyOptionsToWrite().putAll(snapshot.stageCopyOptions);
         }
     }
 
@@ -534,6 +595,8 @@ final class RestCatalogSnapshots {
         snapshot.enabled = wh.isEnabled();
         snapshot.parametersSet = new ArrayList<>(wh.getParametersSet());
         snapshot.tags = new HashMap<>(wh.getTagValues());
+        snapshot.attachedTables = wh.getAttachedTables().isEmpty() ? null : new ArrayList<>(wh.getAttachedTables());
+        snapshot.fallbackWarehouse = wh.getFallbackWarehouse();
     }
 
     /** Puts a warehouse's settings back, when the snapshot recorded them. */
@@ -565,6 +628,12 @@ final class RestCatalogSnapshots {
                 wh.setTag(tag.getKey(), tag.getValue());
             }
         }
+        if (snapshot.attachedTables != null) {
+            for (final String table : snapshot.attachedTables) {
+                wh.attachTable(table);
+            }
+        }
+        wh.setFallbackWarehouse(snapshot.fallbackWarehouse);
     }
 
     /** Records a stage's encryption type, directory table and file format and copy options. */
@@ -579,6 +648,9 @@ final class RestCatalogSnapshots {
         snapshot.encryptionKey = stage.hasEncryptionKey();
         snapshot.endpoint = stage.getEndpoint();
         snapshot.storageIntegration = stage.getStorageIntegration();
+        snapshot.writtenUrl = stage.getWrittenUrl();
+        snapshot.privateLink = stage.isPrivateLink();
+        snapshot.awsKeyId = stage.getAwsKeyId();
         snapshot.directoryRefreshed = stage.getDirectoryRefreshed();
         snapshot.fileFormatOptions = new HashMap<>(stage.getFileFormatOptions());
         snapshot.copyOptions = new HashMap<>(stage.getCopyOptions());
@@ -604,6 +676,9 @@ final class RestCatalogSnapshots {
         stage.setEncryptionKey(snapshot.encryptionKey);
         stage.setEndpoint(snapshot.endpoint);
         stage.setStorageIntegration(snapshot.storageIntegration);
+        stage.setWrittenUrl(snapshot.writtenUrl);
+        stage.setPrivateLink(snapshot.privateLink);
+        stage.setAwsKeyId(snapshot.awsKeyId);
         stage.setDirectoryRefreshed(snapshot.directoryRefreshed);
         if (snapshot.fileFormatOptions != null) {
             stage.getFileFormatOptions().putAll(snapshot.fileFormatOptions);
@@ -631,7 +706,7 @@ final class RestCatalogSnapshots {
         saved.privileges = CatalogSnapshotWriter.snapshotPrivileges(role.getAllPrivileges(),
             role.getAllColumnPrivileges());
         saveRoleGrants(role, saved);
-        if (!(role instanceof DatabaseRole)) {
+        if (!(role instanceof DatabaseRole) && !(role instanceof ShareGrantee)) {
             saved.revokedFromStart = new ArrayList<>();
             for (final Privilege privilege : Catalog.accountGrantsFromStart(role.getName())) {
                 if (!role.privilegeGrantors("ACCOUNT", "ACCOUNT", privilege).contains("")) {
@@ -1070,6 +1145,7 @@ final class RestCatalogSnapshots {
         saved.resumedWhileInvalid = view.isResumedWhileInvalid();
         saved.baseReshaped = view.isBaseReshaped();
         saved.secure = view.isSecure();
+        saved.interactive = view.isInteractive();
         saved.sourceDatabase = view.getSourceDatabase();
         saved.sourceSchema = view.getSourceSchema();
         saved.sourceTable = view.getSourceTable();
@@ -1100,6 +1176,7 @@ final class RestCatalogSnapshots {
         view.setResumedWhileInvalid(saved.resumedWhileInvalid);
         view.setBaseReshaped(saved.baseReshaped);
         view.setSecure(saved.secure);
+        view.setInteractive(saved.interactive);
         if (saved.sourceTable != null) {
             view.setSource(saved.sourceDatabase, saved.sourceSchema, saved.sourceTable);
         }

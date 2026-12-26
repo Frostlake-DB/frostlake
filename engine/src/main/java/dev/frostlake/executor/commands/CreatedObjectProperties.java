@@ -169,6 +169,11 @@ final class CreatedObjectProperties {
         final List<FrostlakeParser.ParenOptionListContext> lists =
             new ArrayList<FrostlakeParser.ParenOptionListContext>();
         for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
+            if (tail.propertyName() != null && ctx.INTERACTIVE() != null
+                    && InteractiveDynamicTables.isProperty(ParameterRegistry.canonical(tail.propertyName().getText()))) {
+                // What an interactive table refreshes itself by is judged on its own.
+                continue;
+            }
             if (tail.propertyName() != null) {
                 names.add(tail.propertyName().getText());
                 values.add(tail.copyOptionValue());
@@ -378,6 +383,7 @@ final class CreatedObjectProperties {
             // A staged format's or copy options' list is judged as a table's is (live-verified).
             final String key = ParameterRegistry.canonical(names.get(i));
             if ("STAGE_FILE_FORMAT".equals(key) && lists.get(i) != null) {
+                TableStageOptions.refuseNumberDelimiter(lists.get(i));
                 FileFormatClause.read(lists.get(i), new FileFormat("WRITTEN", "CSV"), true);
             } else if ("STAGE_COPY_OPTIONS".equals(key) && lists.get(i) != null) {
                 StageCopyOptions.read(lists.get(i));
@@ -508,6 +514,35 @@ final class CreatedObjectProperties {
         if ("COMMENT".equals(key) && constants) {
             throw listedTextValue(key, constant.propertyListConstant());
         }
+    }
+
+    /**
+     * Refuses a CREATE TABLE or CREATE VIEW, materialized or not, that writes a property twice, its comment written as
+     * a text among them, as the block holding it compiles (see {@link BlockCompiledShapes}); the statement itself
+     * judges the repeat with its other properties. A dynamic table is left to its own statement.
+     *
+     * @param ctx a CREATE statement
+     */
+    static void rejectRepeatedProperties(final FrostlakeParser.CreateStatementContext ctx) {
+        final List<String> names = new ArrayList<String>();
+        if (ctx.TABLE() != null && ctx.DYNAMIC() == null && ctx.STREAM() == null) {
+            for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
+                if (tail.propertyName() != null) {
+                    names.add(tail.propertyName().getText());
+                } else if (tail.commentClause() != null) {
+                    names.add("COMMENT");
+                }
+            }
+        } else if (ctx.VIEW() != null && ctx.SEMANTIC() == null) {
+            for (final ParseTree child : ctx.children) {
+                if (child instanceof FrostlakeParser.CommentClauseContext) {
+                    names.add("COMMENT");
+                } else if (child instanceof FrostlakeParser.ViewPropertyContext) {
+                    names.add(((FrostlakeParser.ViewPropertyContext) child).propertyName().getText());
+                }
+            }
+        }
+        rejectDuplicates(names);
     }
 
     /**
@@ -644,7 +679,8 @@ final class CreatedObjectProperties {
                 values.add(option.copyOptionValue());
             }
         }
-        rejectDuplicates(names);
+        // A name written twice in the same spelling was refused already (see WrittenPropertyRepeats); two spellings
+        // of one name are two names.
         // Of several names no parameter, the first of a table hashed by name is refused (live-verified).
         for (final Integer i : judgedOrder(names)) {
             if (!PARAMETER_TYPES.containsKey(ParameterRegistry.canonical(names.get(i)))) {
@@ -905,6 +941,15 @@ final class CreatedObjectProperties {
             return ListValues.PROPERTY_LIST;
         }
         throw new RuntimeException(SqlCompilationError.invalidValueForParameter(ListValues.PROPERTY_LIST, key));
+    }
+
+    /** Refuses NULL given by ALTER TABLE … SET to one of a table's own switches, or to a property a list is written for. */
+    static void refuseNullSwitch(final String name) {
+        final String key = ParameterRegistry.canonical(name);
+        final String type = TABLE_PROPERTIES.get(key);
+        if (BOOLEAN.equals(type) || type == null && TABLE_PROPERTIES.containsKey(key)) {
+            throw new RuntimeException(SqlCompilationError.invalidValueForProperty("null", key));
+        }
     }
 
     /** The type of value a table's property or a parameter takes, or null when its value is judged elsewhere. */

@@ -246,4 +246,22 @@ public class VirtualColumnReadTimeTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Division by zero",
             "SELECT b FROM vr9");
     }
+
+    @Test
+    public void storageTagIsTheExpressionsNotTheStoredValues() {
+        engine.execute("CREATE OR REPLACE TABLE vr10 (a INT, s VARCHAR(3), p NUMBER(38,5) AS (s * 2), q NUMBER(38,5) "
+                + "AS (TO_NUMBER(s, 18, 5) * 2), x NUMBER(38,5) AS (s + 1), z NUMBER(38,5) AS (TO_NUMBER(s, 18, 5)), "
+                + "c NUMBER(38,6) AS (a / 3), v NUMBER(38,0) AS (TO_NUMBER(s)))");
+        engine.execute("INSERT INTO vr10 (a, s) VALUES (7, '12')");
+        assertAnswer("24.00000|NUMBER(19,5)[SB16]|NUMBER(19,5)[SB16]|NUMBER(19,5)[SB16]|NUMBER(18,5)[SB8]|NUMBER(38,6)"
+                + "[SB4]|NUMBER(38,0)[SB16]",
+            "SELECT p, SYSTEM$TYPEOF(p), SYSTEM$TYPEOF(q), SYSTEM$TYPEOF(x), SYSTEM$TYPEOF(z), SYSTEM$TYPEOF(c), "
+                + "SYSTEM$TYPEOF(v) FROM vr10");
+        assertAnswer("NUMBER(19,5)[SB16]|NUMBER(19,5)[SB16]",
+            "SELECT SYSTEM$TYPEOF(p), SYSTEM$TYPEOF(s * 2) FROM vr10 WHERE a = 7");
+        assertAnswer("NUMBER(19,5)[SB16]",
+            "SELECT SYSTEM$TYPEOF(p) FROM (SELECT * FROM vr10)");
+        assertAnswer("NUMBER(20,5)[SB16]|NUMBER(38,6)[SB4]",
+            "SELECT SYSTEM$TYPEOF(p + 0), SYSTEM$TYPEOF(c + 0) FROM vr10");
+    }
 }

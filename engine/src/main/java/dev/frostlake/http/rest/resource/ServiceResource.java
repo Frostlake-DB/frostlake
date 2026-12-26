@@ -385,21 +385,27 @@ public final class ServiceResource implements RestResource {
 
     /**
      * The service roles. SHOW ROLES IN SERVICE resolves the service in the current schema, so the call switches to
-     * the path's schema for the listing and back to the session's own afterwards.
+     * the path's schema for the listing and back to the session's own afterwards. The session may be one its client
+     * keeps, shared by calls made beside each other: the statements run as one request of the session does, no
+     * other request of it between them, so each call lists in its own path's schema and leaves the session where it
+     * found it.
      */
     private static List<RestRow> serviceRoles(final RestCall call, final RestIdentifier service) {
         describe(call, service);
-        final List<RestRow> current = call.sql().show("SELECT CURRENT_DATABASE() AS d, CURRENT_SCHEMA() AS s");
-        call.sql().run("USE SCHEMA " + call.schemaSql());
-        try {
-            return call.sql().show("SHOW ROLES IN SERVICE " + service.sql());
-        } finally {
-            final String database = current.isEmpty() ? null : current.get(0).string("d");
-            final String schema = current.isEmpty() ? null : current.get(0).string("s");
-            if (database != null && schema != null) {
-                call.sql().run("USE SCHEMA " + RestIdentifier.quote(database) + "." + RestIdentifier.quote(schema));
-            } else if (database != null) {
-                call.sql().run("USE DATABASE " + RestIdentifier.quote(database));
+        synchronized (call.sql().session().getState()) {
+            final List<RestRow> current = call.sql().show("SELECT CURRENT_DATABASE() AS d, CURRENT_SCHEMA() AS s");
+            call.sql().run("USE SCHEMA " + call.schemaSql());
+            try {
+                return call.sql().show("SHOW ROLES IN SERVICE " + service.sql());
+            } finally {
+                final String database = current.isEmpty() ? null : current.get(0).string("d");
+                final String schema = current.isEmpty() ? null : current.get(0).string("s");
+                if (database != null && schema != null) {
+                    call.sql().run("USE SCHEMA " + RestIdentifier.quote(database) + "."
+                        + RestIdentifier.quote(schema));
+                } else if (database != null) {
+                    call.sql().run("USE DATABASE " + RestIdentifier.quote(database));
+                }
             }
         }
     }

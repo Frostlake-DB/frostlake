@@ -41,6 +41,7 @@ import dev.frostlake.metastore.CreationGrants;
 import dev.frostlake.metastore.DroppedObject;
 import dev.frostlake.metastore.FutureGrants;
 import dev.frostlake.metastore.GrantNames;
+import dev.frostlake.metastore.HybridForeignKeys;
 import dev.frostlake.metastore.HybridKeys;
 import dev.frostlake.metastore.MaterializedViewValidity;
 import dev.frostlake.metastore.NoCurrentDatabaseRefusal;
@@ -48,6 +49,7 @@ import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.RetentionChain;
 import dev.frostlake.metastore.TableShadows;
 import dev.frostlake.metastore.model.CheckConstraint;
+import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.ForeignKeyConstraint;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
@@ -62,6 +64,8 @@ import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.storage.TableVersion;
+import dev.frostlake.transaction.ScriptedRequest;
+import dev.frostlake.transaction.StaleComputation;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.BinaryWidthSpelling;
 import dev.frostlake.types.BooleanType;
@@ -112,6 +116,22 @@ public class CreateTableHandler implements CommandHandler {
         this.catalog = catalog;
         this.queryExecutor = queryExecutor;
         this.columnParser = columnParser;
+    }
+
+    /**
+     * Refuses a secondary index, {@code INDEX <name> (<column>, …)}, written in the column list of a table that
+     * is not hybrid: only a hybrid table has indexes.
+     */
+    static void refuseIndexOutsideHybrid(final FrostlakeParser.CreateStatementContext ctx) {
+        if (ctx.HYBRID() != null || ctx.columnList() == null) {
+            return;
+        }
+        for (final FrostlakeParser.ColumnOrConstraintContext element : ctx.columnList().columnOrConstraint()) {
+            if (element.hybridIndex() != null) {
+                throw new RuntimeException(
+                    SqlCompilationError.of("Hybrid indexes are allowed only for Hybrid Tables"));
+            }
+        }
     }
 
     @Override
@@ -168,28 +188,33 @@ public class CreateTableHandler implements CommandHandler {
             final String tableName;
             final String databaseName;
 
+            schema = placeOf(parts, qualifiedName);
             if (parts.length == 1) {
-                schema = ddl.resolveCurrentSchema();
                 databaseName = catalog.getCurrentDatabase();
                 tableName = parts[0];
             } else if (parts.length == 2) {
-                if (catalog.getCurrentDatabase() == null) {
-                    throw NoCurrentDatabaseRefusal.forStatement();
-                }
                 databaseName = catalog.getCurrentDatabase();
-                schema = catalog.getDatabase(databaseName).getSchema(parts[0]);
                 tableName = parts[1];
-            } else if (parts.length == 3) {
-                databaseName = parts[0];
-                schema = catalog.getDatabase(databaseName).getSchema(parts[1]);
-                tableName = parts[2];
             } else {
-                throw new RuntimeException("Invalid table name: " + qualifiedName);
+                databaseName = parts[0];
+                tableName = parts[2];
             }
 
+            // An interactive table takes the name of one that refreshes itself, as of any interactive table.
+            final boolean overInteractive = ctx.INTERACTIVE() != null
+                && InteractiveDynamicTables.holds(schema, tableName);
+            if (overInteractive && !orReplace) {
+                if (ifNotExists) {
+                    ConditionalDdlOutcome.createSkipped();
+                    return null;
+                }
+                DDLCommandHandler.refuseTakenName(true, true, parts);
+            }
             // A name another kind of relation holds is refused before anything is asked of the session, with OR
             // REPLACE and IF NOT EXISTS alike (live-verified).
-            schema.rejectNameHeldByOtherKind(tableName, RelationKind.TABLE, isTemporary);
+            if (!overInteractive) {
+                schema.rejectNameHeldByOtherKind(tableName, RelationKind.TABLE, isTemporary);
+            }
             // An Iceberg table and any other table are kinds of their own: neither replaces the other, and an IF NOT
             // EXISTS takes neither for the other (live-verified).
             final Table sameName = isTemporary ? null : schema.tableExact(tableName);
@@ -202,14 +227,15 @@ public class CreateTableHandler implements CommandHandler {
             // Replacing a table needs OWNERSHIP of it, asked ahead of the privilege to create one; a temporary
             // table takes a permanent one's name without replacing it.
             if (orReplace && !isTemporary) {
-                queryExecutor.requireOwnership("TABLE", parts, null);
+                queryExecutor.requireOwnershipToReplace(overInteractive ? "DYNAMIC_TABLE" : "TABLE", parts);
             }
             // A temporary table needs no privilege on the schema it is named in, and a plain CREATE of a name a
             // table already holds is refused for the name ahead of the privilege (live-verified, both).
             if (isTemporary || !orReplace && !ifNotExists && schema.hasTable(tableName)) {
                 schema.requireCreatable(Privilege.CREATE_TABLE);
             } else {
-                ddl.checkCreatePrivilege(isHybrid ? Privilege.CREATE_HYBRID_TABLE : Privilege.CREATE_TABLE, schema);
+                ddl.checkCreatePrivilege(isHybrid ? Privilege.CREATE_HYBRID_TABLE
+                    : ctx.INTERACTIVE() != null ? Privilege.CREATE_INTERACTIVE_TABLE : Privilege.CREATE_TABLE, schema);
             }
             final FrostlakeParser.TagListContext orAlterTags = ctx.or_alter() == null ? null
                 : InlineTags.ownTagList(ctx.tableTailOption());
@@ -219,6 +245,7 @@ public class CreateTableHandler implements CommandHandler {
             if (ctx.or_alter() != null) {
                 OrAlterPolicies.refuseTable(ctx, queryExecutor);
                 VirtualColumnDefinitions.refuseOnOrAlter(ctx.columnList());
+                ColumnChecks.refuseOnOrAlter(ctx.columnList());
             }
             // Every table in a transient schema or database is transient (documented), TRANSIENT written or not
             // (a schema in a transient database is itself transient). A temporary table stays temporary and a
@@ -259,16 +286,35 @@ public class CreateTableHandler implements CommandHandler {
                 }
             }
 
+            // Nothing has changed yet: a CTAS that read its source beside other sessions' statements takes the
+            // engine alone from here on, or its data alone where the table is the session's own (see
+            // ScriptedRequest).
+            final boolean sessionOnly = SessionOnlyCreate.holds(ctx, isTemporary, catalog, databaseName, schema,
+                tableName);
+            ScriptedRequest.publish(sessionOnly,
+                queryExecutor.getEngineConfig().isWalEnabled() ? null : databaseName, databaseName);
+            // To take that it let go of what it shared, and a statement that waited for its database may have run
+            // first: where the schema is no longer the one the name places the table in, or the table of the name
+            // no longer the one judged above, nothing was created yet and the statement runs again, holding what it
+            // took.
+            if (!standsAsJudged(parts, qualifiedName, schema, tableName, isTemporary, sameName)) {
+                throw new StaleComputation();
+            }
+
             // CLONE and LIKE read their source before anything changes, so a temporary table that takes
             // its source's name copies the permanent table it is about to hide (live-verified).
             final String copySourceName = ctx.CLONE() != null || ctx.LIKE() != null
                 ? queryExecutor.searchPathQualified(queryExecutor.copySourceName(ctx)) : null;
+            // A dynamic table is cloned as the plain table its last refresh is (live-verified).
+            final DynamicTable dynamicSource = ctx.CLONE() == null || copySourceName == null ? null
+                : queryExecutor.clonedDynamicTable(copySourceName);
             final Table copySource = copySourceName == null ? null
-                : catalog.resolveTableAsWritten(copySourceName, "Object", ctx.CLONE() != null ? "CLONE" : "DUPLICATE");
+                : dynamicSource != null ? tableOf(dynamicSource) : catalog.resolveTableAsWritten(copySourceName, "Object", ctx.CLONE() != null ? "CLONE" : "DUPLICATE");
             if (copySource != null) {
                 // A clone reads the table, so it asks for SELECT; LIKE reads only its shape, and asks for any
                 // privilege on it at all (live-verified).
-                queryExecutor.requirePrivilege(ctx.CLONE() != null ? Privilege.SELECT : null, "TABLE", copySourceName);
+                queryExecutor.requirePrivilege(ctx.CLONE() != null ? Privilege.SELECT : null,
+                    dynamicSource != null ? "DYNAMIC TABLE" : "TABLE", copySourceName, "Object");
             }
             if (ctx.CLONE() != null && copySource != null && copySource.isEventTable()) {
                 throw new RuntimeException(SqlCompilationError.of(
@@ -276,13 +322,16 @@ public class CreateTableHandler implements CommandHandler {
             }
             // AT | BEFORE reads the source as of the point, refused as a SELECT at that point is: its shape then and
             // its rows in that shape.
-            final TableStorage copySourceStorage = ctx.CLONE() == null ? null
+            final TableStorage copySourceStorage = ctx.CLONE() == null || dynamicSource != null ? null
                 : queryExecutor.getStorageEngine().getTableStorage(ddl.resolveFullyQualifiedName(copySourceName));
-            final TableVersion cloneVersion = ctx.CLONE() == null || ctx.timeTravelClause() == null ? null
+            final TableVersion cloneVersion = ctx.CLONE() == null || dynamicSource != null
+                || ctx.timeTravelClause() == null ? null
                 : queryExecutor.versionAtClonePoint(copySource, copySourceStorage,
                     queryExecutor.clonePoint(ctx.timeTravelClause(), copySource));
             final List<Long> cloneRowIds = new ArrayList<>();
-            final List<Row> cloneRows = ctx.CLONE() == null ? null : cloneVersion != null
+            final List<Row> cloneRows = ctx.CLONE() == null ? null : dynamicSource != null
+                ? queryExecutor.clonedRowsOf(dynamicSource, copySourceName, ctx.timeTravelClause())
+                : cloneVersion != null
                 ? cloneVersion.getRows() : copySourceStorage.scanWithIds(cloneRowIds);
             if (cloneVersion != null && cloneVersion.getRowIds() != null) {
                 cloneRowIds.addAll(cloneVersion.getRowIds());
@@ -319,6 +368,12 @@ public class CreateTableHandler implements CommandHandler {
 
             // A temporary table may take a permanent table's name, and a permanent table may be created
             // under a temporary one's; each create meets only the tables of its own persistence.
+            // The foreign keys other tables hold on a table to replace are found ahead of the first change: one of
+            // another database's takes the engine first. A temporary table replaces no permanent one.
+            final Table standingTable = orReplace ? schema.tableExact(tableName) : null;
+            final ForeignKeyDependents dependents = new ForeignKeyDependents(catalog);
+            final List<HeldForeignKey> heldKeys = standingTable == null || isTemporary && !standingTable.isTemporary()
+                ? null : dependents.find(databaseName, schema, standingTable);
             createdIn = schema;
             createdInDatabase = databaseName;
             createdName = tableName;
@@ -331,57 +386,10 @@ public class CreateTableHandler implements CommandHandler {
                     + "' already exists as EVENT_TABLE"));
             }
 
-            // Handle OR REPLACE - drop table if it exists
-            if (orReplace) {
-                try {
-                    // The table of exactly this name: T replaces no "t" (live keeps both).
-                    final Table existingTable = schema.tableExact(tableName);
-                    if (existingTable != null) {
-                        // A replaced table loses the foreign keys other tables hold on it, as a dropped one does.
-                        new ForeignKeyDependents(catalog).release(databaseName, schema, existingTable);
-                        if (copyGrants) {
-                            // OR REPLACE ... COPY GRANTS: every privilege but OWNERSHIP passes to the new table.
-                            grantsSetAside = schema.qualifiedName(existingTable.getName());
-                            GrantNames.setAside(catalog, "TABLE", grantsSetAside);
-                        }
-                        final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
-                        // The replaced table is kept as a dropped version: SHOW TABLES HISTORY lists it, and an
-                        // UNDROP brings it back once the name is free, the most recently replaced first
-                        // (live-verified).
-                        final DroppedObject replaced = replacedVersion(catalog, databaseName, schema, existingTable,
-                            fullyQualifiedName);
-                        catalog.recordDropped("TABLE:" + fullyQualifiedName, replaced);
-                        schema.dropTable(tableName);
-                        if (!existingTable.isTemporary()) {
-                            MaterializedViewValidity.baseTableDropped(catalog, databaseName, schema.getName(),
-                                existingTable.getName());
-                        }
-                        // Another session's open transaction that wrote the replaced table commits into it, never
-                        // into the new one, which stays as the CREATE left it, and the version comes back with
-                        // what it committed (live-verified).
-                        final String setAside =
-                            queryExecutor.getTransactionManager().setAsideIfWritten(fullyQualifiedName);
-                        if (setAside != null) {
-                            replaced.setStorageSetAside(setAside);
-                        } else {
-                            final String kept = queryExecutor.getStorageEngine().keepDropped(fullyQualifiedName);
-                            if (kept != null) {
-                                replaced.keepStorage(fullyQualifiedName, kept);
-                            }
-                        }
-                        // Discard buffered writes for the replaced table so pre-replace rows from this same
-                        // transaction aren't flushed to (or resurrected in) the new table's storage at commit.
-                        queryExecutor.getTransactionManager().discardBufferedWritesFor(fullyQualifiedName);
-                        if (ddl.getStreamManager() != null) {
-                            ddl.getStreamManager().onTableDropped(fullyQualifiedName);
-                        }
-                        logger.trace("Dropped existing table for OR REPLACE: {}", qualifiedName);
-                    }
-                } catch (final RuntimeException e) {
-                    // Table doesn't exist, which is fine for OR REPLACE
-                    logger.trace("No existing table to replace: {}", qualifiedName);
-                }
-            }
+            // OR REPLACE swaps the tables: the new one is made and judged whole, its query's rows written, while the old
+            // one stands, so a refused statement leaves that one as it was. A table whose name differs only in case is
+            // another table (live keeps both).
+            final Table replaced = orReplace ? schema.tableExact(tableName) : null;
 
             final Table table;
 
@@ -455,26 +463,31 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
                 queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                resetTableStage(fullyQualifiedName);
 
                 // Each row keeps its source identity (see TableStorage#insertCloned).
                 queryExecutor.getStorageEngine().getTableStorage(fullyQualifiedName)
-                    .insertCloned(cloneRows, cloneRowIds);
+                    .insertCloned(cloneRows, cloneRowIds, copySourceStorage);
 
                 logger.trace("Cloned table: {} from {}", qualifiedName, sourceTableName);
             } else if (ctx.LIKE() != null) {
@@ -507,22 +520,27 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
                 queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                resetTableStage(fullyQualifiedName);
 
                 logger.trace("Created table: {} LIKE {}", qualifiedName, sourceTableName);
             } else if (ctx.AS() != null && ctx.selectStatement() != null) {
@@ -596,65 +614,55 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
+                final String envelopeName = ((parts.length == 3
+                        ? queryExecutor.getEngineConfig().getAccountId() + "." : "")
+                    + databaseName + "." + schema.getName() + "." + tableName).toUpperCase(Locale.ROOT);
+                final TableStorage stored = queryExecutor.getStorageEngine().detachedTable(table);
+                // The rows are written before the table takes its name, so one it refuses changes nothing. A new table
+                // of the session's own is filled once it stands, beside the other sessions' statements.
+                final boolean filledAhead = replaced != null || !sessionOnly;
+                if (filledAhead) {
+                    fillFromQuery(ctx, table, stored, resultSet, envelopeName,
+                        QualifiedName.key(databaseName, schema.getName(), tableName));
+                }
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
+                if (overInteractive) {
+                    schema.dropDynamicTable(tableName);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
-                queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table, stored);
+                resetTableStage(fullyQualifiedName);
 
-                // Insert data from SELECT into the new table, coercing each row to the declared column
-                // types like a plain INSERT: a UNION of literal branches can carry STRINGS in a
-                // TIMESTAMP-typed result column, and storing them raw made the values compare unequal to
-                // real timestamps under EXCEPT / EQUAL_NULL despite rendering identically. LENIENTLY —
-                // the SELECT's reported column types are best-effort, so a value that does not fit its
-                // reported type is stored as produced rather than rejected.
-                // A TYPED column list is different: its declared types are the writer's word, so the rows
-                // are written into them strictly, as an INSERT writes, inside the CTAS envelope.
-                final String envelopeName = ((parts.length == 3
-                        ? queryExecutor.getEngineConfig().getAccountId() + "." : "")
-                    + databaseName + "." + schema.getName() + "." + tableName).toUpperCase(Locale.ROOT);
-                // The query fills the columns that are not virtual, in order (see VirtualColumns).
-                final boolean virtual = VirtualColumns.any(table);
-                final List<Object> sourceNullability = new ArrayList<>();
-                for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
-                    sourceNullability.add(Boolean.valueOf(sourceColumn.canBeNull()));
-                }
-                final List<Object> nullability = virtual ? VirtualColumns.spread(table, sourceNullability)
-                    : sourceNullability;
-                final boolean[] nullableSources = new boolean[nullability.size()];
-                for (int i = 0; i < nullableSources.length; i++) {
-                    nullableSources[i] = Boolean.TRUE.equals(nullability.get(i));
-                }
-                // A constant text the plan folds is written as the folded value (see ApproximateText).
-                final List<Object> sourceFolding = new ArrayList<>();
-                for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
-                    sourceFolding.add(Boolean.valueOf(sourceColumn.isFoldedText()));
-                }
-                final List<Object> folding = virtual ? VirtualColumns.spread(table, sourceFolding) : sourceFolding;
-                final boolean[] foldedSources = new boolean[folding.size()];
-                for (int i = 0; i < foldedSources.length; i++) {
-                    foldedSources[i] = Boolean.TRUE.equals(folding.get(i));
-                }
-                for (final Row resultRow : resultSet.getRows()) {
-                    final Row typedRow = new Row(virtual ? VirtualColumns.spread(table, resultRow.getValues())
-                        : new ArrayList<>(resultRow.getValues()));
-                    if (ctx.columnList() != null) {
-                        queryExecutor.writeCtasRow(table, typedRow, envelopeName, nullableSources, foldedSources);
-                    } else {
-                        queryExecutor.coerceRowTypesLenient(table, typedRow);
+                // The table stands: one of the session's own lets the engine's data go here, and its rows are stored
+                // beside the other sessions' statements (see ScriptedRequest).
+                ScriptedRequest.published();
+                if (!filledAhead) {
+                    try {
+                        fillFromQuery(ctx, table, stored, resultSet, envelopeName,
+                        QualifiedName.key(databaseName, schema.getName(), tableName));
+                    } catch (final RuntimeException refused) {
+                        // A row the table refuses leaves no table behind.
+                        schema.dropTable(tableName);
+                        queryExecutor.getStorageEngine().dropTable(fullyQualifiedName);
+                        throw refused;
                     }
-                    queryExecutor.getStorageEngine().getTableStorage(fullyQualifiedName).insert(typedRow);
                 }
                 // The statement wrote the table, a query that held no row too (live-verified: its change token is
                 // no longer 0).
@@ -681,10 +689,17 @@ public class CreateTableHandler implements CommandHandler {
                 if (ctx.columnList() != null) {
                     // Every key's parent has to be there, a key the account leaves out included; a kept key
                     // has to point at a key of its parent.
-                    for (final String parent : columnParser.leftOutForeignKeyParents(ctx.columnList())) {
+                    final List<String> leftOut = columnParser.leftOutForeignKeyParents(ctx.columnList());
+                    if (replaced != null) {
+                        ForeignKeyTargets.refuseReplaced(catalog, replaced, leftOut);
+                    }
+                    for (final String parent : leftOut) {
                         if (!QualifiedName.parse(parent).last().equalsIgnoreCase(tableName)) {
                             ForeignKeyTargets.requireParent(catalog, parent);
                         }
+                    }
+                    if (replaced != null) {
+                        ForeignKeyTargets.refuseReplaced(catalog, replaced, ForeignKeyTargets.parentsOf(table));
                     }
                     ForeignKeyTargets.settle(catalog, schema, table);
                 }
@@ -715,24 +730,32 @@ public class CreateTableHandler implements CommandHandler {
                 table.setOwner(grantsOfNew.owner());
                 table.setLastDdlBy(catalog.currentUserForDdl());
                 InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+                AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
                 TableStageOptions.applyFrom(table, ctx.tableTailOption(), catalog);
                 IcebergTables.applyAtCreate(ctx, table, copySource, catalog, databaseName, schema);
                 applyChangeTracking(ctx, table);
                 DefaultDdlCollation.apply(table, table.getColumns(), schema, catalog);
                 MaskedArguments.requireNotMaskedAndConditional(catalog, table);
                 table.setHybrid(isHybrid);
+                table.setInteractive(ctx.INTERACTIVE() != null);
                 HybridKeys.requireSupportedTypes(table);
                 HybridKeys.requirePrimaryKey(table);
+                HybridKeys.requireParentsInDatabase(table, databaseName);
+                new HybridForeignKeys(catalog).requireHybridParents(table,
+                    QualifiedName.key(databaseName, schema.getName(), tableName));
                 attachRowAccessPolicy(ctx, table);
             attachAggregationPolicy(ctx, table);
             attachJoinPolicy(ctx, table);
-            new PrivacyLifecycleAttachments(catalog).attachOnCreate(ctx.tableTailOption(), table);
+            new PrivacyLifecycleAttachments(catalog, queryExecutor).attachOnCreate(ctx.tableTailOption(), table);
+                if (replaced != null) {
+                    grantsSetAside = dropReplaced(databaseName, schema, replaced, heldKeys, copyGrants);
+                }
                 schema.addTable(table);
                 grantsOfNew.apply();
 
                 final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
                 queryExecutor.getStorageEngine().createTable(fullyQualifiedName, table);
-                resetTableStage(schema, tableName, fullyQualifiedName);
+                resetTableStage(fullyQualifiedName);
 
                 logger.trace("Created table: {}", qualifiedName);
             }
@@ -741,6 +764,9 @@ public class CreateTableHandler implements CommandHandler {
                 GrantNames.copied(catalog, "TABLE", GrantNames.of(catalog, "TABLE", copySourceName),
                     schema.qualifiedName(tableName));
             }
+        } catch (final StaleComputation stale) {
+            // Nothing was created: the statement runs again (see ScriptedRequest#publish).
+            throw stale;
         } catch (final RuntimeException e) {
             ddl.handleIfNotExists(ifNotExists, DDLCommandHandler.namedAsWritten(e, parts), qualifiedName);
         } finally {
@@ -754,6 +780,65 @@ public class CreateTableHandler implements CommandHandler {
         return null;
     }
 
+    /** A dynamic table's shape as a plain table's: its columns with what is set on them, its key and its comment. */
+    private static Table tableOf(final DynamicTable source) {
+        final Table table = new Table(source.getName(), source.getResolvedColumns(), false, source.isTransient());
+        table.setClusterKeys(source.getClusterKeys(), source.getClusterByText());
+        table.setComment(source.getComment());
+        return table;
+    }
+
+    /**
+     * The schema a table's name places it in, as written: its own schema and database, the current database's
+     * schema of that name, or the current schema.
+     *
+     * @param parts         the name's parts
+     * @param qualifiedName the name as written
+     * @return the schema
+     */
+    private Schema placeOf(final String[] parts, final String qualifiedName) {
+        if (parts.length == 1) {
+            return ddl.resolveCurrentSchema();
+        }
+        if (parts.length == 2) {
+            if (catalog.getCurrentDatabase() == null) {
+                throw NoCurrentDatabaseRefusal.forStatement();
+            }
+            return catalog.getDatabase(catalog.getCurrentDatabase()).getSchema(parts[0]);
+        }
+        if (parts.length == 3) {
+            return catalog.getDatabase(parts[0]).getSchema(parts[1]);
+        }
+        throw new RuntimeException("Invalid table name: " + qualifiedName);
+    }
+
+    /**
+     * Whether what a CREATE TABLE judged before it took what it stores its table under still stands once it holds
+     * that: the name places the table in the same schema - not one made anew under the name, nor none at all - and,
+     * for a table every session reaches, the table that holds the name is the one the statement judged, or none
+     * as then.
+     *
+     * @param parts         the name's parts
+     * @param qualifiedName the name as written
+     * @param schema        the schema the statement resolved
+     * @param tableName     the table's own name
+     * @param isTemporary   whether the table is the session's own
+     * @param judged        the table that held the name when the statement judged it, or null
+     * @return true when the statement may go on with what it resolved
+     */
+    private boolean standsAsJudged(final String[] parts, final String qualifiedName, final Schema schema,
+                                   final String tableName, final boolean isTemporary, final Table judged) {
+        try {
+            if (placeOf(parts, qualifiedName) != schema) {
+                return false;
+            }
+        } catch (final RuntimeException gone) {
+            // The statement's run again answers for it.
+            return false;
+        }
+        return isTemporary || schema.tableExact(tableName) == judged;
+    }
+
     /**
      * The owner and future grants of a new table. With COPY GRANTS the table inherits none of the future grants of
      * its schema or database: the creating role owns it and holds only the privileges copied onto it (documented).
@@ -763,23 +848,122 @@ public class CreateTableHandler implements CommandHandler {
         return copyGrants ? grants.withoutFutureGrants() : grants;
     }
 
+    /**
+     * Stores a CTAS's rows into its new table, each coerced to the declared column types like a plain INSERT: a UNION of
+     * literal branches can carry STRINGS in a TIMESTAMP-typed result column, and storing them raw made the values
+     * compare unequal to real timestamps under EXCEPT / EQUAL_NULL despite rendering identically. LENIENTLY - the
+     * SELECT's reported column types are best-effort, so a value that does not fit its reported type is stored as
+     * produced rather than rejected. A TYPED column list is different: its declared types are the writer's word, so
+     * the rows are written into them strictly, as an INSERT writes, inside the CTAS envelope.
+     *
+     * @param ctx          the statement
+     * @param table        the new table
+     * @param stored       its storage
+     * @param resultSet    the query's rows
+     * @param envelopeName the table's name as a refused row's sentence gives it
+     */
+    private void fillFromQuery(final FrostlakeParser.CreateStatementContext ctx, final Table table,
+                               final TableStorage stored, final ResultSet resultSet, final String envelopeName,
+                               final String fullName) {
+        // The query fills the columns that are not virtual, in order (see VirtualColumns).
+        final boolean virtual = VirtualColumns.any(table);
+        final List<Object> sourceNullability = new ArrayList<>();
+        for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
+            sourceNullability.add(Boolean.valueOf(sourceColumn.canBeNull()));
+        }
+        final List<Object> nullability = virtual ? VirtualColumns.spread(table, sourceNullability)
+            : sourceNullability;
+        final boolean[] nullableSources = new boolean[nullability.size()];
+        for (int i = 0; i < nullableSources.length; i++) {
+            nullableSources[i] = Boolean.TRUE.equals(nullability.get(i));
+        }
+        // A constant text the plan folds is written as the folded value (see ApproximateText).
+        final List<Object> sourceFolding = new ArrayList<>();
+        for (final ResultSetColumn sourceColumn : resultSet.getColumns()) {
+            sourceFolding.add(Boolean.valueOf(sourceColumn.isFoldedText()));
+        }
+        final List<Object> folding = virtual ? VirtualColumns.spread(table, sourceFolding) : sourceFolding;
+        final boolean[] foldedSources = new boolean[folding.size()];
+        for (int i = 0; i < foldedSources.length; i++) {
+            foldedSources[i] = Boolean.TRUE.equals(folding.get(i));
+        }
+        for (final Row resultRow : resultSet.getRows()) {
+            final Row typedRow = new Row(virtual ? VirtualColumns.spread(table, resultRow.getValues())
+                : new ArrayList<>(resultRow.getValues()));
+            if (ctx.columnList() != null) {
+                queryExecutor.writeCtasRow(table, typedRow, envelopeName, nullableSources, foldedSources);
+                // A CHECK the column list declares holds for the rows the query brings (documented).
+                queryExecutor.enforceCheckConstraints(table, typedRow, fullName);
+            } else {
+                queryExecutor.coerceRowTypesLenient(table, typedRow);
+            }
+            stored.insert(typedRow);
+        }
+    }
+
+    /**
+     * The table a CREATE OR REPLACE replaces gives up its name to the new one, once that is judged whole. It loses the
+     * foreign keys other tables hold on it, as a dropped one does, and is kept as a dropped version: SHOW TABLES
+     * HISTORY lists it, and an UNDROP brings it back once the name is free, the most recently replaced first
+     * (live-verified).
+     *
+     * @return the name whose grants COPY GRANTS set aside for the new table, or null without it
+     */
+    String dropReplaced(final String databaseName, final Schema schema, final Table replaced,
+                                final List<HeldForeignKey> heldKeys, final boolean copyGrants) {
+        final ForeignKeyDependents dependents = new ForeignKeyDependents(catalog);
+        dependents.drop(heldKeys != null ? heldKeys : dependents.find(databaseName, schema, replaced), databaseName,
+            schema, replaced);
+        final String tableName = replaced.getName();
+        final String fullyQualifiedName = QualifiedName.key(databaseName, schema.getName(), tableName);
+        final DroppedObject version = replacedVersion(catalog, databaseName, schema, replaced, fullyQualifiedName);
+        catalog.recordDropped("TABLE:" + fullyQualifiedName, version);
+        schema.dropTable(tableName);
+        if (!replaced.isTemporary()) {
+            MaterializedViewValidity.baseTableDropped(catalog, databaseName, schema.getName(), tableName);
+        }
+        // Another session's open transaction that wrote the replaced table commits into it, never into the new one,
+        // which stays as the CREATE left it, and the version comes back with what it committed (live-verified).
+        final String setAside = queryExecutor.getTransactionManager().setAsideIfWritten(fullyQualifiedName);
+        if (setAside != null) {
+            version.setStorageSetAside(setAside);
+        } else {
+            final String kept = queryExecutor.getStorageEngine().keepDropped(fullyQualifiedName);
+            if (kept != null) {
+                version.keepStorage(fullyQualifiedName, kept);
+            }
+        }
+        // Discard buffered writes for the replaced table so pre-replace rows from this same transaction aren't
+        // flushed to (or resurrected in) the new table's storage at commit.
+        queryExecutor.getTransactionManager().discardBufferedWritesFor(fullyQualifiedName);
+        if (ddl.getStreamManager() != null) {
+            ddl.getStreamManager().onTableDropped(fullyQualifiedName);
+        }
+        logger.trace("Dropped existing table for OR REPLACE: {}", fullyQualifiedName);
+        if (!copyGrants) {
+            return null;
+        }
+        // Every privilege but OWNERSHIP passes to the new table.
+        final String grantsSetAside = schema.qualifiedName(tableName);
+        GrantNames.setAside(catalog, "TABLE", grantsSetAside);
+        return grantsSetAside;
+    }
+
     /** The dropped version a replaced table leaves: its rows, and the retention its database and schema give it. */
     private DroppedObject replacedVersion(final Catalog catalog, final String databaseName, final Schema schema,
                                           final Table table, final String fullyQualifiedName) {
         final TableStorage storage = queryExecutor.getStorageEngine().getTableStorage(fullyQualifiedName);
         final List<Row> rows = storage == null ? new ArrayList<Row>() : new ArrayList<Row>(storage.scan());
         return new DroppedObject(table, rows,
-            RetentionChain.effectiveDays(catalog.getDatabase(databaseName), schema, table));
+            RetentionChain.effectiveDays(catalog, catalog.getDatabase(databaseName), schema, table));
     }
 
     /**
-     * A new table starts with an empty table stage and no COPY load history. Both are its own: a table of the
-     * other persistence hidden beneath it or above it under the same name keeps its files and its history.
+     * A new table starts with an empty table stage of its own: a table of the other persistence hidden beneath it or
+     * above it under the same name keeps its files.
      */
-    private void resetTableStage(final Schema schema, final String tableName, final String fullyQualifiedName) {
-        final Table created = schema.tableExact(tableName);
+    private void resetTableStage(final String fullyQualifiedName) {
         queryExecutor.resetInternalTableStageDir(fullyQualifiedName);
-        queryExecutor.resetCopyLoadHistory(fullyQualifiedName, created != null && created.isTemporary());
     }
 
     /**
@@ -1109,6 +1293,7 @@ public class CreateTableHandler implements CommandHandler {
             table.setClusterKeys(clusterKeys, clusterByText(ctx));
         }
         InlineTags.applyFrom(table, ctx.tableTailOption(), queryExecutor);
+        AttachedContacts.applyFrom(table, ctx.tableTailOption(), catalog);
         applyChangeTracking(ctx, table);
     }
 
@@ -1273,7 +1458,7 @@ public class CreateTableHandler implements CommandHandler {
      * groups. A table may carry only ONE, wherever it sits: a second clause is refused
      * (live-verified, and the refusal is specific to COMMENT — a repeated CLUSTER BY is accepted).
      */
-    private static List<FrostlakeParser.CommentClauseContext> tailComments(final FrostlakeParser.CreateStatementContext ctx) {
+    static List<FrostlakeParser.CommentClauseContext> tailComments(final FrostlakeParser.CreateStatementContext ctx) {
         final List<FrostlakeParser.CommentClauseContext> comments = new ArrayList<>(ctx.commentClause());
         int written = 0;
         for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
@@ -1301,7 +1486,7 @@ public class CreateTableHandler implements CommandHandler {
         return false;
     }
 
-    private static List<FrostlakeParser.ClusterByClauseContext> tailClusterBy(final FrostlakeParser.CreateStatementContext ctx) {
+    static List<FrostlakeParser.ClusterByClauseContext> tailClusterBy(final FrostlakeParser.CreateStatementContext ctx) {
         final List<FrostlakeParser.ClusterByClauseContext> clauses = new ArrayList<>();
         for (final FrostlakeParser.TableTailOptionContext tail : ctx.tableTailOption()) {
             if (tail.clusterByClause() != null) {

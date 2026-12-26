@@ -45,17 +45,24 @@ public class CaseExactObjectNamesTest extends MeasuredCellsTestSupport {
             {"CREATE OR REPLACE SEQUENCE Q775 START = 10", "Sequence Q775 successfully created."},
             {"SELECT \"q775\".NEXTVAL, q775.NEXTVAL", "1|10"},
         });
-        answer("SHOW VIEWS LIKE '%775'");
+        assertEngineListing("<TIME>|V775||TEST_DB|TEST_SCHEMA|SYSADMIN||CREATE OR REPLACE VIEW V775 AS SELECT 2 AS "
+                + "a|false|false|ROLE|OFF ;; <TIME>|v775||TEST_DB|TEST_SCHEMA|SYSADMIN||CREATE OR REPLACE VIEW "
+                + "\"v775\" AS SELECT 1 AS a|false|false|ROLE|OFF",
+            "SHOW VIEWS LIKE '%775'");
         assertAnswer("V775 ;; v775", NAMES);
-        answer("SHOW SEQUENCES LIKE '%775'");
+        assertEngineListing("Q775|TEST_DB|TEST_SCHEMA|11|1|<TIME>|SYSADMIN||ROLE|N ;; "
+                + "q775|TEST_DB|TEST_SCHEMA|2|1|<TIME>|SYSADMIN||ROLE|N",
+            "SHOW SEQUENCES LIKE '%775'");
         assertAnswer("Q775 ;; q775", NAMES);
         assertCells(new String[][] {
             {"DROP VIEW \"v775\"", "v775 successfully dropped."},
             {"DROP SEQUENCE \"q775\"", "q775 successfully dropped."},
         });
-        answer("SHOW VIEWS LIKE '%775'");
+        assertEngineListing("<TIME>|V775||TEST_DB|TEST_SCHEMA|SYSADMIN||CREATE OR REPLACE VIEW V775 AS SELECT 2 AS "
+                + "a|false|false|ROLE|OFF",
+            "SHOW VIEWS LIKE '%775'");
         assertAnswer("V775", NAMES);
-        answer("SHOW SEQUENCES LIKE '%775'");
+        assertEngineListing("Q775|TEST_DB|TEST_SCHEMA|11|1|<TIME>|SYSADMIN||ROLE|N", "SHOW SEQUENCES LIKE '%775'");
         assertAnswer("Q775", NAMES);
     }
 
@@ -68,19 +75,21 @@ public class CaseExactObjectNamesTest extends MeasuredCellsTestSupport {
             {"CREATE OR REPLACE STAGE \"st775\"", "Stage area st775 successfully created."},
             {"CREATE OR REPLACE STAGE ST775", "Stage area ST775 successfully created."},
         });
-        answer("SHOW FILE FORMATS LIKE '%775'");
+        engine.execute("SHOW FILE FORMATS LIKE '%775'");
         assertAnswer("FF775|PARQUET ;; ff775|CSV",
             "SELECT \"name\", \"type\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
-        answer("SHOW STAGES LIKE '%775'");
+        assertEngineListing("<TIME>|ST775|TEST_DB|TEST_SCHEMA||N|N|SYSADMIN||null|INTERNAL|null|null|null|null|ROLE|N "
+                + ";; <TIME>|st775|TEST_DB|TEST_SCHEMA||N|N|SYSADMIN||null|INTERNAL|null|null|null|null|ROLE|N",
+            "SHOW STAGES LIKE '%775'");
         assertAnswer("ST775 ;; st775", NAMES);
     }
 
     @Test
     public void aQuotedNameInAnotherCaseReachesNothing() {
-        answer("CREATE OR REPLACE SEQUENCE ONLYUPQ");
-        answer("CREATE OR REPLACE VIEW ONLYUPV AS SELECT 1 AS a");
-        answer("CREATE OR REPLACE FILE FORMAT ONLYUPF TYPE = CSV");
-        answer("CREATE OR REPLACE STAGE ONLYUPS");
+        engine.execute("CREATE OR REPLACE SEQUENCE ONLYUPQ");
+        engine.execute("CREATE OR REPLACE VIEW ONLYUPV AS SELECT 1 AS a");
+        engine.execute("CREATE OR REPLACE FILE FORMAT ONLYUPF TYPE = CSV");
+        engine.execute("CREATE OR REPLACE STAGE ONLYUPS");
         assertCells(new String[][] {
             {"SELECT \"onlyupq\".NEXTVAL", "REFUSED SQL compilation error: error line 1 at position 7 | invalid "
                 + "identifier '\"onlyupq\".NEXTVAL'"},

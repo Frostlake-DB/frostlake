@@ -17,13 +17,16 @@
 package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.ConditionalDdlOutcome;
+import dev.frostlake.executor.HiddenObject;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.ParseTreeText;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ShowResultHelpers;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
+import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.GrantNames;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.RelationKind;
@@ -75,7 +78,10 @@ public final class SemanticViewCommandHandler {
     }
 
     /**
-     * CREATE [OR REPLACE] SEMANTIC VIEW [IF NOT EXISTS].
+     * CREATE [OR REPLACE | OR ALTER] SEMANTIC VIEW [IF NOT EXISTS]. OR ALTER brings a view that is there to the
+     * written definition: what it had and the statement leaves out, its comment included, is gone, while its owner,
+     * its privileges, its tags and the moment it was created stay (documented). It takes neither IF NOT EXISTS nor
+     * COPY GRANTS.
      *
      * @param ctx         the statement
      * @param ifNotExists whether IF NOT EXISTS is written
@@ -84,14 +90,21 @@ public final class SemanticViewCommandHandler {
      */
     public Object create(final FrostlakeParser.CreateStatementContext ctx, final boolean ifNotExists,
                          final DDLCommandHandler ddl) {
+        final boolean orAlter = ctx.or_alter() != null;
+        if (orAlter && (ifNotExists || ctx.semanticViewBody().copyGrants() != null)) {
+            final Token word = ifNotExists ? ctx.if_not_exists().getStart()
+                : ctx.semanticViewBody().copyGrants().getStart();
+            throw new RuntimeException(SqlCompilationError.of(ShowScopeRefusal.syntaxErrorAt(word, word.getText())));
+        }
         final String[] parts = queryExecutor.createdNameParts(ctx);
         final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
         final String name = parts[parts.length - 1];
         ddl.checkCreatePrivilege(Privilege.CREATE_SEMANTIC_VIEW, schema);
         // Another kind holding the name is refused before OR REPLACE or IF NOT EXISTS is weighed.
         schema.rejectNameHeldByOtherKind(name, RelationKind.SEMANTIC_VIEW, false);
-        final boolean exists = schema.getSemanticViewExact(name) != null;
-        if (exists && ctx.or_replace() == null) {
+        final SemanticView standing = schema.getSemanticViewExact(name);
+        final boolean exists = standing != null;
+        if (exists && ctx.or_replace() == null && !orAlter) {
             if (ifNotExists) {
                 ConditionalDdlOutcome.createSkipped();
                 return null;
@@ -142,12 +155,28 @@ public final class SemanticViewCommandHandler {
         }
         new SemanticViewTypes(queryExecutor).type(tables, expressions, writtenExpressions);
         if (exists) {
+            AccountPrivileges.requireOwnership(queryExecutor, "SEMANTIC_VIEW", schema.getSemanticViewExact(name),
+                schema.qualifiedName(name));
             schema.dropSemanticViewExact(name);
+        }
+        if (!exists || body.copyGrants() == null && !orAlter) {
+            // A new view starts with none of the privileges a dropped one of its name left, nor those of the one it
+            // replaces, which COPY GRANTS alone hands on (documented).
+            GrantNames.created(catalog, "SEMANTIC_VIEW", schema.qualifiedName(name));
         }
         final SemanticView view = new SemanticView(name, new ArrayList<SemanticTable>(tables.values()),
             relationships, expressions, body.commentClause() != null ? ddl.extractComment(body.commentClause())
                 : null);
         view.setOwner(catalog.currentRoleForOwner());
+        if (exists && orAlter) {
+            view.setOwner(standing.getOwner());
+            view.restoreCreatedTime(standing.getCreatedTime());
+            for (final Map.Entry<String, String> tag : standing.getTagValues().entrySet()) {
+                view.setTag(tag.getKey(), tag.getValue());
+            }
+            view.markDdl(catalog.currentUserForDdl());
+            ConditionalDdlOutcome.alteredInPlace();
+        }
         schema.addSemanticView(view);
         return null;
     }
@@ -308,7 +337,8 @@ public final class SemanticViewCommandHandler {
     }
 
     /**
-     * The view a statement names, or the refusal of a missing one.
+     * The view a statement names, or the refusal of a missing one; one the session holds no privilege on is not
+     * there for it.
      *
      * @param parts the name's parts, as written
      * @return the view
@@ -319,6 +349,10 @@ public final class SemanticViewCommandHandler {
         if (view == null) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Semantic View",
                 owner.qualifiedName(parts[parts.length - 1])));
+        }
+        final String fullName = owner.qualifiedName(view.getName());
+        if (HiddenObject.hides(queryExecutor.getSecurityManager(), "SEMANTIC_VIEW", fullName, view.getOwner())) {
+            throw HiddenObject.refusal("SEMANTIC_VIEW", fullName);
         }
         return view;
     }
@@ -463,13 +497,15 @@ public final class SemanticViewCommandHandler {
     }
 
     /**
-     * The SHOW SEMANTIC VIEWS rows of the given schemas, each schema's by name.
+     * The SHOW SEMANTIC VIEWS rows of the given schemas, each schema's by name: the views the session sees.
      *
      * @param schemas the schemas listed
      * @param terse   whether the statement was written SHOW TERSE
+     * @param sight   which objects the session sees
      * @return the rows
      */
-    public static List<Row> showRows(final List<Schema> schemas, final boolean terse) {
+    public static List<Row> showRows(final List<Schema> schemas, final boolean terse,
+                                     final DefinitionOwnership sight) {
         final List<Row> rows = new ArrayList<Row>();
         for (final Schema schema : schemas) {
             final List<SemanticView> views = new ArrayList<SemanticView>(schema.getSemanticViews());
@@ -480,6 +516,9 @@ public final class SemanticViewCommandHandler {
                 }
             });
             for (final SemanticView view : views) {
+                if (!sight.sees("SEMANTIC_VIEW", schema.qualifiedName(view.getName()), view.getOwner())) {
+                    continue;
+                }
                 final Object created = ShowResultHelpers.createdOn(view.getCreatedTime());
                 if (terse) {
                     rows.add(new Row(Arrays.<Object>asList(created, view.getName(), "SEMANTIC_VIEW",
@@ -494,6 +533,21 @@ public final class SemanticViewCommandHandler {
             }
         }
         return rows;
+    }
+
+    /**
+     * Refuses a change to a semantic view the session does not own (documented), one it holds no privilege on as
+     * missing.
+     *
+     * @param view   the view
+     * @param schema the schema that holds it
+     */
+    void requireOwnership(final SemanticView view, final Schema schema) {
+        final String fullName = schema.qualifiedName(view.getName());
+        if (HiddenObject.hides(queryExecutor.getSecurityManager(), "SEMANTIC_VIEW", fullName, view.getOwner())) {
+            throw HiddenObject.refusal("SEMANTIC_VIEW", fullName);
+        }
+        AccountPrivileges.requireOwnership(queryExecutor, "SEMANTIC_VIEW", view, fullName);
     }
 
     /**
@@ -515,21 +569,39 @@ public final class SemanticViewCommandHandler {
      * @return null
      */
     public Object rename(final FrostlakeParser.AlterStatementContext ctx) {
-        final String[] parts = ParseTreeText.qualifiedNameParts(ctx.qualifiedName());
-        final SemanticView view = ctx.if_exists() != null ? find(parts) : require(parts);
+        return rename(ParseTreeText.qualifiedNameParts(ctx.qualifiedName()),
+            queryExecutor.resolveObjectNameParts(ctx.objectName()), ctx.if_exists() != null);
+    }
+
+    /**
+     * Renames the semantic view {@code parts} names, whatever way its name is written.
+     *
+     * @param parts    the view's name, its canonical parts
+     * @param target   the new name, its canonical parts
+     * @param ifExists whether a view that is not there is passed over
+     * @return null
+     */
+    Object rename(final String[] parts, final String[] target, final boolean ifExists) {
+        final SemanticView view = ifExists ? find(parts) : require(parts);
         if (view == null) {
             return null;
         }
         final Schema from = catalog.requireOwningSchema(QualifiedName.of(parts));
-        final String[] target = queryExecutor.resolveObjectNameParts(ctx.objectName());
+        requireOwnership(view, from);
         final Schema to = target.length > 1 ? catalog.requireOwningSchema(QualifiedName.of(target)) : from;
         final String newName = target[target.length - 1];
+        queryExecutor.refuseHiddenName("SEMANTIC_VIEW", to, target, false, null);
         final RelationKind holder = to.relationKindOf(newName);
         if (holder != null && holder != RelationKind.SEMANTIC_VIEW) {
             // A rename names no kind (live-verified).
             throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(newName)
                 + "' already exists."));
         }
+        if (holder == null) {
+            // A renamed object is created under its new name, in its own schema as in another.
+            queryExecutor.requireCreatePrivilege(Privilege.CREATE_SEMANTIC_VIEW, to);
+        }
+        final String grantedBefore = from.qualifiedName(view.getName());
         if (to == from) {
             from.renameSemanticView(view.getName(), newName);
         } else {
@@ -541,6 +613,8 @@ public final class SemanticViewCommandHandler {
             view.rename(newName);
             to.addSemanticView(view);
         }
+        // The privileges granted on the view go with it to its new name.
+        GrantNames.renamed(catalog, "SEMANTIC_VIEW", grantedBefore, to.qualifiedName(view.getName()));
         view.markDdl(null);
         return null;
     }

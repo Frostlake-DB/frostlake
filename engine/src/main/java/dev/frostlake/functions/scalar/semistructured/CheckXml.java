@@ -16,7 +16,9 @@
 
 package dev.frostlake.functions.scalar.semistructured;
 
+import dev.frostlake.functions.ArrayArgumentKind;
 import dev.frostlake.functions.BuiltInFunction;
+import dev.frostlake.functions.scalar.conversion.BooleanWords;
 import dev.frostlake.types.StringType;
 
 import java.util.List;
@@ -24,8 +26,9 @@ import java.util.List;
 /**
  * CHECK_XML(text [, disable_auto_convert]) — NULL when the input is NULL, empty, or a valid XML
  * document; otherwise the parse-error message (without the {@code Error parsing XML:} prefix
- * PARSE_XML uses). The optional second argument is accepted for Snowflake compatibility; it cannot
- * affect validity.
+ * PARSE_XML uses). The optional second argument is the flag PARSE_XML takes: it cannot affect validity, but it has
+ * to be one - a text that names neither TRUE nor FALSE is "Boolean value 'x' is not recognized" on the row, and an
+ * argument typed as an ARRAY, an OBJECT, a BINARY or a date is refused by the call's types as the statement compiles.
  */
 public class CheckXml extends BuiltInFunction {
 
@@ -33,6 +36,10 @@ public class CheckXml extends BuiltInFunction {
 
     @Override
     public Object evaluate(final List<Object> args) {
+        if (args.size() > 1 && args.get(1) instanceof CharSequence
+                && BooleanWords.read(args.get(1).toString()) == null) {
+            throw new RuntimeException("Boolean value '" + args.get(1) + "' is not recognized");
+        }
         if (args.get(0) == null) return null;
         try {
             ParseXml.parseDocument(args.get(0).toString(), true);
@@ -40,6 +47,12 @@ public class CheckXml extends BuiltInFunction {
         } catch (final IllegalArgumentException e) {
             return e.getMessage();
         }
+    }
+
+    /** The second argument is a flag. */
+    @Override
+    public ArrayArgumentKind arrayArgumentKind(final int position) {
+        return position == 1 ? ArrayArgumentKind.FLAG : null;
     }
 
     @Override

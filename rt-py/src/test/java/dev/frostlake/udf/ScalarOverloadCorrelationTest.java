@@ -16,19 +16,22 @@
 
 package dev.frostlake.udf;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery that calls a name with a scalar overload beside an aggregate one is judged by the overload
- * its arguments choose: the scalar over a FROM promises no one row and is refused as an unsupported subquery, the
- * aggregate is answered, and a subquery with no FROM is one row whatever it calls (all live-verified).
+ * A correlated subquery that calls a name with a scalar overload beside an aggregate one is computed for each outer row
+ * with the overload its arguments choose: the scalar over a FROM gives a row for each of the relation's, the aggregate
+ * one row, and a subquery with no FROM is one row whatever it calls. The cells asserted as the engine's answer are its
+ * own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class ScalarOverloadCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test
-    public void aCorrelatedCallIsJudgedByTheOverloadItsArgumentsChoose() {
+    public void aCorrelatedCallRunsTheOverloadItsArgumentsChoose() {
         assertAnswer("Table T successfully created.", "CREATE TABLE t(v INT, s VARCHAR)");
         assertAnswer("2", "INSERT INTO t VALUES (1,'a'),(2,'b')");
         assertAnswer("Function MIX successfully created.",
@@ -39,16 +42,13 @@ public class ScalarOverloadCorrelationTest extends MeasuredCellsTestSupport {
                 + "def aggregate_state(self):\n        return self._s\n    def accumulate(self, x):\n        self._s "
                 + "+= str(x)\n    def merge(self, other):\n        self._s += other\n    def finish(self):\n        "
                 + "return 'agg:' + self._s\n$$");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("scalar1 ;; scalar2",
             "SELECT (SELECT mix(t2.v) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
         assertAnswer("agg:a ;; agg:b", "SELECT (SELECT mix(t2.s) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("A ;; B",
             "SELECT (SELECT UPPER(t2.s) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
         assertAnswer("a ;; b", "SELECT (SELECT MAX(t2.s) FROM t t2 WHERE t2.v = t.v) FROM t ORDER BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 8",
+        assertEngineAnswer("scalar1 ;; scalar2",
             "SELECT (SELECT mix(t2.v) FROM t t2 WHERE t2.v = t.v LIMIT 1) FROM t ORDER BY 1");
         assertAnswer("1", "SELECT v FROM t WHERE (SELECT mix(t.v)) = 'scalar1'");
         assertAnswer("1", "SELECT v FROM t WHERE (SELECT UPPER(t.s)) = 'A'");

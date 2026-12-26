@@ -275,13 +275,12 @@ private static final Map<String, List<FormatProperty>> TREES = new LinkedHashMap
                 "invalid value [" + written + "] for parameter 'TYPE'"));
         }
         if ("SKIP_HEADER".equals(upper)) {
-            try {
-                if (Integer.parseInt(value) < 0) {
+            for (int i = 0; i < Math.max(1, value.length()); i++) {
+                if (value.isEmpty() || !Character.isDigit(value.charAt(i))) {
+                    // A negative number, and a text that is no number (live-verified).
                     throw new RuntimeException(SqlCompilationError.of(
-                        "invalid value [" + value + "] for parameter 'SKIP_HEADER'"));
+                        "invalid value [" + written + "] for parameter 'SKIP_HEADER'"));
                 }
-            } catch (final NumberFormatException ignored) {
-                // A non-numeric SKIP_HEADER never parses this far.
             }
         }
         if ("COMPRESSION".equals(upper)) {

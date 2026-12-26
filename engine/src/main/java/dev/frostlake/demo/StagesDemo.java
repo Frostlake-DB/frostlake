@@ -50,6 +50,11 @@ public class StagesDemo extends AbstractDemo {
             // default config refuses (a real account refuses those URLs).
             engine.getConfig().setProperty(EngineConfig.PROP_STAGE_FILE_URL_ENABLED, "true");
 
+            // A stage is created in a schema, so the session needs a current database and schema first.
+            engine.execute("CREATE DATABASE etl_demo");
+            engine.execute("USE DATABASE etl_demo");
+            engine.execute("USE SCHEMA PUBLIC");
+
             // Create a temporary directory for our stage
             final Path stageDir = Files.createTempDirectory("demo_stage");
             System.out.println("Created temporary stage directory: " + stageDir);
@@ -70,7 +75,7 @@ public class StagesDemo extends AbstractDemo {
 
             // ==================== DEMO 3: LIST WITH PATTERN ====================
             System.out.println("\n----- DEMO 3: LIST CSV FILES ONLY -----");
-            final ResultSet csvResult = engine.executeQuery("LIST @my_data_stage PATTERN = '*.csv'");
+            final ResultSet csvResult = engine.executeQuery("LIST @my_data_stage PATTERN = '.*[.]csv'");
             System.out.println("CSV files:");
             printResultSet(csvResult);
 
@@ -87,12 +92,12 @@ public class StagesDemo extends AbstractDemo {
 
             engine.execute("CREATE STAGE csv_stage " +
                 "URL = 'file://" + csvStageDir + "' " +
-                "FILE_FORMAT = 'CSV' " +
+                "FILE_FORMAT = (TYPE = CSV) " +
                 "COMMENT = 'Stage for CSV files'");
 
             engine.execute("CREATE STAGE json_stage " +
                 "URL = 'file://" + jsonStageDir + "' " +
-                "FILE_FORMAT = 'JSON' " +
+                "FILE_FORMAT = (TYPE = JSON) " +
                 "COMMENT = 'Stage for JSON files'");
 
             System.out.println("✓ Created csv_stage");
@@ -144,12 +149,9 @@ public class StagesDemo extends AbstractDemo {
             // ==================== DEMO 8: REAL-WORLD SCENARIO ====================
             System.out.println("\n----- DEMO 8: REAL-WORLD ETL SCENARIO -----");
 
-            // Create database and table
-            engine.execute("CREATE DATABASE etl_demo");
-            engine.execute("USE DATABASE etl_demo");
-            engine.execute("USE SCHEMA PUBLIC");
-            engine.execute("CREATE TABLE customers (final id INTEGER, final name VARCHAR, final region VARCHAR)");
-            System.out.println("✓ Created database and table");
+            // Create the table the files load into
+            engine.execute("CREATE TABLE customers (id INTEGER, name VARCHAR, region VARCHAR)");
+            System.out.println("✓ Created table");
 
             // Create staging area
             final Path etlStageDir = stageDir.resolve("etl_stage");

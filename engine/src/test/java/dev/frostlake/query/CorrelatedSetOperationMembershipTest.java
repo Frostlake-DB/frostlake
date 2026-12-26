@@ -16,29 +16,26 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
-import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * A correlated set operation under EXISTS or IN is judged operand by operand: a UNION of operands that read the
- * outer row alike is answered, one whose operands read it differently — another outer column, another comparison,
- * sides swapped, another relation of the outer row, no outer name at all — is refused, an operand the statistics
- * prove empty drops out, INTERSECT, EXCEPT and MINUS keep their first operand's correlation only, a second operand
- * the statistics prove empty aside, and a LIMIT is refused. Every cell is live-verified.
+ * A correlated set operation under EXISTS or IN is computed for each outer row, operand by operand: a UNION whose
+ * operands read the outer row alike or differently - another outer column, another comparison, sides swapped, another
+ * relation of the outer row, no outer name at all - an operand that answers no row, INTERSECT, EXCEPT and MINUS, and
+ * one under a LIMIT. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED = "Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void seed() {
@@ -68,19 +65,6 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
     private void assertCells(final String[][] cells) {
         for (final String[] cell : cells) {
             assertEquals(cell[1], rows(cell[0]), cell[0]);
-        }
-    }
-
-    private void assertUnsupported(final String[][] cells) {
-        for (final String[] cell : cells) {
-            final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(cell[0]);
-                }
-            }, cell[0]);
-            assertTrue(refused.getMessage() != null && refused.getMessage().contains(UNSUPPORTED + cell[1]),
-                cell[0] + " should be refused at " + cell[1] + " but read: " + refused.getMessage());
         }
     }
 
@@ -151,68 +135,98 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void operandsThatReadTheOuterRowDifferentlyAreRefused() {
-        assertUnsupported(new String[][] {
-            {exists("SELECT 1 WHERE fz.id = 7 UNION ALL SELECT 1 FROM g WHERE g.id = fz.id"), "24"},
-            {exists("SELECT fz.id + 1 UNION ALL SELECT 1 WHERE id = 7"), "24"},
-            {exists("SELECT 1 WHERE id IN (5, 7) UNION ALL SELECT 1 WHERE fz.s LIKE 'a%'"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 WHERE fz.id = 7"), "24"},
-            {exists("SELECT 1 WHERE fz.id = 7 UNION ALL SELECT 1 FROM g WHERE g.id = 5"), "24"},
-            {exists("SELECT 1 UNION ALL SELECT 1 WHERE id = 7"), "24"},
-            {exists("SELECT 1 WHERE fz.id = 5 UNION ALL SELECT 1 WHERE 7 = fz.id"), "24"},
-            {exists("SELECT 1 WHERE fz.id > 6 UNION ALL SELECT 1 WHERE fz.id > 4"), "24"},
-            {exists("SELECT 1 WHERE fz.id IN (5, 6) UNION ALL SELECT 1 WHERE fz.id IN (7)"), "24"},
-            {exists("SELECT 1 WHERE fz.id = 5 AND fz.s = 'a' UNION ALL SELECT 1 WHERE fz.id = 7"), "24"},
-            {exists("SELECT 1 WHERE fz.id = 5 OR fz.id = 6 UNION ALL SELECT 1 WHERE fz.id = 7"), "24"},
-            {exists("SELECT 1 WHERE fz.s = 'a' UNION ALL SELECT 1 WHERE fz.id = 7"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.v = fz.id + 43"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id < fz.id"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.s = fz.s"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g"), "24"},
-            {exists("SELECT 1 WHERE fz.id = 5 UNION ALL SELECT 1 WHERE fz.id = LENGTH(fz.s) + 6"), "24"},
-            {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.s = fz.s UNION ALL SELECT 7 WHERE fz.s = 'b') "
-                + "ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT 5 UNION ALL SELECT 7 WHERE fz.s = 'b') ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id UNION ALL SELECT 7) ORDER BY id",
-                "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id UNION SELECT 7) ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT id UNION ALL SELECT 7) ORDER BY id", "31"},
-            {"SELECT id FROM fz WHERE id IN (SELECT fz.id UNION ALL SELECT 7) ORDER BY id", "31"},
-        });
+    public void operandsThatReadTheOuterRowDifferentlyAreAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id = 7 UNION ALL SELECT 1 FROM g WHERE g.id = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT fz.id + 1 UNION ALL SELECT 1 WHERE id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE id IN (5, 7) UNION ALL SELECT 1 WHERE fz.s LIKE 'a%'"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 WHERE fz.id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id = 7 UNION ALL SELECT 1 FROM g WHERE g.id = 5"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 UNION ALL SELECT 1 WHERE id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id = 5 UNION ALL SELECT 1 WHERE 7 = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id > 6 UNION ALL SELECT 1 WHERE fz.id > 4"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id IN (5, 6) UNION ALL SELECT 1 WHERE fz.id IN (7)"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id = 5 AND fz.s = 'a' UNION ALL SELECT 1 WHERE fz.id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id = 5 OR fz.id = 6 UNION ALL SELECT 1 WHERE fz.id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.s = 'a' UNION ALL SELECT 1 WHERE fz.id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.v = fz.id + 43"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id < fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.s = fz.s"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE fz.id = 5 UNION ALL SELECT 1 WHERE fz.id = LENGTH(fz.s) + 6"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.s = fz.s UNION ALL SELECT 7 WHERE fz.s = 'b') "
+                + "ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT 5 UNION ALL SELECT 7 WHERE fz.s = 'b') ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id UNION ALL SELECT 7) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id UNION SELECT 7) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT id UNION ALL SELECT 7) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT fz.id UNION ALL SELECT 7) ORDER BY id");
     }
 
     @Test
-    public void anOperandTheSingleSelectRuleRefusesIsRefused() {
-        assertUnsupported(new String[][] {
-            {exists("SELECT 1 WHERE b UNION ALL SELECT 1 WHERE id = 7"), "24"},
-            {exists("SELECT COUNT(*) WHERE id = 5 UNION ALL SELECT 1 WHERE id = 7"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE fz.b"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id + fz.id = 12"), "24"},
-            {exists("SELECT MAX(g.v) FROM g WHERE g.id = fz.id UNION ALL SELECT 1 WHERE FALSE"), "24"},
-            {exists("SELECT 1 WHERE id = 5 UNION ALL SELECT 1 WHERE id = 7 LIMIT 1"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id = 7 LIMIT 5"), "24"},
-            {"SELECT id FROM fz WHERE id IN (SELECT 5 WHERE s = 'a' UNION ALL SELECT 7 WHERE s = 'b' LIMIT 3) "
-                + "ORDER BY id", "31"},
-            {"SELECT id, (SELECT 1 WHERE id = 5 UNION ALL SELECT 1 WHERE FALSE) FROM fz ORDER BY id", "12"},
-        });
+    public void anOperandOfAnyOtherShapeIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE b UNION ALL SELECT 1 WHERE id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT COUNT(*) WHERE id = 5 UNION ALL SELECT 1 WHERE id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE fz.b"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id + fz.id = 12"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT MAX(g.v) FROM g WHERE g.id = fz.id UNION ALL SELECT 1 WHERE FALSE"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 WHERE id = 5 UNION ALL SELECT 1 WHERE id = 7 LIMIT 1"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id = 7 LIMIT 5"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE id IN (SELECT 5 WHERE s = 'a' UNION ALL SELECT 7 WHERE s = 'b' LIMIT 3) "
+                + "ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|1 ;; 7|null",
+            "SELECT id, (SELECT 1 WHERE id = 5 UNION ALL SELECT 1 WHERE FALSE) FROM fz ORDER BY id");
     }
 
     @Test
     public void operandsReadingTwoRelationsOfTheOuterRowDiffer() {
         engine.execute("CREATE TABLE q (v NUMBER)");
         engine.execute("INSERT INTO q VALUES (1), (2)");
-        assertUnsupported(new String[][] {
-            {"SELECT fz.id, g.id FROM fz JOIN g ON TRUE WHERE EXISTS (SELECT 1 WHERE fz.id = 5 "
-                + "UNION ALL SELECT 1 WHERE g.id = 6) ORDER BY 1, 2", "48"},
-            {"SELECT fz.id, g.id FROM fz JOIN g ON TRUE WHERE EXISTS (SELECT 1 WHERE fz.s = 'a' "
-                + "UNION ALL SELECT 1 WHERE g.s = 'a') ORDER BY 1, 2", "48"},
-            {"SELECT fz.id, f2.id FROM fz JOIN fz f2 ON TRUE WHERE EXISTS (SELECT 1 WHERE fz.id = 5 "
-                + "UNION ALL SELECT 1 WHERE f2.id = 7) ORDER BY 1, 2", "53"},
-            {"SELECT fz.id, g.id FROM fz JOIN g ON TRUE WHERE fz.id IN (SELECT 5 WHERE fz.s = 'a' "
-                + "UNION ALL SELECT 7 WHERE g.s = 'a') ORDER BY 1, 2", "58"},
-            {"SELECT q.v, fz.id FROM q JOIN fz ON TRUE WHERE EXISTS (SELECT 1 WHERE v = 1 "
-                + "UNION ALL SELECT 1 WHERE id = 7) ORDER BY 1, 2", "47"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 5|6 ;; 7|6",
+            "SELECT fz.id, g.id FROM fz JOIN g ON TRUE WHERE EXISTS (SELECT 1 WHERE fz.id = 5 "
+                + "UNION ALL SELECT 1 WHERE g.id = 6) ORDER BY 1, 2");
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 5|6 ;; 7|5",
+            "SELECT fz.id, g.id FROM fz JOIN g ON TRUE WHERE EXISTS (SELECT 1 WHERE fz.s = 'a' "
+                + "UNION ALL SELECT 1 WHERE g.s = 'a') ORDER BY 1, 2");
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 5|7 ;; 7|7",
+            "SELECT fz.id, f2.id FROM fz JOIN fz f2 ON TRUE WHERE EXISTS (SELECT 1 WHERE fz.id = 5 "
+                + "UNION ALL SELECT 1 WHERE f2.id = 7) ORDER BY 1, 2");
+        EngineOnlyAnswers.assertAnswer(engine, "5|5 ;; 5|6 ;; 7|5",
+            "SELECT fz.id, g.id FROM fz JOIN g ON TRUE WHERE fz.id IN (SELECT 5 WHERE fz.s = 'a' "
+                + "UNION ALL SELECT 7 WHERE g.s = 'a') ORDER BY 1, 2");
+        EngineOnlyAnswers.assertAnswer(engine, "1|5 ;; 1|7 ;; 2|7",
+            "SELECT q.v, fz.id FROM q JOIN fz ON TRUE WHERE EXISTS (SELECT 1 WHERE v = 1 "
+                + "UNION ALL SELECT 1 WHERE id = 7) ORDER BY 1, 2");
         assertCells(new String[][] {
             {"SELECT q.v, fz.id FROM q JOIN fz ON TRUE WHERE EXISTS (SELECT 1 WHERE v = 1 "
                 + "UNION ALL SELECT 1 WHERE q.v = 2) ORDER BY 1, 2", "1, 5 | 1, 7 | 2, 5 | 2, 7"},
@@ -246,18 +260,21 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
                 + "FROM fz ORDER BY id", "5, true | 7, false"},
             {exists("SELECT 1 FROM g WHERE g.id = fz.id EXCEPT SELECT 1 FROM g EXCEPT SELECT 2 FROM g"), ""},
         });
-        // The first operand is judged still, a first operand proven empty spares nothing, and a UNION reading the
-        // outer row is not planned beneath an EXCEPT.
-        assertUnsupported(new String[][] {
-            {exists("SELECT 1 WHERE fz.b INTERSECT SELECT 1 FROM g WHERE g.v = fz.id"), "24"},
-            {exists("SELECT 1 WHERE fz.b EXCEPT SELECT 1 FROM g WHERE g.v = fz.id"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.v = fz.id INTERSECT SELECT 1 FROM g WHERE g.id = fz.id"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.v = fz.id EXCEPT SELECT 1 FROM g WHERE g.id = fz.id"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id + 2 = fz.id "
-                + "EXCEPT SELECT 1 FROM g WHERE g.v = fz.id"), "24"},
-            {exists("(SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id + 2 = fz.id) "
-                + "EXCEPT SELECT 1 FROM g WHERE g.v = fz.id"), "24"},
-        });
+        // A first operand that answers no row, and a UNION reading the outer row beneath an EXCEPT.
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            exists("SELECT 1 WHERE fz.b INTERSECT SELECT 1 FROM g WHERE g.v = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 WHERE fz.b EXCEPT SELECT 1 FROM g WHERE g.v = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            exists("SELECT 1 FROM g WHERE g.v = fz.id INTERSECT SELECT 1 FROM g WHERE g.id = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            exists("SELECT 1 FROM g WHERE g.v = fz.id EXCEPT SELECT 1 FROM g WHERE g.id = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id + 2 = fz.id "
+                + "EXCEPT SELECT 1 FROM g WHERE g.v = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            exists("(SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.id + 2 = fz.id) "
+                + "EXCEPT SELECT 1 FROM g WHERE g.v = fz.id"));
     }
 
     @Test
@@ -269,14 +286,14 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
             {"SELECT id FROM fz WHERE id + 100 IN (SELECT g.id FROM g WHERE fz.id = fz.id "
                 + "UNION ALL SELECT g.id FROM g WHERE g.id = fz.id) ORDER BY id", ""},
         });
-        // A GROUP BY over the outer row is judged ahead of the pruning, in an operand as in a select.
-        assertUnsupported(new String[][] {
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.v > 1000 GROUP BY fz.id"),
-                "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM ge GROUP BY fz.id"), "24"},
-            {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE fz.id = fz.id "
-                + "UNION ALL SELECT g.id FROM g WHERE g.id = fz.id) ORDER BY id", "31"},
-        });
+        // A GROUP BY over the outer row, in an operand as in a select.
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.v > 1000 GROUP BY fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM ge GROUP BY fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE fz.id = fz.id "
+                + "UNION ALL SELECT g.id FROM g WHERE g.id = fz.id) ORDER BY id");
     }
 
     @Test
@@ -297,18 +314,23 @@ public class CorrelatedSetOperationMembershipTest extends BaseDatabaseTest {
                 "5"},
             {"SELECT id FROM fz WHERE id IN (SELECT g.id FROM g WHERE g.id = fz.id EXCEPT SELECT 6) ORDER BY id", "5"},
         });
-        assertUnsupported(new String[][] {
-            {exists("SELECT 1 WHERE id = 5 INTERSECT SELECT 1 WHERE id = 5"), "24"},
-            {exists("SELECT 1 WHERE id = 5 EXCEPT SELECT 1 WHERE id = 7"), "24"},
-            {exists("SELECT 1 WHERE id = 5 MINUS SELECT 1 WHERE id = 7"), "24"},
-            {exists("SELECT 1 FROM g INTERSECT SELECT 1 FROM g WHERE g.id = fz.id"), "24"},
-            {exists("SELECT 1 FROM g EXCEPT SELECT 1 FROM g WHERE g.id = fz.id"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL (SELECT 1 FROM g WHERE g.v = fz.id "
-                + "INTERSECT SELECT 1 FROM g)"), "24"},
-            {exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.v = fz.id "
-                + "INTERSECT SELECT 1 FROM g"), "24"},
-            {"SELECT id FROM fz WHERE id IN (SELECT 5 WHERE s = 'a' INTERSECT SELECT 5 WHERE s = 'a') ORDER BY id",
-                "31"},
-        });
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 WHERE id = 5 INTERSECT SELECT 1 WHERE id = 5"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 WHERE id = 5 EXCEPT SELECT 1 WHERE id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 WHERE id = 5 MINUS SELECT 1 WHERE id = 7"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g INTERSECT SELECT 1 FROM g WHERE g.id = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "7",
+            exists("SELECT 1 FROM g EXCEPT SELECT 1 FROM g WHERE g.id = fz.id"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL (SELECT 1 FROM g WHERE g.v = fz.id "
+                + "INTERSECT SELECT 1 FROM g)"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            exists("SELECT 1 FROM g WHERE g.id = fz.id UNION ALL SELECT 1 FROM g WHERE g.v = fz.id "
+                + "INTERSECT SELECT 1 FROM g"));
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE id IN (SELECT 5 WHERE s = 'a' INTERSECT SELECT 5 WHERE s = 'a') ORDER BY id");
     }
 }

@@ -28,7 +28,7 @@ public class BlockCreatePropertyWordLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWordAfterTheDefinition() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected 'z'.",

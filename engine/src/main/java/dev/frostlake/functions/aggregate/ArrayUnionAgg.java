@@ -17,14 +17,16 @@
 package dev.frostlake.functions.aggregate;
 
 import dev.frostlake.functions.AggregateFunction;
+import dev.frostlake.functions.ArrayArgumentKind;
 import dev.frostlake.types.ArrayType;
 
 import java.util.List;
 
 /**
  * ARRAY_UNION_AGG(array) — an aggregate whose every input row is itself an ARRAY. The result is the union
- * of all those arrays with duplicate elements removed, preserving first-seen order. NULL and non-array
- * inputs contribute nothing. Mirrors Snowflake's ARRAY_UNION_AGG.
+ * of all those arrays with duplicate elements removed, preserving first-seen order. NULL inputs contribute
+ * nothing, and an argument typed as anything but an array - a number, a text, a BOOLEAN, a date, an OBJECT - is
+ * refused as the statement compiles: "Invalid argument types for function 'ARRAY_UNION_AGG': (NUMBER(1,0))".
  */
 public class ArrayUnionAgg extends AggregateFunction {
     public ArrayUnionAgg() {
@@ -38,6 +40,12 @@ public class ArrayUnionAgg extends AggregateFunction {
 
     @Override
     public Object evaluate(final List<Object> args) { return null; }
+
+    /** The one argument is an array and nothing else. */
+    @Override
+    public ArrayArgumentKind arrayArgumentKind(final int position) {
+        return position == 0 ? ArrayArgumentKind.ARRAY : null;
+    }
 
     @Override
     public int getMinArgCount() { return 1; }

@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.copy.CopyCommandExecutor;
 import dev.frostlake.executor.copy.InferenceFile;
 import dev.frostlake.executor.copy.InferredColumn;
 import dev.frostlake.executor.copy.SchemaInference;
@@ -23,6 +24,7 @@ import dev.frostlake.executor.copy.SchemaScanOptions;
 import dev.frostlake.functions.scalar.file.FileDescriptor;
 import dev.frostlake.functions.table.StagedFileSchemas;
 import dev.frostlake.metastore.model.FileFormat;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.types.DecimalText;
 
 import java.math.BigDecimal;
@@ -61,9 +63,16 @@ public final class InferSchemaStages implements StagedFileSchemas {
     public List<InferredColumn> inferColumns(final Map<String, Object> arguments) {
         final String written = String.valueOf(arguments.get("LOCATION"));
         final InferSchemaLocation location = InferSchemaLocation.parse(written);
+        if (location.namedStage() != null) {
+            // Reading a stage's files asks what a query over them asks.
+            executor.requireNamedStagePrivilege(Privilege.READ, location.namedStage());
+        }
         final StagePrefix staged = executor.resolveStagePrefix(location.canonical());
-        final FileFormat format = InferSchemaArguments.resolveFileFormat(executor.getCatalog(),
+        final FileFormat format = InferSchemaArguments.resolveFileFormat(executor,
             String.valueOf(arguments.get("FILE_FORMAT")));
+        if (format != null && "JSON".equalsIgnoreCase(format.getType()) && staged.kind() == StageKind.TABLE) {
+            throw CopyCommandExecutor.oneColumnOnly("JSON");
+        }
         List<Path> paths = selectFiles(staged, location, arguments.get("FILES"), written);
         final long maxFiles = count(arguments.get("MAX_FILE_COUNT"));
         if (maxFiles > 0 && paths.size() > maxFiles) {

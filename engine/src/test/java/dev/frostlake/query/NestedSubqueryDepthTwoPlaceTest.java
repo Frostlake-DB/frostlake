@@ -16,14 +16,18 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * Where the refusal of a subquery whose own subquery reads the row two levels out is placed: at the innermost query
- * under a WHERE's MIN, MAX or SUM subquery, at the subquery judged under a COUNT, an AVG or plain rows, with no place
- * for an IN or an EXISTS over plain rows and for one reading the outer row through a FROM-less IN or EXISTS. The same
- * holds for a subquery's own subqueries judged as its rows reach them. Every cell is live-verified.
+ * A subquery whose own subquery reads the row two levels out is computed for each outer row: under a WHERE's MIN, MAX,
+ * SUM, COUNT or AVG subquery or plain rows, under an IN or an EXISTS, and through a FROM-less IN or EXISTS, and so are
+ * a subquery's own subqueries as its rows reach them. One of plain rows answering several for one outer row fails,
+ * {@code SUBQUERY EXECUTION ERROR: Produced more than one row}. The cells asserted as the engine's answer are its own;
+ * every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class NestedSubqueryDepthTwoPlaceTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -60,280 +64,226 @@ public class NestedSubqueryDepthTwoPlaceTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT"
                 + " MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 86"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT k, (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn WHERE nn.k = i.k)) "
                 + "FROM i",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 11"},
+                "1|null ;; 2|2 ;; 2|2 ;; null|null ;; 3|null", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT COUNT(*) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT k FROM nn WHERE "
                 + "nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT k FROM one WHERE one.k = (SELECT MAX(k) FROM nn WHERE "
                 + "nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k, (SELECT COUNT(*) FROM one WHERE one.k = (SELECT MAX(k) FROM nn WHERE nn.k = i.k)) "
                 + "FROM i",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 11"},
+                "1|0 ;; 2|1 ;; 2|1 ;; null|0 ;; 3|0", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT COUNT(*) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k > (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT"
                 + " k FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 86"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT k FROM one WHERE one.k = (SELECT "
                 + "MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 48"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT COUNT(*) FROM one WHERE one.k = "
                 + "(SELECT MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 48"},
+                "1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(k) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT "
                 + "MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 84"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE "
                 + "one.k = (SELECT MAX(k) FROM nn WHERE nn.k = i.k))) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 98"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k = (SELECT MAX(k) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE"
                 + " one.k = (SELECT MAX(k) FROM nn WHERE nn.k = i.k))) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 102"},
+                "2 ;; 4", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT"
                 + " MAX(k) FROM nn WHERE nn.k = i.k) AND one.k = o.k)) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|0 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.val > "
                 + "(SELECT MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 88"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k =\n "
                 + "(SELECT MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 2, "
-                + "position 2"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k IN (SELECT MAX(k) FROM one WHERE one.k = "
                 + "(SELECT MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 87"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE EXISTS (SELECT MAX(k) FROM one WHERE one.k = "
                 + "(SELECT MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 41"},
+                "1|5 ;; 2|5 ;; 3|5 ;; 4|5 ;; 5|5", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i, one WHERE i.k = (SELECT MAX(k) FROM nn WHERE nn.k = "
                 + "(SELECT MAX(k) FROM wn WHERE wn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 89"},
+                "1|1 ;; 2|1 ;; 3|1 ;; 4|1 ;; 5|1", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k)) FROM o ORDER BY "
                 + "id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "1|1 ;; 2|2 ;; 3|0 ;; 4|2 ;; 5|0", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "3 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE NOT EXISTS (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE (SELECT COUNT(*) FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k)) > 0 "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 24"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k) AND "
                 + "i.k > 0) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE id > 0 AND EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k ="
                 + " o.k)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k IN (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k)) AND "
                 + "id > (SELECT 0) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 FROM one WHERE i.k = "
                 + "o.k)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k LIMIT "
                 + "1)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = (SELECT 1 WHERE i.k = o.k)) ORDER"
                 + " BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 60"},
+                "1", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i WHERE i.k IN (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k = ANY (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i JOIN nn ON EXISTS (SELECT 1 WHERE i.k = o.k))"
                 + " ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE EXISTS (SELECT 1"
                 + " WHERE i.k = o.k))) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 23"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE i.k NOT IN (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE o.k IN (SELECT k FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k) OR "
                 + "i.k = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k) AND "
                 + "i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k)) AND "
                 + "EXISTS (SELECT 1 FROM i WHERE i.k = o.k) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k) AND "
                 + "i.k > (SELECT MAX(k) FROM nn WHERE nn.k = o.k)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i GROUP BY i.k HAVING EXISTS (SELECT 1 WHERE "
                 + "i.k = o.k)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT EXISTS (SELECT 1 FROM i WHERE i.k IN (SELECT 1 WHERE i.k = o.k)) "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT SUM(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MIN(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT COUNT(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT AVG(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) + 0 FROM one WHERE one.k = (SELECT MAX(k) FROM nn"
                 + " WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 71"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT ANY_VALUE(k) FROM one WHERE one.k = (SELECT MAX(k) FROM "
                 + "nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 73"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k) GROUP BY val)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT COUNT(*) + 0 FROM one WHERE one.k = (SELECT MAX(k) FROM "
                 + "nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT SUM(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT i.k FROM i JOIN nn ON nn.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) "
                 + "FROM wn WHERE wn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 37"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k IN (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 68"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k NOT IN (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM "
                 + "nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 34"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE EXISTS (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 22"},
+                "1 ;; 2 ;; 2 ;; null ;; 3", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k > 0 AND one.k = (SELECT "
                 + "MAX(k) FROM nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 81"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX((SELECT MAX(k) FROM nn WHERE nn.k = i.k)) FROM one)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "1 ;; 2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k)) AND k > (SELECT 0)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k IN (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 68"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE EXISTS (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 58"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT k FROM nn WHERE "
                 + "nn.k = i.k LIMIT 1))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT id, (SELECT (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn WHERE nn.k ="
                 + " i.k)) FROM i LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 20"},
+                "1|null ;; 2|null ;; 3|null ;; 4|null ;; 5|null", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT SUM(k) FROM one WHERE one.k = (SELECT"
                 + " MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 86"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT COUNT(k) FROM one WHERE one.k = "
                 + "(SELECT MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 48"},
+                "1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT"
                 + " MAX(k) FROM nn WHERE nn.k = i.k)) AND i.k > (SELECT 0)) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 86"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i JOIN nn ON nn.k = (SELECT MAX(k) FROM one WHERE one.k = "
                 + "(SELECT MAX(k) FROM wn WHERE wn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 54"},
+                "1|0 ;; 2|0 ;; 3|0 ;; 4|0 ;; 5|0", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT"
                 + " k FROM nn WHERE nn.k = i.k LIMIT 1))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 86"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT k FROM one WHERE one.k = (SELECT k "
                 + "FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 48"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT"
                 + " MAX(k) FROM nn WHERE nn.k = i.k) AND one.k = (SELECT MAX(k) FROM nn WHERE nn.k = i.k))) "
                 + "FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 139"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT"
                 + " MAX(k) FROM nn WHERE nn.k = i.k)) GROUP BY i.k LIMIT 1) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 86"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE id = 1 OR EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = "
                 + "o.k)) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 33"},
+                "1 ;; 2 ;; 4", ENGINE_ONLY},
         });
     }
 
@@ -371,84 +321,67 @@ public class NestedSubqueryDepthTwoPlaceTest extends MeasuredCellsTestSupport {
         assertCells(new String[][] {
             {"SELECT id, (SELECT k FROM i WHERE i.k = (SELECT k FROM one WHERE one.k = o.k)) FROM o ORDER "
                 + "BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT k FROM one WHERE one.k = (SELECT k FROM nn WHERE nn.k = "
                 + "i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT id, (SELECT MAX(k) FROM i WHERE i.k = (SELECT k FROM one WHERE one.k = o.k)) FROM o "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 46"},
+                "1|null ;; 2|2 ;; 3|null ;; 4|2 ;; 5|null", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT COUNT(*) FROM one WHERE one.k = (SELECT k FROM nn WHERE "
                 + "nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 69"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE EXISTS (SELECT MAX(k) FROM one WHERE one.k = (SELECT k FROM nn WHERE "
                 + "nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 22"},
+                "1 ;; 2 ;; 2 ;; null ;; 3", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k IN (SELECT SUM(k) FROM one WHERE one.k = (SELECT COUNT(*) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 68"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k IN (SELECT k FROM one WHERE one.k = (SELECT MAX(k) FROM nn WHERE "
                 + "nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(one.k) FROM one JOIN nn ON nn.k = (SELECT MAX(k) "
                 + "FROM wn WHERE wn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 75"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = 0 OR i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) "
                 + "FROM nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 40"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MEDIAN(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 70"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT COUNT(DISTINCT k) FROM one WHERE one.k = (SELECT MAX(k) "
                 + "FROM nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(DISTINCT k) FROM one WHERE one.k = (SELECT MAX(k) "
                 + "FROM nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 76"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) + COUNT(*) FROM one WHERE one.k = (SELECT MAX(k) "
                 + "FROM nn WHERE nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 29"},
+                "", ENGINE_ONLY},
             {"SELECT id, (SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = o.k)) FROM o "
                 + "ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12"},
+                "REFUSED SUBQUERY EXECUTION ERROR: Produced more than one row", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT SUM(k) FROM one WHERE one.k = (SELECT k FROM nn WHERE "
                 + "nn.k = i.k))",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT k FROM i WHERE i.k = (SELECT MAX(k) FROM one WHERE one.k = (SELECT MAX(k) FROM nn "
                 + "WHERE nn.k = i.k) HAVING MAX(k) > 0)",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 67"},
+                "2 ;; 2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k = (SELECT k FROM one WHERE one.k = (SELECT k "
                 + "FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 48"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE i.k IN (SELECT k FROM one WHERE one.k = (SELECT "
                 + "MAX(k) FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id, (SELECT COUNT(*) FROM i WHERE EXISTS (SELECT 1 FROM one WHERE one.k = (SELECT k "
                 + "FROM nn WHERE nn.k = i.k))) FROM o ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 82"},
+                "1|2 ;; 2|2 ;; 3|2 ;; 4|2 ;; 5|2", ENGINE_ONLY},
             {"SELECT id FROM o WHERE EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = o.k) OR "
                 + "i.k = 1) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "1 ;; 2 ;; 3 ;; 4 ;; 5", ENGINE_ONLY},
             {"SELECT id FROM o WHERE NOT (EXISTS (SELECT 1 FROM i WHERE EXISTS (SELECT 1 WHERE i.k = "
                 + "o.k))) ORDER BY id",
-                "REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated"},
+                "3 ;; 5", ENGINE_ONLY},
         });
     }
 }

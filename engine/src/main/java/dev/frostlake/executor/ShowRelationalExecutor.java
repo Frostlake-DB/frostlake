@@ -31,6 +31,7 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.MaterializedView;
 import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.SemanticView;
 import dev.frostlake.metastore.model.SequenceDefault;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.StreamSourceType;
@@ -151,7 +152,7 @@ final class ShowRelationalExecutor {
     /** The retention SHOW reports, resolved through the chain ({@link RetentionChain}). */
     private String effectiveRetention(final Database database, final Schema schema,
                                       final Table table) {
-        return String.valueOf(RetentionChain.effectiveDays(database, schema, table));
+        return String.valueOf(RetentionChain.effectiveDays(catalog, database, schema, table));
     }
 
     private Database databaseOrNull(final String name) {
@@ -251,7 +252,7 @@ final class ShowRelationalExecutor {
         }
         final String cur = catalog.getCurrentDatabase();
         final List<Row> rows = new ArrayList<>();
-        for (final Database db : catalog.getAllDatabases()) {
+        for (final Database db : catalog.readAllDatabases()) {
             if (seenDatabase(db)) {
                 rows.add(databaseRow(db, db.getName().equals(cur), history, null));
             }
@@ -279,7 +280,7 @@ final class ShowRelationalExecutor {
     /**
      * One SHOW DATABASES row; with {@code history}, followed by its {@code dropped_on}. The SNOWFLAKE database is the
      * application its ACCOUNT_USAGE share comes from: of origin {@code SNOWFLAKE.ACCOUNT_USAGE}, owned by no role,
-     * retained for no day (live-verified).
+     * retained for no day (live-verified). A secondary database's origin is its primary.
      */
     private Row databaseRow(final Database db, final boolean current, final boolean history,
                             final Instant droppedOn) {
@@ -289,14 +290,15 @@ final class ShowRelationalExecutor {
                 db.getName(),
                 "N",
                 current ? "Y" : "N",
-                system ? SystemDatabase.ORIGIN : "",
+                system ? SystemDatabase.ORIGIN : db.getReplicaOf() != null ? db.getReplicaOf()
+                    : ShowResultHelpers.text(db.getSharedFrom()),
                 system ? "" : db.getOwner(),
                 ShowResultHelpers.text(db.getComment()),
                 // options is where SHOW spells transience: the word TRANSIENT, or nothing at all for
                 // a permanent object — not a YES/NO cell like INFORMATION_SCHEMA's.
                 db.isTransientObject() ? "TRANSIENT" : "",
                 system ? "0" : effectiveRetention(db, null, null),
-                system ? "APPLICATION" : "STANDARD",
+                system ? "APPLICATION" : db.getSharedFrom() != null ? "IMPORTED DATABASE" : "STANDARD",
                 system ? "" : ShowResultHelpers.OWNER_ROLE_TYPE,
                 null, null, null
             ));
@@ -640,14 +642,13 @@ final class ShowRelationalExecutor {
                         dt.getRefreshedRows(),
                         0L,
                         ShowResultHelpers.text(dt.getOwner()),
-                        dt.isDataRetentionSet() ? String.valueOf(dt.getDataRetentionDays())
-                            : effectiveRetention(databaseOrNull(dbName), schema, null),
+                        String.valueOf(RetentionChain.dynamicTableDays(catalog, databaseOrNull(dbName), schema, dt)),
                         "OFF",
                         // A dynamic table tracks its changes whether it was asked to or not: the
                         // refresh that keeps it current is what reads them.
                         "ON",
                         "OFF", null, null,
-                        "N", "N", "ROLE", "N", "N", "N", "Y", "N", "N", "OFF", "OFF"
+                        "N", "N", "ROLE", "N", "N", "N", "Y", "N", dt.isInteractive() ? "Y" : "N", "OFF", "OFF"
                     )));
                 }
             }
@@ -726,7 +727,8 @@ final class ShowRelationalExecutor {
                     table.getExternalMetadata() != null ? "Y" : "N", table.isSchemaEvolution() ? "Y" : "N", "ROLE",
                     table.isEventTable() ? "Y" : "N",
                     table.isHybrid() ? "Y" : "N",
-                    table.getIcebergMetadata() != null ? "Y" : "N", "N", "N", "N", "OFF", "OFF"
+                    table.getIcebergMetadata() != null ? "Y" : "N", "N", "N", table.isInteractive() ? "Y" : "N",
+                    "OFF", "OFF"
                 ));
     }
 
@@ -1087,7 +1089,7 @@ final class ShowRelationalExecutor {
     /** {@code SHOW COLUMNS IN ACCOUNT} — every database, every schema. */
     public ResultSet showColumnsInAccount() {
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 addSchemaColumnRows(rows, schema, database.getName());
             }
@@ -1417,6 +1419,17 @@ final class ShowRelationalExecutor {
                     "", mv.getMaterializedRows(), ShowResultHelpers.text(mv.getOwner()),
                     effectiveRetention(databaseOrNull(dbName), schema, null), false, false));
             }
+            for (final SemanticView sv : schema.getSemanticViews()) {
+                if (!seen("SEMANTIC_VIEW", schema, sv.getName(), sv.getOwner())) {
+                    continue;
+                }
+                // A semantic view is a VIEW here, as a plain one is (live-verified).
+                byName.put(scName + "." + sv.getName(),
+                    objectRow(ShowResultHelpers.createdOn(sv.getCreatedTime()), sv.getName(),
+                    dbName, scName, "VIEW", ShowResultHelpers.text(sv.getComment()),
+                    "", 0L, ShowResultHelpers.text(sv.getOwner()),
+                    effectiveRetention(databaseOrNull(dbName), schema, null), false, false));
+            }
             for (final DynamicTable dt : schema.getDynamicTables()) {
                 if (!seen("DYNAMIC_TABLE", schema, dt.getName(), dt.getOwner())) {
                     continue;
@@ -1427,7 +1440,8 @@ final class ShowRelationalExecutor {
                     // plain TABLE — SHOW TABLES is the one that spells the transience.
                     dbName, scName, "TABLE", dt.getComment(), "", dt.getRefreshedRows(),
                     ShowResultHelpers.text(dt.getOwner()),
-                    effectiveRetention(databaseOrNull(dbName), schema, null), false, true));
+                    String.valueOf(RetentionChain.dynamicTableDays(catalog, databaseOrNull(dbName), schema, dt)),
+                    false, true));
             }
         }
         return new ResultSet(columns, new ArrayList<>(byName.values()));
@@ -1683,6 +1697,12 @@ final class ShowRelationalExecutor {
         );
     }
 
+    /** Whether an external table is partitioned by a column (live-verified). */
+    private static boolean isPartitionColumn(final Table table, final TableColumn column) {
+        return table.getExternalMetadata() != null
+            && table.getExternalMetadata().getPartitionColumns().contains(column.getName());
+    }
+
     private ResultSet describeTableColumns(final Table described) {
         // An Iceberg table's columns carry one cell more, the name mapping, ahead of the write default
         // (live-verified).
@@ -1712,7 +1732,7 @@ final class ShowRelationalExecutor {
             final List<Object> cells = new ArrayList<>(Arrays.asList(
                 col.getName(),
                 typeText,
-                col.isVirtual() ? "VIRTUAL" : "COLUMN",
+                isPartitionColumn(described, col) ? "PARTITION" : col.isVirtual() ? "VIRTUAL" : "COLUMN",
                 col.isNullable() ? "Y" : "N",
                 describeDefaultText(col),
                 col.isPrimaryKey() ? "Y" : "N",

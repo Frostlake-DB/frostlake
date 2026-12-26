@@ -313,4 +313,41 @@ public class AlertTest extends BaseDatabaseTest {
         engine.executeQuery("INSERT INTO alert VALUES (1, 2, 3, 4, 5, 6, 7)");
         assertEquals("4", status("SELECT condition FROM alert WHERE config = 3 AND runbook = 5"));
     }
+
+    @Test
+    public void aResumedAlertWasNotAutoSuspended() {
+        engine.executeQuery("CREATE ALERT r1 SCHEDULE = '60 MINUTE' IF (EXISTS (SELECT 1)) THEN SELECT 1");
+        engine.executeQuery("CREATE ALERT r2 SCHEDULE = '60 MINUTE' IF (EXISTS (SELECT 1)) THEN SELECT 1");
+        assertNull(show("R1", "was_auto_suspended"));
+        engine.executeQuery("ALTER ALERT r1 RESUME");
+        assertEquals("false", show("R1", "was_auto_suspended"));
+        engine.executeQuery("ALTER ALERT r1 SUSPEND");
+        assertEquals("false", show("R1", "was_auto_suspended"));
+        assertNull(show("R2", "was_auto_suspended"));
+        engine.executeQuery("CREATE OR REPLACE ALERT r1 SCHEDULE = '60 MINUTE' IF (EXISTS (SELECT 1)) THEN SELECT 1");
+        assertNull(show("R1", "was_auto_suspended"));
+    }
+
+    @Test
+    public void undropAlertRestoresNothing() {
+        engine.executeQuery("CREATE ALERT u1 SCHEDULE = '60 MINUTE' IF (EXISTS (SELECT 1)) THEN SELECT 1");
+        assertEquals("SQL compilation error:\nObject 'U1' already exists.", refusal("UNDROP ALERT u1"));
+        assertEquals("SQL compilation error:\nObject 'U1' already exists.",
+            refusal("UNDROP ALERT test_schema.u1"));
+        engine.executeQuery("DROP ALERT u1");
+        final String unsupported = "Unsupported feature 'UNDROP not supported for objects of type ALERT'.";
+        assertEquals(unsupported, refusal("UNDROP ALERT u1"));
+        assertEquals(unsupported, refusal("UNDROP ALERT never_created"));
+        assertTrue(refusal("UNDROP ALERT IF EXISTS u1").contains("line 1 at position 16 unexpected 'EXISTS'"));
+        assertTrue(refusal("UNDROP ALERT").contains("line 1 at position 12 unexpected '<EOF>'"));
+        assertEquals("2|0A000", engine.executeQuery("""
+            EXECUTE IMMEDIATE $$
+            BEGIN
+              UNDROP ALERT u1;
+              RETURN 'restored';
+            EXCEPTION WHEN OTHER THEN
+              RETURN SQLCODE || '|' || SQLSTATE;
+            END;
+            $$""").getRows().get(0).getValue(0));
+    }
 }

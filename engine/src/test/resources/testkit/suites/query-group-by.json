@@ -16,7 +16,7 @@
     {"name": "group-by-with-avg", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, department VARCHAR, salary INTEGER, age INTEGER)"},
       {"sql": "INSERT INTO employees VALUES (1, 'Alice', 'Engineering', 90000, 30), (2, 'Bob', 'Sales', 70000, 35), (3, 'Charlie', 'Engineering', 95000, 28), (4, 'Diana', 'Sales', 75000, 32), (5, 'Eve', 'Engineering', 85000, 29), (6, 'Frank', 'HR', 65000, 40)"},
-      {"sql": "SELECT department, AVG(salary) FROM employees GROUP BY department ORDER BY department", "expect": {"rows": [["Engineering",90000],["HR",65000],["Sales",72500]], "ordered": true}}
+      {"sql": "SELECT department, AVG(salary) FROM employees GROUP BY department ORDER BY department", "expect": {"rows": [["Engineering","90000.000000"],["HR","65000.000000"],["Sales","72500.000000"]], "ordered": true}}
     ]},
     {"name": "group-by-with-min-and-max", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, department VARCHAR, salary INTEGER, age INTEGER)"},
@@ -26,7 +26,7 @@
     {"name": "group-by-with-multiple-aggregates", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, department VARCHAR, salary INTEGER, age INTEGER)"},
       {"sql": "INSERT INTO employees VALUES (1, 'Alice', 'Engineering', 90000, 30), (2, 'Bob', 'Sales', 70000, 35), (3, 'Charlie', 'Engineering', 95000, 28), (4, 'Diana', 'Sales', 75000, 32), (5, 'Eve', 'Engineering', 85000, 29), (6, 'Frank', 'HR', 65000, 40)"},
-      {"sql": "SELECT department, COUNT(*), AVG(salary), MAX(salary) FROM employees GROUP BY department ORDER BY department", "expect": {"rows": [["Engineering",3,90000,95000],["HR",1,65000,65000],["Sales",2,72500,75000]], "ordered": true}}
+      {"sql": "SELECT department, COUNT(*), AVG(salary), MAX(salary) FROM employees GROUP BY department ORDER BY department", "expect": {"rows": [["Engineering",3,"90000.000000",95000],["HR",1,"65000.000000",65000],["Sales",2,"72500.000000",75000]], "ordered": true}}
     ]},
     {"name": "group-by-with-order-by-an-aggregate", "steps": [
       {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, department VARCHAR, salary INTEGER, age INTEGER)"},

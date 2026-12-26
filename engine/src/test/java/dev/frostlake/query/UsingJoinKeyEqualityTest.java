@@ -26,25 +26,25 @@ public class UsingJoinKeyEqualityTest extends MeasuredCellsTestSupport {
 
     @Test
     public void nullKeysJoinNothing() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ja (k INT, a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ja VALUES (1, 10), (NULL, 20)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE jb (k INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO jb VALUES (1, 100), (NULL, 200)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE jc (k VARCHAR, c INT)");
-        answer(
+        engine.execute(
             "INSERT INTO jc VALUES ('1', 5), (NULL, 6)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE jd (k NUMBER(5,2), d INT)");
-        answer(
+        engine.execute(
             "INSERT INTO jd VALUES (1.00, 7), (NULL, 8)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
         assertAnswer(
             "1",
@@ -89,25 +89,25 @@ public class UsingJoinKeyEqualityTest extends MeasuredCellsTestSupport {
 
     @Test
     public void numbersJoinByValue() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ja (k INT, a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ja VALUES (1, 10), (NULL, 20)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE jb (k INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO jb VALUES (1, 100), (NULL, 200)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE jc (k VARCHAR, c INT)");
-        answer(
+        engine.execute(
             "INSERT INTO jc VALUES ('1', 5), (NULL, 6)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE jd (k NUMBER(5,2), d INT)");
-        answer(
+        engine.execute(
             "INSERT INTO jd VALUES (1.00, 7), (NULL, 8)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (s VARCHAR(10), n NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO tn VALUES (NULL, 1.5)");
         assertAnswer(
             "1",

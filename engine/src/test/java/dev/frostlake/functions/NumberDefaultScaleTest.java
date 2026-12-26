@@ -30,6 +30,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class NumberDefaultScaleTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private double num(final String sql) {
         return ((Number) engine.executeQuery(sql).getRows().get(0).getValue(0)).doubleValue();
     }
@@ -81,18 +92,10 @@ public class NumberDefaultScaleTest extends BaseDatabaseTest {
         //... but the input must FIT the format. Live-verified on a real account:
         // TO_NUMBER('405.958', '9,999.99') and ('405.958', '9,999') both fail "Can't parse '405.958' as
         // number with format '…'" because the value carries more fraction digits than the model does.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                num("SELECT TO_NUMBER('405.958', '9,999.99')");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                num("SELECT TO_NUMBER('405.958', '9,999')");
-            }
-        });
+        assertEquals("Can't parse '405.958' as number with format '9,999.99'",
+            refusal("SELECT TO_NUMBER('405.958', '9,999.99')"));
+        assertEquals("Can't parse '405.958' as number with format '9,999'",
+            refusal("SELECT TO_NUMBER('405.958', '9,999')"));
     }
 
     @Test

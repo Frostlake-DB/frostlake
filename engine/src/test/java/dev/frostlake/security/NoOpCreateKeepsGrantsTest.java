@@ -100,16 +100,18 @@ public class NoOpCreateKeepsGrantsTest {
         engine.execute("INSERT INTO secret VALUES (42)");
         engine.execute("CREATE TABLE shared (a INT)");
         engine.execute("GRANT SELECT ON TABLE shared TO ROLE r2");
+        engine.execute("GRANT INSERT ON TABLE secret TO ROLE r1");
+        engine.execute("GRANT INSERT ON TABLE shared TO ROLE r1");
         engine.execute("GRANT SELECT ON FUTURE TABLES IN SCHEMA p.public TO ROLE r1");
         as("U1", "R1");
-        assertTrue(refusal("SELECT * FROM secret").contains("must have SELECT granted on TABLE P.PUBLIC.SECRET"));
+        assertTrue(refusal("SELECT * FROM secret").contains("must have SELECT granted on TABLE P.PUBLIC.SECRET."));
         engine.execute("CREATE TABLE IF NOT EXISTS secret (a INT)");
-        assertTrue(refusal("SELECT * FROM secret").contains("must have SELECT granted on TABLE P.PUBLIC.SECRET"));
+        assertTrue(refusal("SELECT * FROM secret").contains("must have SELECT granted on TABLE P.PUBLIC.SECRET."));
         engine.execute("CREATE TABLE IF NOT EXISTS shared (a INT)");
         as("U2", "R2");
         assertEquals(0, engine.executeQuery("SELECT * FROM shared").getRows().size());
         asSystem();
-        assertEquals("OWNERSHIP SYSADMIN", grantsOn("TABLE secret"));
+        assertEquals("INSERT R1, OWNERSHIP SYSADMIN", grantsOn("TABLE secret"));
         // A table created afterwards takes the future grant.
         as("U1", "R1");
         engine.execute("CREATE TABLE fresh (a INT)");

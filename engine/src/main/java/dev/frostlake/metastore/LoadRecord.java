@@ -24,11 +24,6 @@ import java.time.Instant;
  */
 public final class LoadRecord {
 
-    private final String storageKey;
-    private final boolean temporary;
-    private final String database;
-    private final String schema;
-    private final String table;
     private final String fileName;
     private final String stageLocation;
     private final Instant loadTime;
@@ -44,11 +39,6 @@ public final class LoadRecord {
     private final String firstErrorColumnName;
 
     /**
-     * @param storageKey           the table's storage key, by which its history is dropped with it
-     * @param temporary            whether the table is the temporary one of that name
-     * @param database             the table's database, as the catalog holds it
-     * @param schema               the table's schema, as the catalog holds it
-     * @param table                the table's name, as the catalog holds it
      * @param fileName             the file, as the per-file result names it
      * @param stageLocation        the location the COPY read from, as the statement wrote it
      * @param loadTime             when the load finished
@@ -63,17 +53,11 @@ public final class LoadRecord {
      * @param firstErrorCharacter  its character, or null
      * @param firstErrorColumnName its column, or null
      */
-    public LoadRecord(final String storageKey, final boolean temporary, final String database, final String schema,
-                      final String table, final String fileName, final String stageLocation, final Instant loadTime,
+    public LoadRecord(final String fileName, final String stageLocation, final Instant loadTime,
                       final String status, final long rowsParsed, final long rowsLoaded, final long fileSize,
                       final long errorCount, final long errorLimit, final String firstErrorMessage,
                       final Integer firstErrorLine, final Integer firstErrorCharacter,
                       final String firstErrorColumnName) {
-        this.storageKey = storageKey;
-        this.temporary = temporary;
-        this.database = database;
-        this.schema = schema;
-        this.table = table;
         this.fileName = fileName;
         this.stageLocation = stageLocation;
         this.loadTime = loadTime;
@@ -87,26 +71,6 @@ public final class LoadRecord {
         this.firstErrorLine = firstErrorLine;
         this.firstErrorCharacter = firstErrorCharacter;
         this.firstErrorColumnName = firstErrorColumnName;
-    }
-
-    public String getStorageKey() {
-        return storageKey;
-    }
-
-    public boolean isTemporary() {
-        return temporary;
-    }
-
-    public String getDatabase() {
-        return database;
-    }
-
-    public String getSchema() {
-        return schema;
-    }
-
-    public String getTable() {
-        return table;
     }
 
     public String getFileName() {

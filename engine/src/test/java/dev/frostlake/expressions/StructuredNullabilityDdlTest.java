@@ -21,6 +21,7 @@ import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -56,6 +57,7 @@ public class StructuredNullabilityDdlTest extends BaseDatabaseTest {
     @Test
     public void notNullFieldOnANotNullColumnIsAccepted() {
         engine.execute("CREATE TABLE nn_ok (nn OBJECT(x VARCHAR NOT NULL) NOT NULL)");
+        assertEquals("N", describeCell("nn_ok", "NN", "null?"));
     }
 
     /**
@@ -97,5 +99,9 @@ public class StructuredNullabilityDdlTest extends BaseDatabaseTest {
     public void plainStructuredColumnsStillCreate() {
         engine.execute("CREATE TABLE nn_plain (o OBJECT(x INT, y VARCHAR), na ARRAY(OBJECT(x INT)),"
             + " mm MAP(VARCHAR, ARRAY(INT)))");
+        assertEquals("Y", describeCell("nn_plain", "O", "null?"));
+        assertEquals("Y", describeCell("nn_plain", "NA", "null?"));
+        assertEquals("Y", describeCell("nn_plain", "MM", "null?"));
+        assertEquals(3, engine.executeQuery("DESCRIBE TABLE nn_plain").getRowCount());
     }
 }

@@ -36,8 +36,8 @@ public class DynamicTableInitializationTest extends MeasuredCellsTestSupport {
     public void aSourceTable() {
         final Object current = engine.executeQuery("SELECT CURRENT_WAREHOUSE()").getRows().get(0).getValue(0);
         warehouse = current == null ? "COMPUTE_WH" : current.toString();
-        answer("CREATE OR REPLACE TABLE src1455 (a INT)");
-        answer("INSERT INTO src1455 VALUES (1), (2)");
+        engine.execute("CREATE OR REPLACE TABLE src1455 (a INT)");
+        engine.execute("INSERT INTO src1455 VALUES (1), (2)");
     }
 
     private String create(final String name, final String rest) {
@@ -81,9 +81,9 @@ public class DynamicTableInitializationTest extends MeasuredCellsTestSupport {
             {"SELECT * FROM st1455", refused},
             {"SELECT SYSTEM$STREAM_HAS_DATA('st1455')", "false"},
         });
-        answer("DESCRIBE TABLE dti1455");
+        engine.execute("DESCRIBE TABLE dti1455");
         assertAnswer("A|NUMBER(38,0)", "SELECT \"name\", \"type\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
-        answer("SHOW DYNAMIC TABLES LIKE 'DTI1455'");
+        engine.execute("SHOW DYNAMIC TABLES LIKE 'DTI1455'");
         assertAnswer("DTI1455|0|true", "SELECT \"name\", \"rows\", \"data_timestamp\" IS NULL"
             + " FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))");
         assertEquals("{\"insertedRows\":2,\"copiedRows\":0,\"deletedRows\":0}", refreshed("dti1455"));
@@ -95,7 +95,8 @@ public class DynamicTableInitializationTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aRefreshThatReadsItRefreshesItFirst() {
-        create("dti1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM src1455");
+        assertEquals("Dynamic table DTI1455 successfully created.",
+            create("dti1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM src1455"));
         assertEquals("Dynamic table DTJ1455 successfully created.", create("dtj1455", "AS SELECT a FROM dti1455"));
         assertCells(new String[][] {
             {"SELECT * FROM dti1455 ORDER BY 1", "1 ;; 2"},
@@ -103,8 +104,10 @@ public class DynamicTableInitializationTest extends MeasuredCellsTestSupport {
         });
         assertEquals("No new data", refreshed("dti1455"));
 
-        create("dtk1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM src1455");
-        create("dtl1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM dtk1455");
+        assertEquals("Dynamic table DTK1455 successfully created.",
+            create("dtk1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM src1455"));
+        assertEquals("Dynamic table DTL1455 successfully created.",
+            create("dtl1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM dtk1455"));
         assertCells(new String[][] {
             {"SELECT * FROM dtk1455", notInitialized("DTK1455")},
             {"SELECT * FROM dtl1455", notInitialized("DTL1455")},
@@ -118,7 +121,8 @@ public class DynamicTableInitializationTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCloneOrARenameStaysUninitialized() {
-        create("dtm1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM src1455");
+        assertEquals("Dynamic table DTM1455 successfully created.",
+            create("dtm1455", "INITIALIZE = ON_SCHEDULE AS SELECT a FROM src1455"));
         assertCells(new String[][] {
             {"CREATE OR REPLACE DYNAMIC TABLE dtm1455c CLONE dtm1455", "Table DTM1455C successfully created."},
             {"SELECT * FROM dtm1455c", notInitialized("DTM1455C")},

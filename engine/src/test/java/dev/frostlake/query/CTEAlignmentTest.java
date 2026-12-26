@@ -104,6 +104,7 @@ public class CTEAlignmentTest extends BaseDatabaseTest {
             SELECT n FROM counter ORDER BY n
             """);
         assertEquals(5, rs.getRowCount());
+        assertEquals("1 ;; 2 ;; 3 ;; 4 ;; 5", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -120,7 +121,8 @@ public class CTEAlignmentTest extends BaseDatabaseTest {
             ), dedup AS (SELECT DISTINCT parent, child FROM walk)
             SELECT parent, child FROM dedup ORDER BY parent, child
             """);
-        assertEquals(6, rs.getRowCount());   // full transitive closure of the 3-edge chain
+        // The whole transitive closure of the three-edge chain.
+        assertEquals("a1|a2 ;; a1|a3 ;; a1|a4 ;; a2|a3 ;; a2|a4 ;; a3|a4", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -174,6 +176,10 @@ public class CTEAlignmentTest extends BaseDatabaseTest {
             """);
         assertEquals(4, rs.getRowCount()); // Alice + Bob + Charlie + Dave
         logger.info("Recursive hierarchy: {} rows", rs.getRowCount());
+        assertEquals("Alice", rs.getRows().get(0).getValue(0));
+        assertEquals("Bob", rs.getRows().get(1).getValue(0));
+        assertEquals("Charlie", rs.getRows().get(2).getValue(0));
+        assertEquals("Dave", rs.getRows().get(3).getValue(0));
     }
 
     @Test

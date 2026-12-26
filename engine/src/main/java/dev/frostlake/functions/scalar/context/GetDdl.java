@@ -47,6 +47,7 @@ import dev.frostlake.metastore.model.Contact;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.DynamicTableColumn;
+import dev.frostlake.metastore.model.ExternalTableMetadata;
 import dev.frostlake.metastore.model.FileFormat;
 import dev.frostlake.metastore.model.ForeignKeyConstraint;
 import dev.frostlake.metastore.model.Function;
@@ -425,7 +426,11 @@ public class GetDdl extends BuiltInFunction {
         final Table table = owner.tableExact(name);
         if (table != null) {
             requireSeen(objectType, "TABLE", parts, owner, table.getOwner());
-            return lookupOnly ? null : tableDdl(table, owner, names);
+            if (lookupOnly) {
+                return null;
+            }
+            return table.getExternalMetadata() != null ? externalTableDdl(table, owner, names)
+                : tableDdl(table, owner, names);
         }
         if (owner.hasView(name) && named(owner.getView(name).getName(), name)) {
             if (InformationSchemaGuard.SCHEMA.equals(owner.getName())) {
@@ -678,6 +683,53 @@ public class GetDdl extends BuiltInFunction {
     // ─────────────────────────── TABLE ───────────────────────────
 
     /**
+     * An external table's DDL: {@code create or replace external table T(}, one tab-indented line per column it
+     * declared - VALUE is none of them - the last closing the list, then one line each for the partition columns in
+     * the table's column order, the location, REFRESH_ON_CREATE and AUTO_REFRESH where written FALSE, the PATTERN,
+     * the file format - the name as written, else the list's TYPE as written and the options that differ from the
+     * type's defaults - and the COMMENT, and the semicolon on a line of its own (live-verified). The stage is named
+     * as the table is: by its full name when the third argument asks for it.
+     */
+    String externalTableDdl(final Table table, final Schema schema, final DdlNames names) {
+        final ExternalTableMetadata metadata = table.getExternalMetadata();
+        final StringBuilder sb = new StringBuilder("create or replace external table ")
+            .append(names.object(schema, table.getName()));
+        final List<String> partitions = new ArrayList<String>();
+        boolean first = true;
+        for (final TableColumn col : table.getColumns()) {
+            if ("VALUE".equals(col.getName())) {
+                continue;
+            }
+            sb.append(first ? "(\n\t" : ",\n\t").append(columnLine(col, schema, false));
+            first = false;
+            if (metadata.getPartitionColumns().contains(col.getName())) {
+                partitions.add(SqlIdentifiers.spellCanonicalEscaped(col.getName()));
+            }
+        }
+        sb.append(first ? "\n" : ")\n");
+        if (!partitions.isEmpty()) {
+            sb.append("partition by (").append(String.join(", ", partitions)).append(")\n");
+        }
+        final String stage = names.qualifiedStage(metadata.getStage(), metadata.getStageName());
+        sb.append("location=").append(stage).append('/').append(metadata.getPath()).append('\n');
+        if (metadata.isRefreshOnCreateOff()) {
+            sb.append("refresh_on_create=false\n");
+        }
+        if (metadata.isAutoRefreshOff()) {
+            sb.append("auto_refresh=false\n");
+        }
+        if (metadata.getPattern() != null) {
+            sb.append("pattern=").append(ObjectDdl.quoted(metadata.getPattern())).append('\n');
+        }
+        sb.append("file_format=").append(metadata.getInlineFormat() == null ? metadata.getFileFormatName()
+            : ObjectDdl.inlineFileFormat(metadata.getInlineFormat(), metadata.getWrittenFormatType())).append('\n');
+        if (ObjectDdl.hasText(table.getComment())) {
+            sb.append("COMMENT=").append(ObjectDdl.quoted(table.getComment())).append('\n');
+        }
+        return sb.append(';').toString();
+    }
+
+    /**
      * A table's DDL: {@code create or replace [TEMPORARY |TRANSIENT ]TABLE T[ cluster by (…)](}, one tab-indented
      * line per column and table-level constraint, the closing paren, then the table's attachments and its COMMENT
      * ({@link #tableTail}). A table in a transient schema is transient. An event table is only its name and COMMENT.
@@ -698,8 +750,12 @@ public class GetDdl extends BuiltInFunction {
             sb.append("TRANSIENT ");
         }
         final IcebergTableMetadata iceberg = table.getIcebergMetadata();
+        if (iceberg != null && !iceberg.isManaged()) {
+            return sb.append("ICEBERG TABLE ").append(name).append(externalCatalogTail(iceberg, table)).toString();
+        }
         // A hybrid table is written as one, so its DDL run back makes a hybrid table again (documented).
-        sb.append(iceberg != null ? "ICEBERG TABLE " : table.isHybrid() ? "HYBRID TABLE " : "TABLE ").append(name);
+        sb.append(iceberg != null ? "ICEBERG TABLE " : table.isHybrid() ? "HYBRID TABLE "
+            : table.isInteractive() ? "INTERACTIVE TABLE " : "TABLE ").append(name);
         // A clustering key is spelled between the name and the column list, as its statement wrote it, the paren
         // following it directly.
         if (!table.getClusterKeys().isEmpty()) {
@@ -721,8 +777,8 @@ public class GetDdl extends BuiltInFunction {
         }
         // Every key and check follows the columns as a TABLE-level line, however it was written: the unique keys
         // — a column's own first, then the table-level ones as declared — the checks, the primary key, and the
-        // foreign keys, a column's own first. A key an ALTER TABLE added comes after those the CREATE TABLE
-        // declared, in the order the keys were created. A name of the constraint's own is spelled and a generated
+        // foreign keys, a column's own first. A key or a check an ALTER TABLE added comes after those the CREATE
+        // TABLE declared, in the order they were created. A name of the constraint's own is spelled and a generated
         // one is not, and RELY ends the line with a space after it (live-verified).
         final List<String> keyNames = new ArrayList<String>();
         final List<String> keyLines = new ArrayList<String>();
@@ -742,7 +798,7 @@ public class GetDdl extends BuiltInFunction {
             }
         }
         for (final CheckConstraint check : table.getCheckConstraints()) {
-            keyNames.add(null);
+            keyNames.add(check.getName());
             keyLines.add((check.isAutoNamed() ? "" : "constraint " + check.getName() + " ")
                 + "check (" + check.getExpression() + ")");
         }
@@ -785,12 +841,12 @@ public class GetDdl extends BuiltInFunction {
     }
 
     /**
-     * The key lines in GET_DDL's order: those the CREATE TABLE declared, and the checks, where they stand, then the
-     * keys an ALTER TABLE added, in the order they were created.
+     * The key lines in GET_DDL's order: those the CREATE TABLE declared, its checks among them, where they stand,
+     * then the keys and the checks an ALTER TABLE added, in the order they were created.
      *
-     * @param names   each line's constraint name, null for a check
+     * @param names   each line's constraint name
      * @param lines   the lines, in the CREATE TABLE's order
-     * @param created the names of the keys an ALTER TABLE added, upper-cased, in the order they were created
+     * @param created the names of the constraints an ALTER TABLE added, upper-cased, in the order they were created
      * @return the lines in order
      */
     private static List<String> keysInCreationOrder(final List<String> names, final List<String> lines,
@@ -811,6 +867,33 @@ public class GetDdl extends BuiltInFunction {
             }
         }
         return ordered;
+    }
+
+    /**
+     * The DDL of an Iceberg table an external catalog manages, after its name: no column list - the catalog defines
+     * the columns - and the options that name the table there, each on a line of its own led by a space, as a
+     * Snowflake-managed table's are.
+     */
+    private static String externalCatalogTail(final IcebergTableMetadata iceberg, final Table table) {
+        final StringBuilder tail = new StringBuilder("\n EXTERNAL_VOLUME = ")
+            .append(ObjectDdl.quoted(iceberg.getExternalVolume()))
+            .append("\n CATALOG = ").append(ObjectDdl.quoted(iceberg.getCatalog()));
+        if (iceberg.getCatalogTableName() != null) {
+            tail.append("\n CATALOG_TABLE_NAME = ").append(ObjectDdl.quoted(iceberg.getCatalogTableName()));
+            if (iceberg.getCatalogNamespace() != null) {
+                tail.append("\n CATALOG_NAMESPACE = ").append(ObjectDdl.quoted(iceberg.getCatalogNamespace()));
+            }
+        }
+        if (iceberg.getMetadataFilePath() != null) {
+            tail.append("\n METADATA_FILE_PATH = ").append(ObjectDdl.quoted(iceberg.getMetadataFilePath()));
+        }
+        if (iceberg.getBaseLocation() != null) {
+            tail.append("\n BASE_LOCATION = ").append(ObjectDdl.quoted(iceberg.getBaseLocation()));
+        }
+        if (table.getComment() != null) {
+            tail.append("\n COMMENT = ").append(ObjectDdl.quoted(table.getComment()));
+        }
+        return tail.append(';').toString();
     }
 
     /**
@@ -1282,7 +1365,7 @@ public class GetDdl extends BuiltInFunction {
         if (view.isSecure()) {
             sb.append("secure ");
         }
-        sb.append("materialized view ").append(name).append("(");
+        sb.append(view.isInteractive() ? "interactive " : "").append("materialized view ").append(name).append("(");
         for (int i = 0; i < columns.size(); i++) {
             sb.append(i == 0 ? "\n\t" : ",\n\t").append(SqlIdentifiers.spellCanonicalEscaped(columns.get(i)))
               .append(columnPolicies(view.getResolvedColumns(), columns.get(i)))
@@ -1304,6 +1387,9 @@ public class GetDdl extends BuiltInFunction {
      */
     String dynamicTableDdl(final DynamicTable table, final Schema schema, final DdlNames names) {
         final String name = names.object(schema, table.getName());
+        if (table.isInteractive()) {
+            return interactiveTableDdl(table, schema, name);
+        }
         final StringBuilder sb = new StringBuilder("create or replace ");
         if (table.isTransient()) {
             sb.append("transient ");
@@ -1328,6 +1414,34 @@ public class GetDdl extends BuiltInFunction {
             sb.append(" cluster by ").append(table.getClusterByText());
         }
         return sb.append(" as ").append(SqlObject.withoutTrailingSemicolon(table.getQuery()).trim()).append(";")
+            .toString();
+    }
+
+    /**
+     * The DDL of an interactive table that refreshes itself: the CREATE OR REPLACE INTERACTIVE TABLE that makes it
+     * again (documented). A column list is written where the table declares one, with the columns' types, as that
+     * statement reads a policy or a comment after a type alone.
+     */
+    private String interactiveTableDdl(final DynamicTable table, final Schema schema, final String name) {
+        final StringBuilder sb = new StringBuilder("create or replace INTERACTIVE TABLE ").append(name);
+        if (!table.getDeclaredColumns().isEmpty()) {
+            sb.append(" (");
+            for (int i = 0; i < table.getResolvedColumns().size(); i++) {
+                sb.append(i == 0 ? "\n\t" : ",\n\t").append(columnLine(table.getResolvedColumns().get(i), schema, false));
+            }
+            sb.append("\n)");
+        }
+        sb.append(" cluster by ").append(table.getClusterByText())
+          .append(" target_lag = ").append(ObjectDdl.quoted(table.getTargetLag()))
+          .append(" warehouse = ").append(SqlIdentifiers.spellCanonical(table.getWarehouse()));
+        if (table.getInitializationWarehouse() != null) {
+            sb.append(" initialization_warehouse = ")
+              .append(SqlIdentifiers.spellCanonical(table.getInitializationWarehouse()));
+        }
+        if (ObjectDdl.hasText(table.getComment())) {
+            sb.append(" COMMENT=").append(ObjectDdl.quoted(table.getComment()));
+        }
+        return sb.append("\n as ").append(SqlObject.withoutTrailingSemicolon(table.getQuery()).trim()).append(";")
             .toString();
     }
 

@@ -42,6 +42,12 @@ public class TaskExecution {
     private String errorCode;
     /** The user the run was scheduled by: who ran EXECUTE TASK, or who resumed the task. */
     private String scheduledByUser;
+    /** What the run gave SYSTEM$SET_RETURN_VALUE, or null. */
+    private String returnValue;
+    /** Whether the run's failure suspended its task (SUSPEND_TASK_AFTER_NUM_FAILURES). */
+    private boolean autoSuspended;
+    /** The configuration the run's graph run read, or null when it had none. */
+    private String config;
 
     /**
      * A run stamped by instants.
@@ -82,6 +88,60 @@ public class TaskExecution {
         this.errorCode = failureCode;
         this.scheduledByUser = scheduledBy;
         return this;
+    }
+
+    /**
+     * Records what the run gave SYSTEM$SET_RETURN_VALUE, as TASK_HISTORY's RETURN_VALUE tells it.
+     *
+     * @param value the value, or null
+     * @return this run
+     */
+    public TaskExecution returning(final String value) {
+        this.returnValue = value;
+        return this;
+    }
+
+    /**
+     * Marks the run as the failure that suspended its task: TASK_HISTORY lists it as FAILED_AND_AUTO_SUSPENDED, "task
+     * failed, and was automatically suspended" (documented).
+     *
+     * @param suspended whether the failure suspended the task
+     * @return this run
+     */
+    public TaskExecution suspending(final boolean suspended) {
+        this.autoSuspended = suspended;
+        return this;
+    }
+
+    /** Whether the run's failure suspended its task. */
+    public boolean isAutoSuspended() {
+        return autoSuspended;
+    }
+
+    /**
+     * Records the configuration the run used, as TASK_HISTORY's CONFIG tells it: the root's, or the one EXECUTE TASK
+     * … USING CONFIG gave the graph run (documented).
+     *
+     * @param used the configuration's text, or null when none is set
+     * @return this run
+     */
+    public TaskExecution configured(final String used) {
+        this.config = used;
+        return this;
+    }
+
+    /** The configuration the run used, or null when none was set. */
+    public String getConfig() {
+        return config;
+    }
+
+    /**
+     * What the run gave SYSTEM$SET_RETURN_VALUE.
+     *
+     * @return the value, or null when it set none
+     */
+    public String getReturnValue() {
+        return returnValue;
     }
 
     /**

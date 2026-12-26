@@ -17,10 +17,12 @@
 package dev.frostlake.http;
 
 import dev.frostlake.ConcurrentDatabaseEngine;
+import dev.frostlake.ExecutionResult;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -28,16 +30,18 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
 import java.util.concurrent.Callable;
-import java.util.concurrent.CopyOnWriteArrayList;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 import java.util.concurrent.Future;
 import java.util.concurrent.TimeUnit;
+import java.util.concurrent.TimeoutException;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -45,6 +49,9 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class ConcurrentExecutionTest {
     private static final Logger logger = LoggerFactory.getLogger(ConcurrentExecutionTest.class);
+
+    private static volatile CountDownLatch heldEntered = new CountDownLatch(1);
+    private static volatile CountDownLatch heldMayEnd = new CountDownLatch(1);
 
     private ConcurrentDatabaseEngine engine;
 
@@ -159,18 +166,12 @@ public class ConcurrentExecutionTest {
         assertTrue(latch.await(30, TimeUnit.SECONDS), "Threads did not complete in time");
         executor.shutdown();
 
-        // Verify all (or nearly all) reads succeeded
+        // Every read answers every row: a reader does not disturb another.
         int totalSuccesses = 0;
         for (final Future<Integer> future : futures) {
             totalSuccesses += future.get();
         }
-
-        // Allow up to 5% failure rate due to potential race conditions
-        final int expected = numThreads * readsPerThread;
-        final int minExpected = (int) (expected * 0.95);
-        assertTrue(totalSuccesses >= minExpected,
-            String.format(Locale.ROOT, "At least 95%% of concurrent reads should succeed (got %d/%d)", totalSuccesses,
-                expected));
+        assertEquals(numThreads * readsPerThread, totalSuccesses);
     }
 
     @Test
@@ -245,21 +246,18 @@ public class ConcurrentExecutionTest {
 
     @Test
     public void testSessionTimeout() throws InterruptedException {
-        // Create session manager with short timeout
-        final SessionManager manager = new SessionManager(1000); // 1 second timeout
+        final SessionManager manager = new SessionManager(1000);
 
         final SessionContext session = manager.createSession();
         final String sessionId = session.getSessionId();
 
-        // Session should exist
         assertNotNull(manager.getSession(sessionId));
+        // A session just used is not idle past a timeout far longer than the test.
+        assertFalse(session.isExpired(60_000));
 
-        // Wait for timeout
-        Thread.sleep(1500);
-
-        // Manually trigger cleanup (normally done by scheduled task)
-        // For testing, we just verify the session is marked as expired
-        assertTrue(session.isExpired(1000));
+        // Once it has been idle longer than a timeout, it is expired by it.
+        Thread.sleep(50);
+        assertTrue(session.isExpired(10));
     }
 
     @Test
@@ -279,85 +277,104 @@ public class ConcurrentExecutionTest {
         assertEquals(0, engine.getActiveSessionCount());
     }
 
+    /**
+     * A query holds the engine's shared lock for as long as it runs, and other sessions' queries run to their end
+     * meanwhile, inside the engine, while a statement that changes the catalog waits for it. The held query calls a
+     * function that returns when the test lets it: a wait in SYSTEM$WAIT would not do, since a query sleeps that
+     * with the lock given up.
+     */
     @Test
     public void testReadWriteLocking() throws Exception {
-        // Setup
+        heldEntered = new CountDownLatch(1);
+        heldMayEnd = new CountDownLatch(1);
         final SessionContext setupSession = engine.createSession();
         engine.execute("CREATE DATABASE test_db", setupSession);
         engine.execute("USE DATABASE test_db", setupSession);
         engine.execute("CREATE TABLE test (id INT)", setupSession);
+        engine.execute("INSERT INTO test VALUES (1), (2), (3)", setupSession);
+        engine.execute("""
+            CREATE FUNCTION held_until_let(n INT) RETURNS INT LANGUAGE JAVA IMMUTABLE HANDLER = 'Held.until' AS $$
+            class Held {
+                public static int until(int n) throws Exception {
+                    return dev.frostlake.http.ConcurrentExecutionTest.heldUntilLet(n);
+                }
+            }
+            $$""", setupSession);
 
-        // Concurrent reads should not block each other
-        final ExecutorService executor = Executors.newFixedThreadPool(5);
-        final CountDownLatch startLatch = new CountDownLatch(1);
-        final CountDownLatch doneLatch = new CountDownLatch(5);
-        final List<Long> startTimes = new CopyOnWriteArrayList<>();
-        final List<Long> endTimes = new CopyOnWriteArrayList<>();
+        final SessionContext holder = engine.createSession();
+        engine.execute("USE DATABASE test_db", holder);
 
-        for (int i = 0; i < 5; i++) {
-            executor.submit(new Runnable() {
+        final ExecutorService executor = Executors.newFixedThreadPool(6);
+        try {
+            final Future<ResultSet> held = executor.submit(new Callable<ResultSet>() {
                 @Override
-                public void run() {
-                    try {
-                        final SessionContext session = engine.createSession();
-                        engine.execute("USE DATABASE test_db", session);
-
-                        startLatch.await(); // Wait for all threads to be ready
-
-                        final long start = System.currentTimeMillis();
-                        startTimes.add(Long.valueOf(start));
-
-                        engine.executeQuery("SELECT * FROM test", session);
-                        Thread.sleep(100); // Simulate some processing
-
-                        final long end = System.currentTimeMillis();
-                        endTimes.add(Long.valueOf(end));
-
-                        doneLatch.countDown();
-                    } catch (final Exception e) {
-                        logger.error("Concurrent read failed", e);
-                    }
+                public ResultSet call() {
+                    return engine.executeQuery("SELECT held_until_let(COUNT(*)::INT) AS n FROM test", holder);
                 }
             });
+            assertTrue(heldEntered.await(20, TimeUnit.SECONDS), "the held query never called its function");
+
+            // Each reader runs to its end while the held query still holds the shared lock.
+            final List<Future<String>> readers = new ArrayList<>();
+            for (int i = 0; i < 4; i++) {
+                readers.add(executor.submit(new Callable<String>() {
+                    @Override
+                    public String call() {
+                        final SessionContext session = engine.createSession();
+                        engine.execute("USE DATABASE test_db", session);
+                        final ResultSet rs = engine.executeQuery("SELECT COUNT(*) AS n FROM test", session);
+                        rs.next();
+                        return String.valueOf(rs.getValue("N"));
+                    }
+                }));
+            }
+            for (final Future<String> reader : readers) {
+                assertEquals("3", reader.get(20, TimeUnit.SECONDS), "a reader waited for the held query");
+            }
+            assertFalse(held.isDone(), "the held query ended before the readers did");
+
+            // A writer of the catalog waits for the held query: the lock the readers shared is no writer's meanwhile.
+            final Future<ExecutionResult> writer = executor.submit(new Callable<ExecutionResult>() {
+                @Override
+                public ExecutionResult call() {
+                    final SessionContext session = engine.createSession();
+                    engine.execute("USE DATABASE test_db", session);
+                    return engine.execute("ALTER TABLE test ADD COLUMN note VARCHAR", session);
+                }
+            });
+            assertThrows(TimeoutException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    writer.get(500, TimeUnit.MILLISECONDS);
+                }
+            }, "a writer ran beside the held query");
+            assertFalse(held.isDone(), "the held query ended before it was let");
+
+            heldMayEnd.countDown();
+            final ResultSet heldRows = held.get(20, TimeUnit.SECONDS);
+            assertTrue(heldRows.next());
+            assertEquals("3", String.valueOf(heldRows.getValue(0)));
+
+            final ExecutionResult written = writer.get(20, TimeUnit.SECONDS);
+            assertTrue(written.isSuccess(), written.getErrorMessage());
+            assertEquals(2, engine.executeQuery("SELECT * FROM test", setupSession).getColumnCount());
+        } finally {
+            heldMayEnd.countDown();
+            executor.shutdownNow();
+            assertTrue(executor.awaitTermination(30, TimeUnit.SECONDS), "a statement of the test kept running");
         }
-
-        startLatch.countDown(); // Start all threads
-        assertTrue(doneLatch.await(10, TimeUnit.SECONDS));
-        executor.shutdown();
-
-        // Verify reads happened concurrently (overlapping time ranges)
-        final long maxStart = maxOf(startTimes);
-        final long minEnd = minOf(endTimes);
-
-        // If reads were truly concurrent, maxStart should be before minEnd
-        assertTrue(maxStart < minEnd, "Reads should overlap in time");
     }
 
-    /** The smallest stamp, or 0 when nothing was recorded. */
-    private long minOf(final List<Long> stamps) {
-        if (stamps.isEmpty()) {
-            return 0L;
-        }
-        long smallest = Long.MAX_VALUE;
-        for (final Long stamp : stamps) {
-            if (stamp.longValue() < smallest) {
-                smallest = stamp.longValue();
-            }
-        }
-        return smallest;
-    }
-
-    /** The largest stamp, or 0 when nothing was recorded. */
-    private long maxOf(final List<Long> stamps) {
-        if (stamps.isEmpty()) {
-            return 0L;
-        }
-        long largest = Long.MIN_VALUE;
-        for (final Long stamp : stamps) {
-            if (stamp.longValue() > largest) {
-                largest = stamp.longValue();
-            }
-        }
-        return largest;
+    /**
+     * What the held query's function does: says that the query runs, and returns once the test lets it.
+     *
+     * @param n its argument
+     * @return the argument
+     * @throws InterruptedException when the thread is interrupted
+     */
+    public static int heldUntilLet(final int n) throws InterruptedException {
+        heldEntered.countDown();
+        heldMayEnd.await(60, TimeUnit.SECONDS);
+        return n;
     }
 }

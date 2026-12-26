@@ -61,7 +61,97 @@ public final class TemporaryObjects {
      * @return how many objects were dropped
      */
     public static int drop(final Catalog catalog, final StorageEngine storageEngine, final Long session) {
-        return drop(catalog, storageEngine, session, Collections.emptySet());
+        return drop(catalog, storageEngine, session, Collections.emptySet(), null);
+    }
+
+    /**
+     * {@link #drop(Catalog, StorageEngine, Long)} for what one database holds of the session's.
+     *
+     * @param catalog       the catalog that holds them
+     * @param storageEngine the storage their rows live in
+     * @param session       the number of the session that ended
+     * @param database      the database, as the catalog holds its name
+     * @return how many objects were dropped
+     */
+    public static int dropIn(final Catalog catalog, final StorageEngine storageEngine, final long session,
+                             final String database) {
+        return drop(catalog, storageEngine, Long.valueOf(session), Collections.emptySet(), database);
+    }
+
+    /**
+     * The databases that hold anything a session created TEMPORARY.
+     *
+     * @param catalog the catalog
+     * @param session the session's number
+     * @return their names, as the catalog holds them
+     */
+    public static List<String> databasesHolding(final Catalog catalog, final long session) {
+        final Long number = Long.valueOf(session);
+        final List<String> holding = new ArrayList<String>();
+        for (final Database db : catalog.getAllDatabases()) {
+            for (final Schema schema : db.getAllSchemas()) {
+                if (holds(schema, number)) {
+                    holding.add(db.getName());
+                    break;
+                }
+            }
+        }
+        return holding;
+    }
+
+    /**
+     * Whether a session has anything created TEMPORARY left: what {@link #drop} would drop for it. A session that
+     * has not ends without a statement of any other session waiting for it.
+     *
+     * @param catalog the catalog
+     * @param session the session's number
+     * @return true where a table, view, function, procedure, stage or file format of the session's is left
+     */
+    public static boolean holds(final Catalog catalog, final long session) {
+        final Long number = Long.valueOf(session);
+        for (final Database db : catalog.getAllDatabases()) {
+            for (final Schema schema : db.getAllSchemas()) {
+                if (holds(schema, number)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a schema holds anything a session created TEMPORARY. */
+    private static boolean holds(final Schema schema, final Long number) {
+        for (final Table table : schema.allTables()) {
+            if (table.isTemporary() && endsWith(number, table)) {
+                return true;
+            }
+        }
+        for (final View view : schema.allViews()) {
+            if (view.isTemporary() && endsWith(number, view)) {
+                return true;
+            }
+        }
+        for (final Function function : schema.allFunctions()) {
+            if (function.isTemporary() && endsWith(number, function)) {
+                return true;
+            }
+        }
+        for (final Procedure procedure : schema.allProcedures()) {
+            if (procedure.isTemporary() && endsWith(number, procedure)) {
+                return true;
+            }
+        }
+        for (final FileFormat format : schema.allFileFormats()) {
+            if (format.isTemporary() && number.equals(format.getCreatedInSession())) {
+                return true;
+            }
+        }
+        for (final Stage stage : schema.allStages()) {
+            if (stage.isTemporary() && endsWith(number, stage)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     /**
@@ -121,13 +211,16 @@ public final class TemporaryObjects {
      * @return how many objects were dropped
      */
     public static int dropAllBut(final Catalog catalog, final StorageEngine storageEngine, final Set<Object> kept) {
-        return drop(catalog, storageEngine, null, kept);
+        return drop(catalog, storageEngine, null, kept, null);
     }
 
     private static int drop(final Catalog catalog, final StorageEngine storageEngine, final Long session,
-                            final Set<Object> kept) {
+                            final Set<Object> kept, final String database) {
         int dropped = 0;
         for (final Database db : catalog.getAllDatabases()) {
+            if (database != null && !database.equals(db.getName())) {
+                continue;
+            }
             for (final Schema schema : db.getAllSchemas()) {
                 for (final Table table : schema.allTables()) {
                     if (table.isTemporary() && endsWith(session, table) && !kept.contains(table)) {

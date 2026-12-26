@@ -18,12 +18,12 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 /**
- * A session SET whose name its '=' does not follow is refused at the name, whatever stands after it: a
- * number, a word, a string, an operator, a clause keyword. When the statement ends straight after the name
- * its semicolon or the end of the input is refused too, and the statement after it is passed over while
- * the ones after that are read. The same holds for a SET that is not the script's first statement and for
- * one inside a block. A SET that assigns with ':=' is a block's statement: written as a script's own it
- * is refused at its name, and nothing more is reported. Every answer is live-verified.
+ * A session SET whose name its '=' does not follow is refused at the token after the name, whatever it is: a
+ * number, a word, a string, an operator, a clause keyword, or the end of the statement — its semicolon or the end
+ * of the input. Nothing more of that statement is reported, and the statements after it are read as written. The
+ * same holds for a SET that is not the script's first statement and for one inside a block. A SET that assigns
+ * with ':=' is a block's statement: written as a script's own it is refused at its ':=', and the statements after
+ * it are read. Every answer is live-verified.
  */
 public class SessionSetNameTest extends MeasuredCellsTestSupport {
 
@@ -34,39 +34,36 @@ public class SessionSetNameTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO n VALUES (86400, 1.5)");
         engine.execute("INSERT INTO t VALUES (1, 'x', '2024-01-02')");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected '<EOF>'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected '<EOF>'.",
             "SET x");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected '\"x\"'. | syntax "
-                + "error line 1 at position 7 unexpected '<EOF>'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected '<EOF>'.",
             "SET \"x\"");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'.",
             "SET x 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'y'.",
             "SET x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'. | syntax error line 1 "
+                + "at position 18 unexpected 'y'.",
             "SET x; SELECT 1 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected '\"x\"'. | syntax "
-                + "error line 1 at position 7 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected ';'. | syntax error line 1 "
+                + "at position 20 unexpected 'y'.",
             "SET \"x\"; SELECT 1 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'. | syntax error line 1 at position 28 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'. | syntax error line 1 "
+                + "at position 28 unexpected 'y'.",
             "SET x; SELECT 2; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 30 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'. | syntax error line 1 "
+                + "at position 30 unexpected 'y'.",
             "SET x 1; SELECT 2; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax "
-                + "error line 1 at position 16 unexpected 'x'. | syntax error line 1 at position 17 unexpected "
-                + "';'. | syntax error line 1 at position 40 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected ';'. | syntax error line "
+                + "1 at position 17 unexpected ';'. | syntax error line 1 at position 40 unexpected 'y'.",
             "SELECT 1 +; SET x; SELECT 2; SELECT 3 x y");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected 'y'.",
@@ -83,13 +80,13 @@ public class SessionSetNameTest extends MeasuredCellsTestSupport {
                 + "error line 1 at position 20 unexpected 'y'.",
             "SET x =; SELECT 1 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ''q''.",
             "SET x 'q'");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected '$x'.",
             "SET $x = 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ':='.",
             "SET x := 1");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected '1'.",
@@ -109,38 +106,40 @@ public class SessionSetNameTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO n VALUES (86400, 1.5)");
         engine.execute("INSERT INTO t VALUES (1, 'x', '2024-01-02')");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'. | syntax error line 1 "
+                + "at position 20 unexpected 'y'.",
             "SET x 1; SELECT 1 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'y'. | syntax error line 1 "
+                + "at position 20 unexpected 'y'.",
             "SET x y; SELECT 1 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '('.",
             "SET x (1) = 2");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '('.",
             "SET x (");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'y'.",
             "SET x y = 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'.",
             "SET x 1 = 2");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected 'y'. | syntax "
-                + "error line 1 at position 16 unexpected ';'. | syntax error line 1 at position 39 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected ';'. | syntax error line "
+                + "1 at position 39 unexpected 'y'.",
             "SET x = 1; SET y; SELECT 2; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '+'.",
             "SET x +");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '+'.",
             "SET x + 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '['.",
             "SET x [1]");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected '::'.",
             "SET x::int");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected '1'.",
@@ -164,119 +163,113 @@ public class SessionSetNameTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected '<EOF>'.",
             "SET (x) =");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ':='. | syntax error line "
+                + "1 at position 23 unexpected 'y'.",
             "SET x := 1; SELECT 1 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'IS'.",
             "SET x IS NULL");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'AS'.",
             "SET x AS y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'TO'.",
             "SET x TO 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'LIKE'.",
             "SET x LIKE 'a'");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'.",
             "SET x;");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'.",
             "SET x;;");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 6 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ';'.",
             "SET x ;");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 2 at position 0 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 2 at position 0 unexpected ';'. | syntax error line "
+                + "2 at position 13 unexpected 'y'.",
             """
                 SET x
                 ; SELECT 1 x y""");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'.",
             "SET x 1 2");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'y'.",
             "SET x y z");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected '\"x\"'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected '1'.",
             "SET \"x\" 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected ';'. | syntax "
-                + "error line 1 at position 13 unexpected 'y'. | syntax error line 1 at position 14 unexpected "
-                + "';'. | syntax error line 1 at position 37 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected ';'. | syntax error line 1 "
+                + "at position 14 unexpected ';'. | syntax error line 1 at position 37 unexpected 'y'.",
             "SET x =; SET y; SELECT 2; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'. | syntax error line 1 at position 35 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'. | syntax error line 1 "
+                + "at position 12 unexpected ';'. | syntax error line 1 at position 35 unexpected 'y'.",
             "SET x; SET y; SELECT 2; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'. | syntax error line 1 at position 32 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'. | syntax error line 1 "
+                + "at position 18 unexpected 'y'.",
             "SET x; SELECT 2 x y; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 34 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'. | syntax error line 1 "
+                + "at position 20 unexpected 'y'.",
             "SET x 1; SELECT 2 x y; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'.",
             "SET x; SELECT 2");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'.",
             "SET x 1; SELECT 2");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '1'.",
             "SET x 1;");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'.",
             "SET x; x");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected 'x'. | syntax "
-                + "error line 1 at position 15 unexpected '<EOF>'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected '<EOF>'.",
             "SELECT 1; SET x");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected 'x'. | syntax "
-                + "error line 1 at position 40 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected '1'. | syntax error line "
+                + "1 at position 40 unexpected 'y'.",
             "SELECT 1; SET x 1; SELECT 2; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 5 unexpected ';'. | syntax error line 1 at position 38 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected ';'. | syntax error line 1 "
+                + "at position 38 unexpected 'y'.",
             "SET x; SELECT 2; SELECT 3; SELECT 4 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'BETWEEN'.",
             "SET x BETWEEN 1 AND 2");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'NOT'.",
             "SET x NOT NULL");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '-'.",
             "SET x - 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '*'.",
             "SET x * 2 = 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '||'.",
             "SET x || 'a'");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ':'.",
             "SET x : y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '=>'.",
             "SET x => 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '<>'.",
             "SET x <> 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '<'.",
             "SET x < 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '!='.",
             "SET x != 1");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected '='.",
@@ -285,26 +278,26 @@ public class SessionSetNameTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected '$x'.",
             "SET $x");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '$1'.",
             "SET x $1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '?'.",
             "SET x ?");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected '@s'.",
             "SET x @s");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'. | syntax "
-                + "error line 1 at position 32 unexpected 'y'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ''q''. | syntax error line "
+                + "1 at position 32 unexpected 'y'.",
             "SET x 'q'; SELECT 2; SELECT 3 x y");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'SELECT'.",
             "SET x SELECT 1");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'FROM'.",
             "SET x FROM t");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected 'WHERE'.",
             "SET x WHERE 1 = 1");
     }
 
@@ -326,14 +319,13 @@ public class SessionSetNameTest extends MeasuredCellsTestSupport {
             "2",
             "DECLARE y INT; BEGIN SET y := 2; RETURN y; END");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected 'x'. | syntax "
-                + "error line 1 at position 11 unexpected ';'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 11 unexpected ';'.",
             "BEGIN SET x; RETURN 1; END");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected '1'.",
             "BEGIN LET a := 1; SET x 1; RETURN 1; END");
         assertAnswer(
-            "REFUSED SQL compilation error: | syntax error line 1 at position 4 unexpected 'x'.",
+            "REFUSED SQL compilation error: | syntax error line 1 at position 6 unexpected ':='.",
             "SET x := 1");
     }
 }

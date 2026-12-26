@@ -61,7 +61,7 @@ public class AlertParametersTest extends MeasuredCellsTestSupport {
                         + " authorized. Your primary role <ROLE> must have at least one privilege granted on ALERT"
                         + " TEST_DB.TEST_SCHEMA.NOSUCH_AL."},
                 {"SHOW PARAMETERS LIKE 'ENABLE_USE_STABLE_PATH'",
-                    "ENABLE_USE_STABLE_PATH|true|false|SYSTEM|Add support for stable path|BOOLEAN"},
+                    "ENABLE_USE_STABLE_PATH|true|true|SYSTEM|Add support for stable path|BOOLEAN"},
             });
             engine.execute("SHOW GRANTS ON ALERT al_p");
             assertAnswer("OWNERSHIP|ALERT|TEST_DB.TEST_SCHEMA.AL_P",

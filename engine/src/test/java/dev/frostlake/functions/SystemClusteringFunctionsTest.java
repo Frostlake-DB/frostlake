@@ -28,35 +28,35 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void depthOfATableAndItsKeys() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "1.0",
@@ -124,9 +124,9 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
                 "1.0",
                 "SELECT SYSTEM$CLUSTERING_DEPTH((SELECT 'tcl'))");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -134,35 +134,35 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void informationAndRatio() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "{ |   \"cluster_by_keys\" : \"LINEAR(i)\", |   \"total_partition_count\" : 1, |   "
@@ -220,9 +220,9 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
                     + "constant, found 'TSRC.N'",
                 "SELECT SYSTEM$CLUSTERING_RATIO(n) FROM tsrc");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -230,35 +230,35 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void aKeyListIsReadAndPlaced() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "REFUSED SQL compilation error: error line 1 at position 46 | invalid identifier 'NOSUCH'",
@@ -300,7 +300,8 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "1.0",
                 "SELECT SYSTEM$CLUSTERING_DEPTH('tcl', '(i)', NULL)");
-            answer(
+            assertEngineAnswer(
+                "REFUSED SQL compilation error: error line 1 at position 62 | invalid identifier 'NOSUCH'",
                 "SELECT SYSTEM$CLUSTERING_DEPTH('tcl', '(i)', 'nosuch = 1')");
             assertAnswer(
                 "REFUSED SQL compilation error: | argument 2 to function SYSTEM$CLUSTERING_DEPTH needs to be "
@@ -359,9 +360,9 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
                     + "constant, found 'TO_CHAR(1.5)'",
                 "SELECT SYSTEM$CLUSTERING_DEPTH(1.5)");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -369,35 +370,35 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void theReportNamesTheKeysAsWritten() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "REFUSED SQL compilation error: | Table 'TEST_DB.TEST_SCHEMA.\"1\"' does not exist or not "
@@ -466,9 +467,9 @@ public class SystemClusteringFunctionsTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 43 | invalid identifier 'NOSUCH'",
                 "SELECT SYSTEM$CLUSTERING_RATIO('tcl', '(nosuch)')");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }

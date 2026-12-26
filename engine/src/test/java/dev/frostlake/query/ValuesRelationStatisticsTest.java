@@ -27,9 +27,9 @@ public class ValuesRelationStatisticsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aColumnIsToldByItsType() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "NUMBER(2,1)[SB1] ;; NUMBER(2,1)[SB1]",
@@ -107,13 +107,13 @@ public class ValuesRelationStatisticsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aShiftedSumIsRewritten() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (n NUMBER(5,2), n40 NUMBER(4,0), k INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1.5, 17, 1), (2.5, 3, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE d (k INT)");
-        answer(
+        engine.execute(
             "INSERT INTO d VALUES (1), (2)");
         assertAnswer(
             "NUMBER(22,1)[SB16] ;; NUMBER(22,1)[SB16]",
@@ -212,9 +212,9 @@ public class ValuesRelationStatisticsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void throughRelationsOverTheClause() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "NUMBER(17,0)[SB8] ;; NUMBER(17,0)[SB8]",
@@ -269,13 +269,13 @@ public class ValuesRelationStatisticsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void anAggregatesTypeInAScalarSubquery() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (n NUMBER(5,2), n40 NUMBER(4,0), k INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1.5, 17, 1), (2.5, 3, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE d (k INT)");
-        answer(
+        engine.execute(
             "INSERT INTO d VALUES (1), (2)");
         assertAnswer(
             "NUMBER(18,0)[SB1]",

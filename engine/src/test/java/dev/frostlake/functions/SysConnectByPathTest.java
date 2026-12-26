@@ -70,7 +70,7 @@ public class SysConnectByPathTest extends MeasuredCellsTestSupport {
                 "null ;; null ;; null ;; null",
                 "SELECT SYS_CONNECT_BY_PATH(nm, mgr) FROM emp START WITH mgr IS NULL CONNECT BY PRIOR id = mgr");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS emp");
         }
     }

@@ -20,16 +20,25 @@ import dev.frostlake.storage.Row;
 
 public class DeleteLog extends TransactionLog {
         private final int rowIndex;
+        private final long rowId;
         private final Row row;
 
-        public DeleteLog(final String tableName, final int rowIndex, final Row row) {
+        public DeleteLog(final String tableName, final int rowIndex, final long rowId,
+                                 final Row row) {
             super(tableName);
             this.rowIndex = rowIndex;
+            this.rowId = rowId;
             this.row = row;
         }
 
+        /** Where the row stood when the change was made: rows other sessions wrote or deleted since may have moved it. */
         public int getRowIndex() {
             return rowIndex;
+        }
+
+        /** The row's identity, which it keeps wherever it stands. */
+        public long getRowId() {
+            return rowId;
         }
 
         public Row getRow() {

@@ -16,16 +16,19 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * EXISTS over a subquery that reads the outer row through an equality and through other conjuncts as well
- * (live-verified): {@code EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND b.j > a.v)} answers as the subquery run for
- * each outer row does, whether the residual compares, ranges, matches a pattern, reads the outer row alone or
- * computes over both rows, under NOT EXISTS and in a select item alike. The inner rows are kept once by key and each
- * outer row tests the residual over the rows of its own key. A fault in a residual's column is raised under EXISTS
- * over any inner row, and met under NOT EXISTS, or beside an outer filter on the key, only over the keys it reads.
+ * EXISTS over a subquery that reads the outer row through an equality and through other conjuncts as well: {@code
+ * EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND b.j > a.v)} answers as the subquery run for each outer row does,
+ * whether the residual compares, ranges, matches a pattern, reads the outer row alone or computes over both rows, under
+ * NOT EXISTS and in a select item alike. A fault in a residual's column is raised under EXISTS over any inner row, and
+ * met under NOT EXISTS, or beside an outer filter on the key, only over the keys it reads. The cells asserted as the
+ * engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedResidualExistsTest extends MeasuredCellsTestSupport {
 
     private void tables() {
@@ -71,12 +74,12 @@ public class CorrelatedResidualExistsTest extends MeasuredCellsTestSupport {
         assertAnswer("1",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND b.j2 = a.w AND b.j > "
                 + "a.v) ORDER BY 1");
-        assertAnswer(unsupportedAt(28),
+        assertEngineAnswer("1 ;; 2 ;; 4",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND ABS(b.j - a.v) < 2) "
                 + "ORDER BY 1");
         assertAnswer("",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND b.c = a.pat) ORDER BY 1");
-        assertAnswer(unsupportedAt(28),
+        assertEngineAnswer("2 ;; 4",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND CASE WHEN a.v > 5 THEN "
                 + "b.j > 0 ELSE b.j < 0 END) ORDER BY 1");
         assertAnswer("1 ;; 2 ;; 3 ;; 4",
@@ -87,7 +90,7 @@ public class CorrelatedResidualExistsTest extends MeasuredCellsTestSupport {
         assertAnswer("2",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND b.j > a.v AND b.j2 > "
                 + "a.w) ORDER BY 1");
-        assertAnswer(unsupportedAt(28),
+        assertEngineAnswer("REFUSED Division by zero",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kb b WHERE b.k = a.id AND 10 / (b.j - a.v) > 0) "
                 + "ORDER BY 1");
         assertAnswer("1 ;; 2",
@@ -113,7 +116,7 @@ public class CorrelatedResidualExistsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Division by zero",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kz b WHERE b.k = a.id AND b.j / b.z > a.v) ORDER "
                 + "BY 1");
-        assertAnswer(unsupportedAt(28),
+        assertEngineAnswer("1 ;; 2",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kz b WHERE b.k = a.id AND b.j > a.v / b.z) ORDER "
                 + "BY 1");
         assertAnswer("REFUSED Division by zero",

@@ -39,6 +39,19 @@ public interface Backend extends AutoCloseable {
         "CREATE OR REPLACE DATABASE test_db", "USE DATABASE test_db",
         "CREATE OR REPLACE SCHEMA test_schema", "USE SCHEMA test_schema"));
 
+    /** Gives up the secondary roles a case took, the setting a session opens with. */
+    String NO_SECONDARY_ROLES = "USE SECONDARY ROLES NONE";
+
+    /**
+     * The statement that makes a role current again.
+     *
+     * @param role the role's name as {@code CURRENT_ROLE()} answers it
+     * @return its USE ROLE
+     */
+    static String useRole(final String role) {
+        return "USE ROLE \"" + role.replace("\"", "\"\"") + "\"";
+    }
+
     /** @return the backend's name, as a suite's {@code skip.backends} spells it */
     String name();
 
@@ -56,7 +69,8 @@ public interface Backend extends AutoCloseable {
     ExecResult execute(String sql) throws Exception;
 
     /**
-     * Reset to a clean context before a test — {@link #RESET_CONTEXT}, in order.
+     * Reset to a clean context before a test: the role the session opened with and no secondary roles, then
+     * {@link #RESET_CONTEXT}, in order.
      *
      * @throws Exception when the reset cannot run
      */

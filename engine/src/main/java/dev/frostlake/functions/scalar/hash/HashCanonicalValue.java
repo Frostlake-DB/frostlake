@@ -25,6 +25,9 @@ import dev.frostlake.values.TypedScalarNode;
 import dev.frostlake.values.UuidTextNode;
 import dev.frostlake.values.VariantValue;
 import tools.jackson.databind.JsonNode;
+import tools.jackson.databind.node.ArrayNode;
+import tools.jackson.databind.node.JsonNodeFactory;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.math.BigDecimal;
 import java.math.BigInteger;
@@ -36,6 +39,8 @@ import java.time.LocalTime;
 import java.time.OffsetDateTime;
 import java.time.ZoneOffset;
 import java.time.ZonedDateTime;
+import java.util.Arrays;
+import java.util.Map;
 
 /**
  * The bytes HASH and HASH_AGG hash for one argument: a TYPE-CLASS tag followed by a canonical rendering
@@ -90,6 +95,9 @@ public final class HashCanonicalValue {
     /** Nanoseconds are a scale-9 fraction of a second, never a division — a division can be inexact. */
     private static final int NANO_SCALE = 9;
 
+    /** From here on, 2^53, every double is a whole number. */
+    private static final double WHOLE_DOUBLES = 9007199254740992d;
+
     private HashCanonicalValue() {
     }
 
@@ -119,6 +127,17 @@ public final class HashCanonicalValue {
         return tagged(TAG_TEXT, SharedFunctionHelpers.textOf(value).getBytes(StandardCharsets.UTF_8));
     }
 
+    /**
+     * Whether two numbers hash alike.
+     *
+     * @param one   a number
+     * @param other another
+     * @return true where HASH answers one value for both
+     */
+    public static boolean hashAlike(final Number one, final Number other) {
+        return Arrays.equals(encode(one), encode(other));
+    }
+
     /** The tagged bytes for a value that arrived as a VARIANT node. */
     private static byte[] encodeNode(final JsonNode node) {
         if (node == null) {
@@ -144,14 +163,14 @@ public final class HashCanonicalValue {
         }
         if (node.isObject() || node.isArray()) {
             return tagged(UuidTextNode.anywhereIn(node) ? TAG_CONTAINER_UUID : TAG_CONTAINER,
-                ArrayFunctionHelper.toCanonicalJson(node).getBytes(StandardCharsets.UTF_8));
+                ArrayFunctionHelper.toCanonicalJson(withPlainNumbers(node)).getBytes(StandardCharsets.UTF_8));
         }
         if (node.isBoolean()) {
             return tagged(TAG_VARIANT_BOOLEAN,
                 String.valueOf(node.asBoolean()).getBytes(StandardCharsets.UTF_8));
         }
         if (node.isNumber()) {
-            return tagged(TAG_NUMBER, plain(node.decimalValue()).getBytes(StandardCharsets.UTF_8));
+            return tagged(TAG_NUMBER, nodeText(node).getBytes(StandardCharsets.UTF_8));
         }
         return tagged(TAG_TEXT, node.asText().getBytes(StandardCharsets.UTF_8));
     }
@@ -165,7 +184,7 @@ public final class HashCanonicalValue {
             return ((Boolean) value).booleanValue() ? "1" : "0";
         }
         if (value instanceof BigDecimal) {
-            return plain((BigDecimal) value);
+            return exactText((BigDecimal) value);
         }
         if (value instanceof BigInteger || value instanceof Long || value instanceof Integer
                 || value instanceof Short || value instanceof Byte) {
@@ -209,15 +228,62 @@ public final class HashCanonicalValue {
     }
 
     /**
-     * A FLOAT joins the exact numbers by its SHORTEST round-trip decimal, which is why
-     * {@code 0.3::FLOAT} hashes as the exact 0.3 and {@code 1e20::FLOAT} as the exact integer. The
-     * ten-significant-digit VARCHAR rendering is a display rule and deliberately not used here.
+     * An exact number: a whole one by all its digits, any other as the double its digits divided by their power of
+     * ten make, so 1.234567890123456789 hashes as its own DOUBLE does, while 123456789012345.67, whose digits pass
+     * 2^53 before the division, does not, nor does 12345678901234567.8, whose DOUBLE is a whole number (live-verified).
+     */
+    private static String exactText(final BigDecimal value) {
+        final BigDecimal least = value.stripTrailingZeros();
+        if (least.scale() <= 0) {
+            return least.toPlainString();
+        }
+        final double divided = least.unscaledValue().doubleValue() / Math.pow(10, least.scale());
+        return divided == 0 || Double.isInfinite(divided) || Math.abs(divided) >= WHOLE_DOUBLES
+            ? least.toPlainString() : doubleText(divided);
+    }
+
+    /**
+     * A whole FLOAT hashes as the integer it holds, all its digits: 1e20 as the exact number, 9007199254740993::DOUBLE
+     * as 9007199254740992 (live-verified). Any other joins the exact numbers by its SHORTEST round-trip decimal, which
+     * is why {@code 0.3::FLOAT} hashes as the exact 0.3. The ten-significant-digit VARCHAR rendering is a display rule
+     * and deliberately not used here.
      */
     private static String doubleText(final double d) {
         if (Double.isNaN(d) || Double.isInfinite(d)) {
             return String.valueOf(d);
         }
-        return plain(DecimalText.parse(Double.toString(d)));
+        return plain(d == Math.rint(d) ? new BigDecimal(d) : DecimalText.parse(Double.toString(d)));
+    }
+
+    /** The number a VARIANT node holds, rendered as the bare number is. */
+    private static String nodeText(final JsonNode node) {
+        return node.isDouble() || node.isFloat() ? doubleText(node.doubleValue()) : exactText(node.decimalValue());
+    }
+
+    /**
+     * A container with each number written as the bare number hashes, so {@code [2]} and {@code [2::DOUBLE]} hash
+     * alike, and {@code {'a': 1}} and {@code {'a': 1::FLOAT}} (live-verified).
+     */
+    private static JsonNode withPlainNumbers(final JsonNode node) {
+        if (node.isObject()) {
+            final ObjectNode plain = JsonNodeFactory.instance.objectNode();
+            for (final Map.Entry<String, JsonNode> member : node.properties()) {
+                plain.set(member.getKey(), withPlainNumbers(member.getValue()));
+            }
+            return plain;
+        }
+        if (node.isArray()) {
+            final ArrayNode plain = JsonNodeFactory.instance.arrayNode();
+            for (int i = 0; i < node.size(); i++) {
+                plain.add(withPlainNumbers(node.get(i)));
+            }
+            return plain;
+        }
+        if (!node.isNumber() || node instanceof DecfloatTextNode || TypedScalarNode.typedValueOf(node) != null
+                || (node.isDouble() || node.isFloat()) && !Double.isFinite(node.doubleValue())) {
+            return node;
+        }
+        return JsonNodeFactory.instance.numberNode(new BigDecimal(nodeText(node)));
     }
 
     private static String plain(final BigDecimal value) {

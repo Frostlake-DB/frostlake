@@ -32,7 +32,6 @@ import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.SystemDatabase;
-import dev.frostlake.metastore.TemporaryObjects;
 import dev.frostlake.metastore.model.CloneContent;
 import dev.frostlake.metastore.model.ContainerType;
 import dev.frostlake.metastore.model.Database;
@@ -44,11 +43,13 @@ import dev.frostlake.metastore.model.Table;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.SqlSyntaxException;
 import dev.frostlake.security.SecurityManager;
-import dev.frostlake.storage.StorageEngine;
+import dev.frostlake.storage.TableStorage;
 
 import java.util.ArrayList;
 import java.util.Collections;
+import java.util.LinkedHashMap;
 import java.util.List;
+import java.util.Map;
 
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.tree.TerminalNode;
@@ -85,31 +86,6 @@ public class CreateNamespaceHandler implements CommandHandler {
         return queryExecutor;
     }
 
-    /**
-     * Release the storage of every table in a schema being discarded by CREATE OR REPLACE. The metadata is
-     * dropped outright (no UNDROP record is kept), so its rows go with it: leaving the storage behind would
-     * make the replacement inherit the old rows — a CLONE appends into them — or fail with "Table storage
-     * already exists" when a table of the same name is created again.
-     */
-    private void releaseSchemaStorage(final String databaseName, final Schema schema) {
-        final StorageEngine storage = queryExecutor.getStorageEngine();
-        TemporaryObjects.releaseSessionTables(schema, storage, databaseName);
-        for (final Table table : schema.getTables()) {
-            final String fqn = QualifiedName.key(databaseName, schema.getName(), table.getName());
-            if (storage.hasTable(fqn)) {
-                // One another session's open transaction wrote is set aside for it, as a replaced table is: its COMMIT
-                // never reaches the new table of the name, and its lock never holds it.
-                if (queryExecutor.getTransactionManager().setAsideIfWritten(fqn) == null) {
-                    storage.dropTable(fqn);
-                }
-                queryExecutor.getTransactionManager().discardBufferedWritesFor(fqn);
-            }
-        }
-        for (final Table hidden : schema.getShadowedTables()) {
-            storage.dropShadowedTable(QualifiedName.key(databaseName, schema.getName(), hidden.getName()));
-        }
-    }
-
     public Object handleCreateDatabase(final FrostlakeParser.CreateStatementContext ctx, final boolean ifNotExists) {
         final String dbName = DatabaseNames.of(queryExecutor.createdNameParts(ctx), catalog);
         // A CLONE's source is named by the rule the new database's name follows.
@@ -135,38 +111,46 @@ public class CreateNamespaceHandler implements CommandHandler {
             requireCloneableTransience(catalog.databaseExact(cloneSourceDb).isTransientObject(),
                 ctx.TRANSIENT() != null);
         }
+        AccountPrivileges.requireOnAccount(queryExecutor, catalog, Privilege.CREATE_DATABASE);
         if (ctx.or_replace() != null) {
             // Replacing a database needs OWNERSHIP of it.
             queryExecutor.requireOwnership("DATABASE", new String[] {dbName}, null);
-            try {
-                final Database replaced = catalog.databaseExact(dbName);
-                // The database replaced is a dropped version of its name, as a dropped one is (live-verified: SHOW
-                // DATABASES HISTORY lists it).
-                final DroppedObject version = replaced == null ? null : ddl.keepReplacedDatabase(replaced);
-                catalog.dropDatabase(dbName, true);
-                if (version != null) {
-                    queryExecutor.setAsideStages("DATABASE:" + replaced.getName(), version);
-                }
-                if (ddl.getStreamManager() != null) {
-                    ddl.getStreamManager().onDatabaseDropped(dbName);
-                }
-            } catch (final RuntimeException ignored) {}
-        }
-        boolean made = false;
-        try {
-            if (ctx.CLONE() != null) {
-                final String sourceDbName = cloneSourceDb;
-                catalog.cloneDatabase(sourceDbName, dbName, cloneContent(ctx));
-                made = true;
-                ddl.cloneDatabaseData(sourceDbName, dbName, point);
-                logger.trace("Cloned database: {} from {}", dbName, sourceDbName);
-            } else {
-                catalog.createDatabase(dbName);
-                made = true;
-                logger.trace("Created database: {}", dbName);
+            if (catalog.hasDatabaseExact(dbName)) {
+                new DatabaseReplicationHandler(catalog, queryExecutor).requireNoSecondaries(
+                    catalog.databaseExact(dbName));
             }
-
-            final Database db = catalog.databaseExact(dbName);
+        }
+        try {
+            if (ctx.or_replace() == null) {
+                catalog.requireDatabaseNameFree(dbName);
+            }
+            if (ctx.replicaSource != null) {
+                // A secondary database is read-only and takes no tag of its own (documented); its primary is
+                // looked for where its account is known.
+                if (!properties.tags().isEmpty()) {
+                    throw new RuntimeException("Unsupported feature 'TAG'.");
+                }
+                new DatabaseReplicationHandler(catalog, queryExecutor).requirePrimary(
+                    ParseTreeText.qualifiedNameParts(ctx.replicaSource));
+            }
+            if (ctx.shareSource != null) {
+                if (!properties.tags().isEmpty()) {
+                    throw new RuntimeException("Unsupported feature 'TAG'.");
+                }
+                new SharedDatabases(catalog, queryExecutor).requireShare(
+                    ParseTreeText.qualifiedNameParts(ctx.shareSource));
+            }
+            // The database is made and judged whole, a clone's rows read, before it takes its name: a refused
+            // statement leaves no database behind, and the one it would replace as it was.
+            final Database db;
+            final Map<String, TableStorage> cloned = new LinkedHashMap<>();
+            if (ctx.CLONE() != null) {
+                final Database source = catalog.databaseExact(cloneSourceDb);
+                db = catalog.clonedDatabase(source, dbName, cloneContent(ctx));
+                ddl.cloneDatabaseData(source, db, point, cloned);
+            } else {
+                db = catalog.newDatabase(dbName);
+            }
             final String written = properties.retention();
             if (written != null) {
                 if (written.startsWith("-")) {
@@ -191,25 +175,66 @@ public class CreateNamespaceHandler implements CommandHandler {
             final String comment = ddl.extractCommentFromList(properties.comments());
             if (comment != null) db.setComment(comment);
             if (ctx.replicaSource != null) {
-                // A secondary database remembers its primary; nothing is ever refreshed into it.
+                // A secondary database remembers its primary, which ALTER DATABASE … REFRESH copies into it.
                 db.setReplicaOf(QualifiedName.join(ParseTreeText.qualifiedNameParts(ctx.replicaSource)));
             }
+            if (ctx.shareSource != null) {
+                // It holds what the share does, which no engine here reads: no schema, PUBLIC neither (documented).
+                db.dropSchema("PUBLIC", true);
+                db.setSharedFrom(QualifiedName.join(ParseTreeText.qualifiedNameParts(ctx.shareSource)));
+            }
             properties.applyParameters(db.getParameters());
+            final Database replaced = ctx.or_replace() != null && catalog.hasDatabaseExact(dbName)
+                ? catalog.databaseExact(dbName) : null;
             for (final FrostlakeParser.TagListContext tags : properties.tags()) {
                 InlineTags.apply(db, tags, queryExecutor);
             }
+            if (replaced != null) {
+                dropReplacedDatabase(replaced);
+            }
+            catalog.addDatabase(db);
+            if (ctx.CLONE() != null) {
+                for (final Schema schema : db.getAllSchemas()) {
+                    ddl.storeClonedData(schema, cloned);
+                }
+                // The clone's members are granted what the source's are; the clone itself nothing (GrantNames).
+                GrantNames.containerCloned(catalog, new String[] {cloneSourceDb}, new String[] {dbName});
+            }
+            logger.trace("Created database: {}", dbName);
             // Snowflake activates a newly created database: it becomes the session's current
             // database, with PUBLIC as the current schema (live-verified).
             catalog.useDatabase(dbName);
         } catch (final RuntimeException e) {
-            if (made) {
-                // A property refused after the database was made leaves no database behind.
-                discardDatabase(dbName);
-            }
             ddl.handleIfNotExists(ifNotExists, e, "object");
             logger.debug("Database already exists (IF NOT EXISTS): {}", dbName);
         }
         return null;
+    }
+
+    /**
+     * The database a CREATE OR REPLACE replaces is a dropped version of its name, as a dropped one is (live-verified:
+     * SHOW DATABASES HISTORY lists it).
+     */
+    private void dropReplacedDatabase(final Database replaced) {
+        final DroppedObject version = ddl.keepReplacedDatabase(replaced);
+        catalog.dropDatabase(replaced.getName(), true);
+        queryExecutor.setAsideStages("DATABASE:" + replaced.getName(), version);
+        if (ddl.getStreamManager() != null) {
+            ddl.getStreamManager().onDatabaseDropped(replaced.getName());
+        }
+    }
+
+    /**
+     * The schema a CREATE OR REPLACE replaces is a dropped version of its name, as a dropped one is (live-verified:
+     * SHOW SCHEMAS HISTORY lists it).
+     */
+    private void dropReplacedSchema(final Database database, final Schema replaced) {
+        final DroppedObject version = ddl.keepReplacedSchema(database.getName(), replaced);
+        database.dropSchema(replaced.getName(), true);
+        queryExecutor.setAsideStages("SCHEMA:" + QualifiedName.key(database.getName(), replaced.getName()), version);
+        if (ddl.getStreamManager() != null) {
+            ddl.getStreamManager().onSchemaDropped(database.getName(), replaced.getName());
+        }
     }
 
     /** The parts of the schema a CREATE SCHEMA ... CLONE copies, a leading locator of this account dropped. */
@@ -330,15 +355,6 @@ public class CreateNamespaceHandler implements CommandHandler {
         }
     }
 
-    /** Removes a database this statement made, with its tables' storage. */
-    private void discardDatabase(final String dbName) {
-        final Database made = catalog.databaseExact(dbName);
-        for (final Schema schema : made.getAllSchemas()) {
-            releaseSchemaStorage(dbName, schema);
-        }
-        catalog.dropDatabase(dbName, true);
-    }
-
     /**
      * A comma may stand between two of a schema's properties, but not after WITH MANAGED ACCESS: that one is a syntax
      * error at the comma, the one line the account gives (live-verified).
@@ -399,25 +415,11 @@ public class CreateNamespaceHandler implements CommandHandler {
         if (ctx.or_replace() != null) {
             // Replacing a schema needs OWNERSHIP of it.
             queryExecutor.requireOwnership("SCHEMA", parts, null);
-            try {
-                final String dbN = parts.length == 2 ? parts[0] : catalog.getCurrentDatabase();
-                final String scN = parts.length == 2 ? parts[1] : parts[0];
-                if (dbN != null) {
-                    final Schema replacedSchema = catalog.databaseExact(dbN).schemaExact(scN);
-                    NetworkRuleAssociations.requireFree(catalog, replacedSchema);
-                    // The schema replaced is a dropped version of its name, as a dropped one is (live-verified: SHOW
-                    // SCHEMAS HISTORY lists it).
-                    final DroppedObject version = ddl.keepReplacedSchema(dbN, replacedSchema);
-                    catalog.databaseExact(dbN).dropSchema(replacedSchema.getName(), true);
-                    queryExecutor.setAsideStages("SCHEMA:" + QualifiedName.key(dbN, replacedSchema.getName()),
-                        version);
-                    if (ddl.getStreamManager() != null) {
-                        ddl.getStreamManager().onSchemaDropped(dbN, scN);
-                    }
-                }
-            } catch (final NetworkRuleAssociationRefusal held) {
-                throw held;
-            } catch (final RuntimeException ignored) {}
+            if (containerDb != null && catalog.hasDatabaseExact(containerDb)
+                    && catalog.databaseExact(containerDb).hasSchemaExact(parts[parts.length - 1])) {
+                NetworkRuleAssociations.requireFree(catalog,
+                    catalog.databaseExact(containerDb).schemaExact(parts[parts.length - 1]));
+            }
         }
         try {
             final String containerName = parts.length == 2 ? parts[0] : catalog.getCurrentDatabase();
@@ -429,116 +431,37 @@ public class CreateNamespaceHandler implements CommandHandler {
                 ConditionalDdlOutcome.createSkipped();
                 return null;
             }
-            final Database container = containerName == null ? null : catalog.databaseExact(containerName);
-            final boolean transientSchema = ctx.TRANSIENT() != null
-                || (container != null && container.isTransientObject());
-            // Over a NEW name the options are judged before anything is made, so a refused CREATE leaves no
-            // schema behind.
-            final Integer retention = requestedRetention(properties.retention(), transientSchema);
-            final Schema schema;
-
-            if (ctx.CLONE() != null) {
-                final String[] sourceParts = cloneSourceParts(ctx);
-                final String sourceSchemaName = QualifiedName.join(sourceParts);
-
-                final String sourceDbName;
-                final String sourceSchema;
-                final String targetDbName;
-                final String targetSchema;
-
-                if (parts.length == 1) {
-                    if (catalog.getCurrentDatabase() == null) {
-                        throw NoCurrentDatabaseRefusal.forStatement();
-                    }
-                    final Database db = catalog.databaseExact(catalog.getCurrentDatabase());
-
-                    if (sourceParts.length == 1) {
-                        schema = db.cloneSchema(sourceParts[0], parts[0], cloneContent(ctx));
-                        sourceDbName = catalog.getCurrentDatabase();
-                        sourceSchema = sourceParts[0];
-                    } else if (sourceParts.length == 2) {
-                        // An unqualified clone lands in the current database, whichever database the source it
-                        // names in full lives in (live-verified for the current one).
-                        final Database sourceDb = catalog.databaseExact(sourceParts[0]);
-                        schema = sourceDb.cloneSchemaTo(sourceParts[1], db, parts[0], cloneContent(ctx));
-                        sourceDbName = sourceParts[0];
-                        sourceSchema = sourceParts[1];
-                    } else {
-                        throw new RuntimeException("Invalid source schema name: " + sourceSchemaName);
-                    }
-                    targetDbName = catalog.getCurrentDatabase();
-                    targetSchema = parts[0];
-                } else if (parts.length == 2) {
-                    final Database db = catalog.databaseExact(parts[0]);
-
-                    if (sourceParts.length == 1) {
-                        final Database sourceDb = catalog.databaseExact(catalog.getCurrentDatabase());
-                        schema = sourceDb.cloneSchemaTo(sourceParts[0], db, parts[1], cloneContent(ctx));
-                        sourceDbName = catalog.getCurrentDatabase();
-                        sourceSchema = sourceParts[0];
-                        targetDbName = parts[0];
-                        targetSchema = parts[1];
-                    } else if (sourceParts.length == 2) {
-                        final Database sourceDb = catalog.databaseExact(sourceParts[0]);
-                        schema = sourceDb.cloneSchemaTo(sourceParts[1], db, parts[1], cloneContent(ctx));
-                        sourceDbName = sourceParts[0];
-                        sourceSchema = sourceParts[1];
-                        targetDbName = parts[0];
-                        targetSchema = parts[1];
-                    } else {
-                        throw new RuntimeException("Invalid source schema name: " + sourceSchemaName);
-                    }
-                } else {
-                    throw new RuntimeException("Invalid schema name: " + schemaName);
-                }
-                try {
-                    ddl.cloneSchemaData(sourceDbName, sourceSchema, targetDbName, targetSchema, point);
-                } catch (final RuntimeException refused) {
-                    // A point refused while the rows are read leaves no half-made schema behind.
-                    releaseSchemaStorage(targetDbName, schema);
-                    catalog.databaseExact(targetDbName).dropSchema(schema.getName(), true);
-                    throw refused;
-                }
-                StreamSources.carryClonedStates(catalog,
-                    catalog.databaseExact(sourceDbName).schemaExact(sourceSchema), schema);
-                // The clone's members are granted what the source's are; the clone itself nothing (GrantNames).
-                GrantNames.created(catalog, "SCHEMA", QualifiedName.join(schema.getDatabaseName(), schema.getName()));
-                GrantNames.containerCloned(catalog, new String[] {sourceDbName, sourceSchema},
-                    new String[] {schema.getDatabaseName(), schema.getName()});
-                // The cloning role owns the clone, as it would a schema it created; the clone's children keep their
-                // owners, except that the role that clones a pipe owns the clone (documented).
-                schema.setOwner(FutureGrants.ownerOfNewInDatabase(catalog, "SCHEMA",
-                    schema.getDatabaseName(), schema.getName()));
-                for (final Pipe pipe : schema.getPipes()) {
-                    pipe.setOwner(catalog.currentRoleForOwner());
-                }
-                logger.trace("Cloned schema: {} from {}", schemaName, sourceSchemaName);
-            } else {
-                if (parts.length == 1) {
-                    if (catalog.getCurrentDatabase() == null) {
-                        throw NoCurrentDatabaseRefusal.forStatement();
-                    }
-                    schema = new Schema(parts[0]);
-                    catalog.databaseExact(catalog.getCurrentDatabase()).addSchema(schema);
-                    schema.setOwner(FutureGrants.ownerOfNewInDatabase(catalog, "SCHEMA",
-                        schema.getDatabaseName(), schema.getName()));
-                } else if (parts.length == 2) {
-                    schema = new Schema(parts[1]);
-                    final Database target = catalog.databaseExact(parts[0]);
-                    if (target.hasSchemaExact(parts[1])) {
-                        // A qualified name is echoed qualified: Object 'DB."ss"' already exists. (live-verified)
-                        throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(parts[0])
-                            + "." + SqlIdentifiers.spellCanonical(parts[1]) + "' already exists."));
-                    }
-                    target.addSchema(schema);
-                    schema.setOwner(FutureGrants.ownerOfNewInDatabase(catalog, "SCHEMA",
-                        schema.getDatabaseName(), schema.getName()));
-                } else {
-                    throw new RuntimeException("Invalid schema name: " + schemaName);
-                }
-                logger.trace("Created schema: {}", schemaName);
+            if (containerName == null) {
+                throw NoCurrentDatabaseRefusal.forStatement();
             }
-
+            if (parts.length > 2) {
+                throw new RuntimeException("Invalid schema name: " + schemaName);
+            }
+            final Database container = catalog.databaseExact(containerName);
+            final String ownName = parts[parts.length - 1];
+            final boolean transientSchema = ctx.TRANSIENT() != null || container.isTransientObject();
+            // The schema is judged and made whole, a clone's rows read, before it takes its name: a refused CREATE
+            // leaves no schema behind, and the one it would replace as it was.
+            final Integer retention = requestedRetention(properties.retention(), transientSchema);
+            if (ctx.or_replace() == null) {
+                if (parts.length == 2 && ctx.CLONE() == null && container.hasSchemaExact(ownName)) {
+                    // A qualified name is echoed qualified: Object 'DB."ss"' already exists. (live-verified)
+                    throw new RuntimeException(SqlCompilationError.of("Object '"
+                        + SqlIdentifiers.spellCanonical(parts[0]) + "." + SqlIdentifiers.spellCanonical(ownName)
+                        + "' already exists."));
+                }
+                container.requireSchemaNameFree(ownName);
+            }
+            final Schema schema;
+            final Schema source = ctx.CLONE() != null ? cloneSourceSchema(ctx) : null;
+            final Map<String, TableStorage> cloned = new LinkedHashMap<>();
+            if (source != null) {
+                schema = container.clonedSchema(source, ownName, cloneContent(ctx));
+                ddl.cloneSchemaData(source, schema, point, cloned);
+                StreamSources.carryClonedStates(catalog, source, schema);
+            } else {
+                schema = new Schema(ownName);
+            }
             schema.setTransientObject(transientSchema);
             if (transientSchema) {
                 markTablesTransient(schema);
@@ -556,6 +479,29 @@ public class CreateNamespaceHandler implements CommandHandler {
             properties.applyParameters(schema.getParameters());
             // A clone of a managed schema stays managed; WITH MANAGED ACCESS makes any schema managed.
             schema.setManagedAccess(properties.managedAccess() || schema.isManagedAccess());
+
+            if (ctx.or_replace() != null && container.hasSchemaExact(ownName)
+                    && !"INFORMATION_SCHEMA".equals(ownName)) {
+                final Schema replaced = container.schemaExact(ownName);
+                dropReplacedSchema(container, replaced);
+            }
+            container.addSchema(schema);
+            if (source != null) {
+                ddl.storeClonedData(schema, cloned);
+                // The clone's members are granted what the source's are; the clone itself nothing (GrantNames).
+                GrantNames.created(catalog, "SCHEMA", QualifiedName.join(schema.getDatabaseName(), schema.getName()));
+                GrantNames.containerCloned(catalog, new String[] {source.getDatabaseName(), source.getName()},
+                    new String[] {schema.getDatabaseName(), schema.getName()});
+                // The clone's children keep their owners, except that the role that clones a pipe owns the clone
+                // (documented).
+                for (final Pipe pipe : schema.getPipes()) {
+                    pipe.setOwner(catalog.currentRoleForOwner());
+                }
+            }
+            // The creating role owns the schema, a clone too, unless a future OWNERSHIP grant names another.
+            schema.setOwner(FutureGrants.ownerOfNewInDatabase(catalog, "SCHEMA",
+                schema.getDatabaseName(), schema.getName()));
+            logger.trace("Created schema: {}", schemaName);
             // Snowflake activates a newly created schema: it becomes the session's current schema,
             // in its containing database (live-verified: CURRENT_SCHEMA() changes right after).
             final String activatedDb = parts.length == 2 ? parts[0] : catalog.getCurrentDatabase();

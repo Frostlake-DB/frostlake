@@ -66,14 +66,4 @@ public class ArrayAggAccumulator implements AggregateFunction.Accumulator, Decfl
         }
         return ArrayFunctionHelper.toCanonicalVariant(array);
     }
-
-    @Override
-    public void reset() {
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        values.addAll(((ArrayAggAccumulator) other).values);
-    }
 }

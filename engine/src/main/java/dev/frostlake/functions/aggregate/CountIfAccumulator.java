@@ -38,17 +38,4 @@ public class CountIfAccumulator implements AggregateFunction.Accumulator {
     public Object getResult() {
         return seen ? Long.valueOf(count) : null;
     }
-
-    @Override
-    public void reset() {
-        count = 0;
-        seen = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final CountIfAccumulator merged = (CountIfAccumulator) other;
-        count += merged.count;
-        seen |= merged.seen;
-    }
 }

@@ -18,7 +18,9 @@ package dev.frostlake.transaction;
 
 import dev.frostlake.metastore.model.Stream;
 
+import java.util.ArrayList;
 import java.util.IdentityHashMap;
+import java.util.List;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.TimeUnit;
@@ -33,6 +35,11 @@ import java.util.concurrent.TimeUnit;
  * deadlock. Its most recent waiting statement is refused once it has waited the engine's deadlock detection time, the
  * other waits going on, and its transaction stays open (live-verified: about five minutes; a LOCK_TIMEOUT shorter than
  * that refuses every waiter of the cycle first).
+ *
+ * <p>Work that runs inside a statement as a session of its own, a task's run inside EXECUTE TASK, sets that
+ * statement's transaction aside until it ends. The transaction waits for whatever the work waits for, and work that
+ * meets a lock of that very transaction is refused at once: nothing could ever let the lock go. So is a statement of a
+ * transaction a procedure began beside its caller's that meets a lock of the caller's.
  */
 public final class TableLockWait extends RuntimeException {
 
@@ -94,7 +101,19 @@ public final class TableLockWait extends RuntimeException {
         if (timeoutSeconds <= 0) {
             throw refusal("is currently not allowed.", waitingQueryId);
         }
-        final long deadline = waitingSince + TimeUnit.SECONDS.toNanos(timeoutSeconds);
+        final List<Transaction> aside = transactions.setAsideHere();
+        if (aside.contains(holder) || enclosesOwn(transactions.getCurrentTransaction())) {
+            throw deadlock(waitingQueryId);
+        }
+        if (TableLockGate.release() == null || TableLockGate.sharesOnly()) {
+            // Sent for a statement another thread runs and holds the engine for (see TableLockGate#refuseHeld), or
+            // by one that only shares the engine where it stands: waiting, it would give nothing up and keep out
+            // the request that ends the holder until the timeout.
+            throw refusal("is currently not allowed.", waitingQueryId);
+        }
+        // Counted as time passed since the wait began, never as a point of the clock: a timeout longer than the clock
+        // counts - the conversion stops at its largest value - is one that never passes.
+        final long timeoutNanos = TimeUnit.SECONDS.toNanos(timeoutSeconds);
         // The waiting statement's lock shows as WAITING in SHOW LOCKS for as long as it waits.
         final Transaction waiter = transactions.getCurrentTransaction();
         final long began = System.nanoTime();
@@ -102,18 +121,30 @@ public final class TableLockWait extends RuntimeException {
             waiter.beginWaiting(fullyQualifiedName, waitingQueryId, stream != null);
             waiter.waitOn(holder, began);
         }
-        final long deadlockAfter = began + TimeUnit.SECONDS.toNanos(Math.max(0L, deadlockSeconds));
+        // The transactions that go on only once the waiter's work has ended wait as it does: those set aside for
+        // it, and the enclosing scopes' ones a procedure's or a block's own transaction was begun beside.
+        final List<Transaction> waitingWith = new ArrayList<Transaction>(aside);
+        for (Transaction outer = waiter == null ? null : waiter.getOuter(); outer != null;
+                outer = outer.getOuter()) {
+            waitingWith.add(outer);
+        }
+        for (final Transaction outer : waitingWith) {
+            outer.waitOn(holder, began);
+        }
+        final long deadlockNanos = TimeUnit.SECONDS.toNanos(Math.max(0L, deadlockSeconds));
         final EngineLockRelease release = TableLockGate.release();
         release.release();
         boolean interrupted = false;
         try {
-            while (stillHeld(transactions) && System.nanoTime() < deadline) {
+            long left = timeoutNanos - (System.nanoTime() - waitingSince);
+            while (stillHeld(transactions) && left > 0L) {
                 stop.check();
-                if (waiter != null && System.nanoTime() >= deadlockAfter && isDeadlockVictim(waiter)) {
+                if (waiter != null && System.nanoTime() - began >= deadlockNanos
+                        && isDeadlockVictim(waiter, waitingWith)) {
                     throw deadlock(waitingQueryId);
                 }
-                release.pause(Math.max(1L, Math.min(POLL_MILLIS,
-                    TimeUnit.NANOSECONDS.toMillis(deadline - System.nanoTime()))));
+                release.pause(Math.max(1L, Math.min(POLL_MILLIS, TimeUnit.NANOSECONDS.toMillis(left))));
+                left = timeoutNanos - (System.nanoTime() - waitingSince);
             }
             // What came while the statement waited ends it although the lock is free by now: an abort of its session
             // that the holder's end overtook ends it as one that came first does.
@@ -127,34 +158,53 @@ public final class TableLockWait extends RuntimeException {
             if (waiter != null) {
                 waiter.endWaiting();
             }
+            for (final Transaction outer : waitingWith) {
+                outer.endWaiting();
+            }
             release.reacquire();
         }
         // An interrupted wait ends the statement as a cancel does, not as the timeout running out.
         if (interrupted) {
             throw stop.interrupted();
         }
+        // What came while the statement stood in line for the engine ends it as what came while it waited: an abort
+        // of its transaction that another session carried out then would leave it running again into a transaction
+        // that is over. It holds the engine by now, and nothing more can come before it runs.
+        stop.check();
         if (stillHeld(transactions)) {
             throw refusal("is limited to " + timeoutSeconds + " seconds.", waitingQueryId);
         }
     }
 
+    /** Whether the holder is the enclosing scope's transaction, which goes on only once this one has ended. */
+    private boolean enclosesOwn(final Transaction own) {
+        for (Transaction outer = own == null ? null : own.getOuter(); outer != null; outer = outer.getOuter()) {
+            if (outer == holder) {
+                return true;
+            }
+        }
+        return false;
+    }
+
     /**
      * Whether the waiter's wait closes a cycle of waits - the holder waits, directly or through other transactions,
      * for the waiter - in which no transaction began waiting after it: the most recent waiting statement of a deadlock
-     * is the one refused.
+     * is the one refused. A transaction set aside for the waiter's work, and one an enclosing scope began, waits as the
+     * waiter does.
      */
-    private boolean isDeadlockVictim(final Transaction waiter) {
+    private boolean isDeadlockVictim(final Transaction waiter, final List<Transaction> waitingWith) {
         final long since = waiter.getWaitingOnSince();
         final Map<Transaction, Boolean> seen = new IdentityHashMap<>();
         Transaction next = holder;
-        while (next != null && next != waiter && seen.put(next, Boolean.TRUE) == null) {
+        while (next != null && next != waiter && !waitingWith.contains(next)
+                && seen.put(next, Boolean.TRUE) == null) {
             final Transaction waitsOn = next.getWaitingOn();
             if (waitsOn == null || next.getWaitingOnSince() - since > 0L) {
                 return false;
             }
             next = waitsOn;
         }
-        return next == waiter;
+        return next == waiter || waitingWith.contains(next);
     }
 
     private RuntimeException deadlock(final String waitingQueryId) {

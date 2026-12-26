@@ -22,6 +22,7 @@ CHANGE_TRACKING_DEFAULT	false	When true, CREATE TABLE / CTAS that omit the CHANG
 CLIENT_ENCRYPTION_KEY_SIZE	128	Client-side encryption key size in bits. Either 128 or 256.	NUMBER
 COCO_CLOUD_AGENTS_NON_SNOWFLAKE_EGRESS_DISABLED	false	If true, disable non-Snowflake network egress from CoCo Cloud Agents for the entire account. Defaults to false (egress allowed). Account admins can set this to true to block non-Snowflake destinations from Cloud Agent tool executions.	BOOLEAN
 COCO_SNOWSIGHT_ALLOW_ALL_PERMISSION_OPTIONS_DISABLED	false	If true, disable the allow-all behavior for permission options in CoCo Snowsight for the entire account. Defaults to false (allow-all enabled). Account admins can set this to true to require explicit permission checks for CoCo Snowsight tool executions.	BOOLEAN
+CORTEX_AGENT_SANDBOX_DEFAULT_ON	false	BCR: When true, agents get a sandbox on every request even without a code_execution tool in the agent spec, and the agent spec accepts a top-level sandbox_config section. Also read by Snowsight to hide the code_execution toggle and show the Sandbox Configuration section.	BOOLEAN
 CORTEX_CODE_CLI_DAILY_EST_CREDIT_LIMIT_PER_USER	-1	Daily estimated credit limit per user for Cortex Code CLI usage. A value of -1 means no limit. A value of 0 disables access.	NUMBER
 CORTEX_CODE_DESKTOP_DAILY_EST_CREDIT_LIMIT_PER_USER	-1	Daily estimated credit limit per user for Cortex Code Desktop usage. A value of -1 means no limit. A value of 0 disables access.	NUMBER
 CORTEX_CODE_SNOWSIGHT_DAILY_EST_CREDIT_LIMIT_PER_USER	-1	Daily estimated credit limit per user for Cortex Code Snowsight usage. A value of -1 means no limit. A value of 0 disables access.	NUMBER
@@ -46,6 +47,8 @@ DEFAULT_SNOWFLAKE_APPS_SERVICE_COMPUTE_POOL		Default compute pool for running de
 DEFAULT_STREAMLIT_APP_IDLE_TIMEOUT_SECONDS	0	Account-admin-configurable default idle-timeout (seconds) for Streamlit apps that have not set IDLE_AUTO_SHUTDOWN_TIME_SECONDS. 0 = system default. Valid non-zero range: 86400 (1 day) to 604800 (7 days). Requires ENABLE_STREAMLIT_LIFECYCLE_CONTROLS_FEATURE.	NUMBER
 DEFAULT_STREAMLIT_COMPUTE_POOL	SYSTEM_COMPUTE_POOL_CPU	Specifies the default compute pool for Streamlit applications.	STRING
 DEFAULT_STREAMLIT_NOTEBOOK_WAREHOUSE	SYSTEM$STREAMLIT_NOTEBOOK_WH	The warehouse to run streamlits/notebooks if the WAREHOUSE property is not explicitly specified on the streamlit/notebook objects	STRING
+DISABLE_CREATE_APPLICATION_SERVICE_ON_COMPUTE_POOL	false	When enabled, CREATE APPLICATION SERVICE that runs on a compute pool is rejected: COMPUTE_POOL is given, the account default pool is used, or COMPUTE_RESOURCE resolves to MANAGED_COMPUTE_POOL. Existing services and COMPUTE_RESOURCE = SERVERLESS creates are not affected. An account admin can set this with ALTER ACCOUNT.	BOOLEAN
+DISABLE_EXECUTE_DATA_METRIC_FUNCTION_GRANT_TO_PUBLIC	false	When true, prevents Snowflake from automatically granting EXECUTE DATA METRIC FUNCTION to the SNOWFLAKE.PUBLIC application role. Set to TRUE to opt out of the default grant; the setting takes effect during the next setup or upgrade.	BOOLEAN
 DISABLE_MFA_ENROLLMENT_PROMPT	true	When true, users with a local password who are unenrolled with multifactor authentication (MFA) will not receive a dismissable prompt at login to enroll in MFA.	BOOLEAN
 DISABLE_SNOWFLAKE_LOCAL_APPLICATION_INTEGRATION	false	When set, disables the SNOWFLAKE$LOCAL_APPLICATION integration	BOOLEAN
 DISABLE_UI_DOWNLOAD_BUTTON	false	Disables the Classic UI download button	BOOLEAN
@@ -66,6 +69,7 @@ ENABLE_DATA_COMPACTION	true	User-visible parameter that controls table storage o
 ENABLE_DEFAULT_EMAIL_NOTIFICATION	true	When false, SNOWFLAKE$DEFAULT_EMAIL stays disabled even after ENABLE_DEFAULT_EMAIL_NOTIFICATION_INTEGRATION is turned on. ACCOUNTADMIN can set this before that BCR is enabled.	BOOLEAN
 ENABLE_DUAL_STACK_LOAD_BALANCER	false	Enables dual-stack load balancer for public traffic	BOOLEAN
 ENABLE_EGRESS_COST_OPTIMIZER	true	If true, replication cache will get applied automatically for the account	BOOLEAN
+ENABLE_GLUE_NATIVE_COMMENT_CATALOG_COMMIT	false	Whether table and column comment changes are committed to the external catalog for Iceberg tables using AWS Glue catalog integrations outside catalog-linked databases. When disabled, comment changes are stored only in Snowflake. Does not affect managed Iceberg tables, catalog-linked databases, or Iceberg REST catalog integrations. Enabling requires the catalog IAM role to grant Glue read, describe, and write permissions, including glue:GetCatalog.	BOOLEAN
 ENABLE_ICEBERG_MERGE_ON_READ	true	Deprecated. Use ICEBERG_MERGE_ON_READ_BEHAVIOR to control merge-on-read on Iceberg tables.	BOOLEAN
 ENABLE_IDENTIFIER_FIRST_LOGIN	false	Identifier First Flow support	BOOLEAN
 ENABLE_INTERNAL_STAGES_PRIVATELINK	false	Enables privatelink access to Snowflake internal stages	BOOLEAN
@@ -73,12 +77,10 @@ ENABLE_LISTING_SHARE_RESTRICTIONS	false	If true, enable share restrictions for a
 ENABLE_NOTEBOOK_CREATION_IN_PERSONAL_DB	false	If enabled, notebook can be created in personal DB	BOOLEAN
 ENABLE_NOTEBOOK_SERVICE_BLOCK_STORAGE_VOLUME	true	Enable the persistent block-storage volume on notebook services.	BOOLEAN
 ENABLE_NOTEBOOK_SERVICE_REMOTE_VS_CODE_ACCESS	true	Enable remote access development on notebook services with vs code.	BOOLEAN
-ENABLE_PERSONAL_DATABASE	true	Enable Personal Database Feature	BOOLEAN
 ENABLE_PER_ACCOUNT_APP_SERVICE_PRIVATELINK_URL	false	If true, privatelink app service traffic like SiS, SPCS or any service using *.snowflake.app will use hostnames containing the account name	BOOLEAN
 ENABLE_PER_ACCOUNT_APP_SERVICE_URL	false	If true, public app service traffic like SiS, SPCS or any service using *.snowflake.app will use hostnames containing the account name	BOOLEAN
 ENABLE_PYPI_REPOSITORY_USER_PUBLIC_GRANT	true	If true (default), grant pypi_repository_user to PUBLIC. Set to false to opt out.	BOOLEAN
 ENABLE_QUOTA_EVENT_LOGGING	true	When true, enable quota event logging feature	BOOLEAN
-ENABLE_SELECTIVE_EXTERNAL_VOLUME_REPLICATION_PUPR	false	This parameter enables selective external volume replication PuPr	BOOLEAN
 ENABLE_SNOWFLAKE_INTELLIGENCE_ARTIFACT_SHARING	true	Enable or disable all sharing (link and user-based) for Snowflake Intelligence artifacts at the account level.	BOOLEAN
 ENABLE_SNOWFLAKE_MANAGED_STORAGE_VOLUME_PRIVATELINK	false	Enables privatelink access to Snowflake managed storage external volumes	BOOLEAN
 ENABLE_SPCS_BLOCK_STORAGE_SNOWFLAKE_FULL_ENCRYPTION_ENFORCEMENT	false	Enable enforcement of SNOWFLAKE_FULL encryption for SPCS block-storage volumes and snapshots.	BOOLEAN
@@ -89,7 +91,6 @@ ENABLE_TRI_SECRET_AND_REKEY_OPT_OUT_FOR_IMAGE_REPOSITORY	true	If false, image re
 ENABLE_TRI_SECRET_AND_REKEY_OPT_OUT_FOR_SPCS_BLOCK_STORAGE	false	Enables block storage and snapshot support for accounts who have enabled tri secret encryption	BOOLEAN
 ENABLE_UNREDACTED_QUERY_SYNTAX_ERROR	false	Enable View Malformed SQL Text feature when parse error occurs	BOOLEAN
 ENABLE_UNREDACTED_SECURE_OBJECT_ERROR	false	Enable viewing error messages coming from secure objects	BOOLEAN
-ENABLE_WORKSPACE_FILE_CONTENT_SEARCH	true	When true, Universal Search indexes the contents of workspace files, enabling it to search within workspace files, return more complete results, and better rank them by relevance.	BOOLEAN
 ENFORCE_NETWORK_RULES_FOR_INTERNAL_STAGES	false	Enable the INTERNAL_STAGE mode for type AwsVpceId and IPv4.	BOOLEAN
 ENFORCE_NETWORK_RULES_FOR_INTERNAL_STAGES_ON_USER	false	The user lineage version of the customer facing account parameter ENFORCE_NETWORK_RULES_FOR_INTERNAL_STAGES used by managed policy migration. Users with this parameter enabled will have managed policy enforced on internal stage. We will deprecate it manually after customer migration is finished.	BOOLEAN
 ENFORCE_NETWORK_RULES_FOR_SNOWFLAKE_MANAGED_STORAGE_VOLUME	false	Enable enforcement the SNOWFLAKE_MANAGED_STORAGE_VOLUME network rule mode for type AwsVpceId.	BOOLEAN
@@ -98,6 +99,7 @@ EVENT_TABLE	snowflake.telemetry.events	Event destination for the given target.	S
 EXEMPT_DISABLE_RISKY_USER	false	When true, exempts the target from automatic disablement of risky users	BOOLEAN
 EXTERNAL_OAUTH_ADD_PRIVILEGED_ROLES_TO_BLOCKED_LIST	true	If true, automatically adds the ACCOUNTADMIN and SECURITYADMIN roles the blocked roles set	BOOLEAN
 EXTERNAL_VOLUME		Name of an external volume that will be used for persisted Iceberg metadata and data files.	STRING
+FEATURE_ACCESS_REQUEST_ITSM_INTEGRATION	DISABLED	Allows access requests to be routed to a third-party ITSM system. Setting this to ENABLED also enables ENABLE_ACCESS_REQUEST_CONFIGURABLE_PIPELINE, ENABLE_ACCESS_REQUEST_CONFIG_DOCUMENT, ENABLE_ACCESS_REQUEST_WEBHOOK_INTEGRATION, ENABLE_ACCESS_REQUEST_ITSM_WEBHOOK and ENABLE_FIX_WEBHOOK_BODY_SUBSTITUTION_API.	STRING
 FEATURE_COMMENT_PROPAGATION	DISABLED	When ENABLED, column comments propagate automatically along column lineage. Account admins set DISABLED to turn the feature off for their account, which also turns off the producer-side emission and consumer-side handler gates for COLUMN_COMMENT_CHANGED and LINEAGE_NODE_CREATED.	STRING
 FEATURE_CORTEX_CODE_SANDBOX	ENABLED	Enable Cortex Code sandbox (microVM isolation for code execution). When ENABLED or ENABLED_PUBLIC_PREVIEW, the Cortex Code CLI auto-activates sandbox mode for the account without requiring the CORTEX_CODE_EXPERIMENTAL_FEATURES environment variable.	STRING
 FEATURE_ENABLE_REQUEST_ACCESS_FOR_WORKSPACES	DISABLED	Enables the workspace access request system functions. Setting this to ENABLED also enables ENABLE_GRANT_APPROVAL, ENABLE_LINEAGE_AWARE_RECIPIENT_CASCADE, ENABLE_REQUEST_ACCESS_FOR_WORKSPACES, ENABLE_ACCESS_REQUEST_HIERARCHICAL_APPROVER_ROUTING, ENABLE_ACCESS_REQUEST_REVIEWER_NOMINATION, and UI_ENABLE_WORKSPACE_ACCESS_REQUESTS. ENABLE_GRANT_APPROVAL_EXPIRY_CLEANER must be set separately at system level.	STRING

@@ -200,7 +200,7 @@ public final class OuterNameBindings {
      * @param key   the key the value is bound under: the column's canonical spelling
      * @return the value
      */
-    static Object read(final Object bound, final String key) {
+    public static Object read(final Object bound, final String key) {
         if (bound == AMBIGUOUS) {
             throw new AmbiguousColumnException(key);
         }

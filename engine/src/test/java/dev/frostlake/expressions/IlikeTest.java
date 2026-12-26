@@ -17,6 +17,7 @@
 package dev.frostlake.expressions;
 
 import dev.frostlake.BaseJdbcTest;
+import dev.frostlake.functions.StatementAnswers;
 import org.junit.jupiter.api.Test;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -174,5 +175,18 @@ public class IlikeTest extends BaseJdbcTest {
         assertTrue(rs.next());
         assertEquals("Jane Smith", rs.getString(1));
         assertFalse(rs.next());
+    }
+
+    /** An ARRAY on either side is refused at the operator, named by the types of both sides. */
+    @Test
+    public void aSideThatIsNoTextIsRefusedByItsType() throws SQLException {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 11\n"
+                + "Invalid argument types for function 'ILIKE': (ARRAY, VARCHAR(1))",
+            StatementAnswers.refusalOf(statement, "SELECT [1] ILIKE 'a'"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 11\n"
+                + "Invalid argument types for function 'ILIKE': (VARCHAR(1), ARRAY)",
+            StatementAnswers.refusalOf(statement, "SELECT 'a' ILIKE [1]"));
     }
 }

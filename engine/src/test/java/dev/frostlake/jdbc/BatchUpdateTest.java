@@ -89,23 +89,23 @@ public class BatchUpdateTest extends BaseJdbcTest {
     @Test
     public void testStatementBatchWithNullSQL() throws SQLException {
         Assumptions.assumeFalse(isSnowflakeDriver(), EMPTY_BATCH_SQL);
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Batch SQL cannot be null or empty", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 statement.addBatch(null);
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void testStatementBatchWithEmptySQL() throws SQLException {
         Assumptions.assumeFalse(isSnowflakeDriver(), EMPTY_BATCH_SQL);
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Batch SQL cannot be null or empty", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 statement.addBatch("");
             }
-        });
+        }).getMessage());
     }
 
     // PreparedStatement batch tests

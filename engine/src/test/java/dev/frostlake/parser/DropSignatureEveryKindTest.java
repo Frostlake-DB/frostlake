@@ -28,11 +28,11 @@ public class DropSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSignatureThatIsRead() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 15 unexpected ''x''. | syntax error "
@@ -135,9 +135,9 @@ public class DropSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void tablesSecretsAndApps() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 43 unexpected '('.",
@@ -303,9 +303,9 @@ public class DropSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theAccountsOwnKinds() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 42 unexpected '('.",
@@ -471,9 +471,9 @@ public class DropSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void containersAndPolicies() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 46 unexpected '('.",
@@ -639,9 +639,9 @@ public class DropSignatureEveryKindTest extends MeasuredCellsTestSupport {
 
     @Test
     public void tableKindsAndOtherPolicies() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 49 unexpected '('.",

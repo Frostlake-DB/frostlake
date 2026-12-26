@@ -88,7 +88,7 @@ public final class ExplainedStatementChecks {
                 }
                 throw taken(parts);
             }
-            if (create.CLONE() != null || create.LIKE() != null) {
+            if ((create.CLONE() != null || create.LIKE() != null) && !clonesADynamicTable(create, executor)) {
                 catalog.resolveTableAsWritten(executor.searchPathQualified(executor.copySourceName(create)), "Object",
                     create.CLONE() != null ? "CLONE" : "DUPLICATE");
             }
@@ -279,6 +279,13 @@ public final class ExplainedStatementChecks {
         } else if (alter.VIEW() != null && alter.MATERIALIZED() == null && alter.viewAction() != null) {
             requireRelation(executor, parts, "View");
         }
+    }
+
+    /** Whether the statement clones a dynamic table, which stands where its source is looked for. */
+    private static boolean clonesADynamicTable(final FrostlakeParser.CreateStatementContext create,
+                                               final QueryExecutor executor) {
+        return create.CLONE() != null
+            && executor.clonedDynamicTable(executor.searchPathQualified(executor.copySourceName(create))) != null;
     }
 
     /** A relation the statement names is there, refused in full as a DDL statement names it. */

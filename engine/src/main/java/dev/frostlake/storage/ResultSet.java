@@ -16,10 +16,14 @@
 
 package dev.frostlake.storage;
 
+import dev.frostlake.values.AggregationFloor;
+import dev.frostlake.values.PolicedTrait;
 import dev.frostlake.values.RelationStatistics;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 public class ResultSet {
 
@@ -36,8 +40,12 @@ public class ResultSet {
     // The statistics this result still carries of the catalog table beneath it, when it is a projection
     // of one filtered at most by a WHERE; null otherwise. See RelationStatistics.
     private RelationStatistics relationStatistics;
+    private List<AggregationFloor> carriedFloors = Collections.emptyList();
+    private Set<PolicedTrait> policedTraits = Collections.emptySet();
     /** Whether these are one step's rows of a recursive CTE, which its term reads with no interval known. */
     private boolean recursiveStep;
+    /** Whether a select with no FROM answers this (see {@link #markFromless}). */
+    private List<String> fromlessItems;
     /** Whether this is the answer a Snowflake Scripting RETURN handed its CALL or block. */
     private boolean scriptingAnswer;
     /** How many rows a planned result's row stands for, or -1 (see {@link #markCountedRows}). */
@@ -50,12 +58,33 @@ public class ResultSet {
 
     public ResultSet(final List<ResultSetColumn> columns, final List<Row> rows) {
         this.columns = new ArrayList<>(columns);
-        this.rows = new ArrayList<>(rows);
+        // A list of its own; a scan's rows go on knowing the chunks they stand in, for who filters the result next.
+        this.rows = rows instanceof ScannedRows ? ((ScannedRows) rows).another() : new ArrayList<>(rows);
         this.currentRow = -1;
     }
 
     public ResultSet(final List<ResultSetColumn> columns) {
         this(columns, new ArrayList<>());
+    }
+
+    private ResultSet(final List<ResultSetColumn> columns, final List<Row> rows, final ChunkDescribed scan) {
+        this.columns = new ArrayList<>(columns);
+        this.rows = scan == rows ? rows : new ArrayList<>(rows);
+        this.currentRow = -1;
+    }
+
+    /**
+     * A result over a scan's rows, which stay the list they are: what reads the result's rows next still learns
+     * from them which stored chunks they stand in (see {@link ChunkDescribed}). The list is the result's from here on.
+     *
+     * @param columns the result's columns
+     * @param rows    the scanned rows
+     * @param <L>     a list of rows that knows its chunks
+     * @return the result
+     */
+    public static <L extends List<Row> & ChunkDescribed> ResultSet ofScan(final List<ResultSetColumn> columns,
+                                                                         final L rows) {
+        return new ResultSet(columns, rows, rows);
     }
 
     /**
@@ -204,6 +233,52 @@ public class ResultSet {
 
     public void setRelationStatistics(final RelationStatistics relationStatistics) {
         this.relationStatistics = relationStatistics;
+    }
+
+    /**
+     * The aggregation policies a query reading this result's rows is under, though none is attached to it: those of the
+     * relations its rows were read from without being aggregated.
+     *
+     * @return the floors; empty where there is none
+     */
+    public List<AggregationFloor> getCarriedFloors() {
+        return carriedFloors;
+    }
+
+    /** Sets what {@link #getCarriedFloors} answers. */
+    public void setCarriedFloors(final List<AggregationFloor> floors) {
+        this.carriedFloors = floors;
+    }
+
+    /** How the select that answered this result read a relation under an aggregation policy; empty where it read none. */
+    public Set<PolicedTrait> getPolicedTraits() {
+        return policedTraits;
+    }
+
+    /** Sets what {@link #getPolicedTraits} answers. */
+    public void setPolicedTraits(final Set<PolicedTrait> traits) {
+        this.policedTraits = traits;
+    }
+
+    /** Whether a select with no FROM answers this (see {@link #markFromless}). */
+    public boolean isFromless() {
+        return fromlessItems != null;
+    }
+
+    /** The items of the select with no FROM answering this, as written; empty where they are not told, null for any other. */
+    public List<String> getFromlessItems() {
+        return fromlessItems;
+    }
+
+    /**
+     * Mark this as the answer of a select with no FROM, whose constants a query reading it folds as its own.
+     *
+     * @param items the select's items as written, or an empty list where a query reading them is not told them
+     * @return this result
+     */
+    public ResultSet markFromless(final List<String> items) {
+        this.fromlessItems = items;
+        return this;
     }
 
     /** Whether these are one step's rows of a recursive CTE (see {@link #markRecursiveStep}). */

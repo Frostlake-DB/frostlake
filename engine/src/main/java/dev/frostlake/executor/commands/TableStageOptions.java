@@ -18,6 +18,8 @@ package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.FileFormatClause;
 import dev.frostlake.executor.FileFormatReference;
+import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.FileFormat;
@@ -61,9 +63,25 @@ final class TableStageOptions {
             }
             final String key = tail.propertyName().getText().toUpperCase(Locale.ROOT);
             if ("STAGE_FILE_FORMAT".equals(key) && tail.parenOptionList() != null) {
-                keepFormat(tail.parenOptionList(), table.getStageFileFormat(), catalog);
+                keepFormat(tail.parenOptionList(), table.stageFileFormatToWrite(), catalog);
             } else if ("STAGE_COPY_OPTIONS".equals(key) && tail.stageCopyOptionList() != null) {
-                table.getStageCopyOptions().putAll(StageCopyOptions.read(tail.stageCopyOptionList()));
+                table.stageCopyOptionsToWrite().putAll(StageCopyOptions.read(tail.stageCopyOptionList()));
+            }
+        }
+    }
+
+    /**
+     * Refuse a FIELD_DELIMITER written as a number in a table's own format group, {@code STAGE_FILE_FORMAT =
+     * (FIELD_DELIMITER = 1)} being {@code invalid value [1] for parameter 'FIELD_DELIMITER'} (live-verified).
+     *
+     * @param group the group
+     */
+    static void refuseNumberDelimiter(final FrostlakeParser.ParenOptionListContext group) {
+        for (final FrostlakeParser.ParenOptionContext option : group.parenOption()) {
+            if ("FIELD_DELIMITER".equals(ParameterRegistry.canonical(option.optionKey().getText())) && option.copyOptionValue() != null
+                    && option.copyOptionValue().INTEGER_LITERAL() != null) {
+                throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
+                    ParseTreeText.getOriginalText(option.copyOptionValue()), "FIELD_DELIMITER"));
             }
         }
     }
@@ -78,6 +96,7 @@ final class TableStageOptions {
      */
     static void keepFormat(final FrostlakeParser.ParenOptionListContext group, final Map<String, String> into,
                            final Catalog catalog) {
+        refuseNumberDelimiter(group);
         final FileFormatClause written = FileFormatClause.read(group, new FileFormat("WRITTEN", "CSV"), true);
         if (written.formatName() != null) {
             written.judgeBesideName(FileFormatReference.resolve(catalog,

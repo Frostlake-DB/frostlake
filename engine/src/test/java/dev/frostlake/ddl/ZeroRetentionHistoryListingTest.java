@@ -155,4 +155,29 @@ public class ZeroRetentionHistoryListingTest extends MeasuredCellsTestSupport {
             engine.execute("USE SCHEMA test_db.test_schema");
         }
     }
+
+    @Test
+    public void aPurgedSchemaTakesTheVersionsDroppedInsideItAlong() {
+        final String tables = "SHOW TABLES HISTORY IN SCHEMA zs70 ->> SELECT \"name\", \"dropped_on\" IS NOT NULL "
+            + "FROM $1";
+        try {
+            assertEngineAnswer("Schema ZS70 successfully created.",
+                "CREATE SCHEMA zs70 DATA_RETENTION_TIME_IN_DAYS = 0");
+            assertEngineAnswer("Table ZT70 successfully created.",
+                "CREATE TABLE zs70.zt70 (a INT) DATA_RETENTION_TIME_IN_DAYS = 1");
+            assertEngineAnswer("ZT70 successfully dropped.", "DROP TABLE zs70.zt70");
+            assertEngineAnswer("ZT70|true", tables);
+            assertEngineAnswer("ZS70 successfully dropped.", "DROP SCHEMA zs70");
+            // The schema is purged at once, and with it what was dropped inside it: a schema made under the name
+            // afterwards lists none of it, while the database stands all along.
+            assertEngineAnswer("ZS70|true", "SHOW SCHEMAS HISTORY LIKE 'ZS70' IN DATABASE test_db ->> SELECT \"name\", "
+                + "\"dropped_on\" IS NOT NULL FROM $1");
+            assertEngineAnswer("Schema ZS70 successfully created.", "CREATE SCHEMA zs70");
+            assertEngineAnswer("", tables);
+            assertEngineAnswer("REFUSED Table ZT70 did not exist or was purged.", "UNDROP TABLE zs70.zt70");
+        } finally {
+            engine.execute("DROP SCHEMA IF EXISTS zs70");
+            engine.execute("USE SCHEMA test_db.test_schema");
+        }
+    }
 }

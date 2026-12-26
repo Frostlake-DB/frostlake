@@ -16,8 +16,11 @@
 
 package dev.frostlake.http;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.functions.BuiltInFunction;
+import dev.frostlake.types.StringType;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -30,16 +33,19 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.util.List;
+import java.util.concurrent.CountDownLatch;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * What the endpoints Snowflake's drivers use keep under a query ID - the result of each statement of a text of
- * several, an asynchronous statement's result and its status - is answered to the user whose session ran the
- * query and to nobody else: a query ID is no secret, and another user's is answered as one the server does not
- * know, {@code Query '<id>' does not exist or not authorized.} The same user reads it from another session.
+ * What the endpoints Snowflake's drivers use keep under a query ID - the result of a statement on its own, of each
+ * statement of a text of several, an asynchronous statement's result and its status - is answered to the user whose
+ * session ran the query and to nobody else: a query ID is no secret, and another user's is answered as one the
+ * server does not know, {@code Query '<id>' does not exist or not authorized.} The same user reads it from another
+ * session.
  */
 public class SnowflakeKeptResultOwnerTest {
 
@@ -139,6 +145,20 @@ public class SnowflakeKeptResultOwnerTest {
     }
 
     @Test
+    public void aStatementOnItsOwnIsAnsweredToItsUserAlone() throws Exception {
+        final String alice = login("ALICE");
+        final JsonNode ran = send("POST", "/queries/v1/query-request?requestId=5",
+            "{\"sqlText\":\"SELECT A FROM OWN_DB.PUBLIC.T\",\"sequenceId\":1,"
+            + "\"parameters\":{\"JDBC_QUERY_RESULT_FORMAT\":\"JSON\"}}", alice);
+        assertTrue(ran.get("success").asBoolean(), ran.toString());
+        final String id = ran.get("data").get("queryId").asString();
+        assertNoSuchQuery(id, login("BOB"));
+        final JsonNode own = send("GET", "/queries/" + id + "/result", null, alice);
+        assertTrue(own.get("success").asBoolean(), own.toString());
+        assertEquals("7", own.get("data").get("rowset").get(0).get(0).asString());
+    }
+
+    @Test
     public void anAsynchronousResultIsAnsweredToItsUserAlone() throws Exception {
         final String alice = login("ALICE");
         final JsonNode started = send("POST", "/queries/v1/query-request?requestId=3",
@@ -156,6 +176,67 @@ public class SnowflakeKeptResultOwnerTest {
         assertNoSuchQuery(id, login("BOB"));
         final JsonNode own = send("GET", "/queries/" + id + "/result", null, alice);
         assertTrue(own.get("success").asBoolean(), own.toString());
+    }
+
+    /**
+     * While an asynchronous statement runs, the user who started it is told it is in progress, and to anyone else
+     * its ID names no query.
+     */
+    @Test
+    public void anAsynchronousStatementStillRunningIsInProgressToItsUserAlone() throws Exception {
+        final CountDownLatch entered = new CountDownLatch(1);
+        final CountDownLatch release = new CountDownLatch(1);
+        server.getEngine().getEngine().getFunctionRegistry().register(
+            new BuiltInFunction("FL_HOLD_OPEN", StringType.VARCHAR) {
+                @Override
+                public Object evaluate(final List<Object> args) {
+                    entered.countDown();
+                    try {
+                        BoundedWait.await(release);
+                    } catch (final InterruptedException interrupted) {
+                        Thread.currentThread().interrupt();
+                    }
+                    return "held";
+                }
+
+                @Override
+                public int getMinArgCount() {
+                    return 0;
+                }
+
+                @Override
+                public int getMaxArgCount() {
+                    return 0;
+                }
+            });
+        final String alice = login("ALICE");
+        final String bob = login("BOB");
+        final JsonNode started = send("POST", "/queries/v1/query-request?requestId=6",
+            "{\"sqlText\":\"SELECT FL_HOLD_OPEN()\",\"sequenceId\":1,\"asyncExec\":true}", alice);
+        final String id = started.get("data").get("queryId").asString();
+        try {
+            BoundedWait.await(entered);
+            final JsonNode own = send("GET", "/queries/" + id + "/result", null, alice);
+            assertEquals("333334", own.get("code").asString(), own.toString());
+            assertEquals(id, own.get("data").get("queryId").asString());
+            final JsonNode running = send("GET", "/monitoring/queries/" + id, null, alice).get("data").get("queries");
+            assertEquals(1, running.size(), running.toString());
+            assertEquals("RUNNING", running.get(0).get("status").asString());
+            assertNoSuchQuery(id, bob);
+        } finally {
+            release.countDown();
+        }
+        String status = "";
+        for (int i = 0; i < 200 && !"SUCCESS".equals(status); i++) {
+            final JsonNode queries = send("GET", "/monitoring/queries/" + id, null, alice).get("data").get("queries");
+            status = queries.size() == 0 ? "" : queries.get(0).get("status").asString();
+            if (!"SUCCESS".equals(status)) {
+                Thread.sleep(25);
+            }
+        }
+        assertEquals("SUCCESS", status);
+        assertEquals("held", send("GET", "/queries/" + id + "/result", null, alice).get("data").get("rowset").get(0)
+            .get(0).asString());
     }
 
     @Test

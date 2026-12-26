@@ -56,4 +56,14 @@ public class PadBinaryArgumentTypesTest extends MeasuredCellsTestSupport {
                 + "'LPAD': (BINARY(4), NUMBER(1,0))",
             "SELECT LPAD(TO_BINARY('AB', 'HEX')::BINARY(4), 3)");
     }
+
+    /** An empty pad has nothing to fill with: the value stays as it is, and is still cut to a shorter length. */
+    @Test
+    public void anEmptyBinaryPadLeavesTheValue() {
+        assertEngineAnswer("ABCD|ABCD|AB",
+            "SELECT HEX_ENCODE(LPAD(TO_BINARY('ABCD', 'HEX'), 5, TO_BINARY('', 'HEX'))), "
+                + "HEX_ENCODE(RPAD(TO_BINARY('ABCD', 'HEX'), 5, TO_BINARY('', 'HEX'))), "
+                + "HEX_ENCODE(LPAD(TO_BINARY('ABCD', 'HEX'), 1, TO_BINARY('', 'HEX')))");
+        assertEngineAnswer("ab|ab", "SELECT LPAD('ab', 5, ''), RPAD('ab', 5, '')");
+    }
 }

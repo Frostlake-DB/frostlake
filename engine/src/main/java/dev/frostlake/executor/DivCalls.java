@@ -19,12 +19,15 @@ package dev.frostlake.executor;
 import dev.frostlake.executor.expressions.BinaryOperationExpression;
 import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.BindVariableExpression;
+import dev.frostlake.executor.expressions.CaseExpression;
 import dev.frostlake.executor.expressions.CastExpression;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.executor.expressions.LiteralExpression;
+import dev.frostlake.executor.expressions.SubqueryExpression;
 import dev.frostlake.executor.expressions.UnaryOperationExpression;
 import dev.frostlake.executor.expressions.UnaryOperator;
+import dev.frostlake.executor.expressions.WhenClause;
 import dev.frostlake.functions.scalar.math.Div;
 import dev.frostlake.parser.FrostlakeParser;
 
@@ -36,7 +39,7 @@ import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.tree.ParseTree;
 
 /**
- * The DIV calls a statement writes, which the account refuses as it plans the statement: {@code Unsupported
+ * The DIV calls a statement writes, {@code x DIV y} being one, which the account refuses as it plans the statement: {@code Unsupported
  * feature 'DIV'.}, before a row is read — over an empty table, in a WHERE no row passes, under LIMIT 0, in a CASE
  * branch never taken, in a CTE nothing reads, and under EXPLAIN alike — once the statement has compiled, so a missing
  * table, a column that is not there or an unknown function speaks first (live-verified).
@@ -95,7 +98,7 @@ final class DivCalls {
         if (CLEAR.containsKey(judged)) {
             return;
         }
-        if (!writesUnfolded(judged)) {
+        if (!writesUnfolded(judged, executor)) {
             CLEAR.put(judged, Boolean.TRUE);
             return;
         }
@@ -112,9 +115,13 @@ final class DivCalls {
     }
 
     /** Whether a DIV call the account does not fold stands anywhere under {@code node}. */
-    private static boolean writesUnfolded(final ParseTree node) {
+    private static boolean writesUnfolded(final ParseTree node, final QueryExecutor executor) {
         if (node instanceof FrostlakeParser.FunctionCallExprContext && isUnfolded(
-                (FrostlakeParser.FunctionCallExprContext) node)) {
+                (FrostlakeParser.FunctionCallExprContext) node, executor)) {
+            return true;
+        }
+        if (node instanceof FrostlakeParser.DivExprContext
+                && isUnfoldedCall((FrostlakeParser.DivExprContext) node, executor)) {
             return true;
         }
         if (node instanceof FrostlakeParser.FunctionCallStarExprContext) {
@@ -124,17 +131,21 @@ final class DivCalls {
             }
         }
         for (int i = 0; i < node.getChildCount(); i++) {
-            if (writesUnfolded(node.getChild(i))) {
+            if (writesUnfolded(node.getChild(i), executor)) {
                 return true;
             }
         }
         return false;
     }
 
-    private static boolean isUnfolded(final FrostlakeParser.FunctionCallExprContext call) {
+    private static boolean isUnfolded(final FrostlakeParser.FunctionCallExprContext call, final QueryExecutor executor) {
         if (!namesDiv(call.functionName()) || call.overClause() != null || call.DISTINCT() != null) {
             return false;
         }
+        return isUnfoldedCall(call, executor);
+    }
+
+    private static boolean isUnfoldedCall(final ParserRuleContext call, final QueryExecutor executor) {
         final Expression parsed;
         try {
             parsed = ExpressionEvaluator.parse(ParseTreeText.getOriginalText(call));
@@ -148,7 +159,7 @@ final class DivCalls {
         if (div.getArguments().size() < 2 || div.getArgumentNames() != null && hasName(div)) {
             return false;
         }
-        return !foldsToNull(div);
+        return !foldsToNull(div, executor);
     }
 
     private static boolean hasName(final FunctionCallExpression call) {
@@ -168,9 +179,10 @@ final class DivCalls {
 
     /**
      * Whether the account folds an expression to NULL before it plans the statement: a NULL, a cast, a sign or an
-     * arithmetic or a concatenation over one, and a DIV call over one; a block's variable may be one.
+     * arithmetic or a concatenation over one, a CASE or an IFF of nothing else, a FROM-less scalar
+     * subquery of one, and a DIV call over one; a block's variable may be one.
      */
-    private static boolean foldsToNull(final Expression expr) {
+    private static boolean foldsToNull(final Expression expr, final QueryExecutor executor) {
         if (expr instanceof LiteralExpression) {
             return ((LiteralExpression) expr).getValue() == null;
         }
@@ -180,12 +192,12 @@ final class DivCalls {
             return true;
         }
         if (expr instanceof CastExpression) {
-            return foldsToNull(((CastExpression) expr).getExpression());
+            return foldsToNull(((CastExpression) expr).getExpression(), executor);
         }
         if (expr instanceof UnaryOperationExpression) {
             final UnaryOperationExpression unary = (UnaryOperationExpression) expr;
             return (unary.getOperator() == UnaryOperator.NEGATE || unary.getOperator() == UnaryOperator.PLUS)
-                && foldsToNull(unary.getOperand());
+                && foldsToNull(unary.getOperand(), executor);
         }
         if (expr instanceof BinaryOperationExpression) {
             final BinaryOperationExpression binary = (BinaryOperationExpression) expr;
@@ -193,19 +205,44 @@ final class DivCalls {
             return (operator == BinaryOperator.ADD || operator == BinaryOperator.SUBTRACT
                 || operator == BinaryOperator.MULTIPLY || operator == BinaryOperator.DIVIDE
                 || operator == BinaryOperator.MODULO || operator == BinaryOperator.CONCAT)
-                && (foldsToNull(binary.getLeft()) || foldsToNull(binary.getRight()));
+                && (foldsToNull(binary.getLeft(), executor) || foldsToNull(binary.getRight(), executor));
+        }
+        if (expr instanceof CaseExpression) {
+            return answersNullOnly((CaseExpression) expr, executor);
+        }
+        if (expr instanceof SubqueryExpression) {
+            final FrostlakeParser.SelectStatementContext query = executor == null ? null
+                : executor.subqueryStatement(((SubqueryExpression) expr).getSubquery());
+            final FrostlakeParser.ExpressionContext item = query == null ? null : SelectItemAccessors.fromlessItem(query);
+            return item != null
+                && foldsToNull(ExpressionEvaluator.parse(ParseTreeText.getOriginalText(item)), executor);
         }
         if (expr instanceof FunctionCallExpression) {
             final FunctionCallExpression call = (FunctionCallExpression) expr;
+            if (call.getNameExpression() == null && "IFF".equalsIgnoreCase(call.getFunctionName())
+                    && call.getArguments().size() == 3) {
+                return foldsToNull(call.getArguments().get(1), executor)
+                    && foldsToNull(call.getArguments().get(2), executor);
+            }
             if (call.getNameExpression() == null && NAME.equalsIgnoreCase(call.getFunctionName())
                     && call.getArguments().size() >= 2) {
                 for (final Expression argument : call.getArguments()) {
-                    if (foldsToNull(argument)) {
+                    if (foldsToNull(argument, executor)) {
                         return true;
                     }
                 }
             }
         }
         return false;
+    }
+
+    /** Whether every branch of a CASE is a NULL, the ELSE it does not write included. */
+    private static boolean answersNullOnly(final CaseExpression choice, final QueryExecutor executor) {
+        for (final WhenClause when : choice.getWhenClauses()) {
+            if (!foldsToNull(when.getResult(), executor)) {
+                return false;
+            }
+        }
+        return choice.getElseExpression() == null || foldsToNull(choice.getElseExpression(), executor);
     }
 }

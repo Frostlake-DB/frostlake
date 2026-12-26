@@ -36,8 +36,8 @@ public class JavaImportedHandlerTest extends MeasuredCellsTestSupport {
                 + "HANDLER = 'JS.f'",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: JS | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FIMP with handler "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FIMP with handler "
                 + "JS.f"},
             {"CREATE OR REPLACE FUNCTION fimp2(x NUMBER) RETURNS NUMBER LANGUAGE JAVA IMPORTS = ('@jst/') "
                 + "HANDLER = 'JS.f'",
@@ -47,8 +47,8 @@ public class JavaImportedHandlerTest extends MeasuredCellsTestSupport {
                 + "HANDLER = 'p.JS.f'",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.JS | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FIMP3 with handler "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FIMP3 with handler "
                 + "p.JS.f"},
             {"CREATE OR REPLACE FUNCTION fimp4(x NUMBER) RETURNS NUMBER LANGUAGE JAVA RUNTIME_VERSION = '17' "
                 + "IMPORTS = ('@jst/dir/') HANDLER = 'JS.f'",
@@ -61,8 +61,8 @@ public class JavaImportedHandlerTest extends MeasuredCellsTestSupport {
                 + "= ('com.snowflake:snowpark:latest') IMPORTS = ('@jst/dir/') HANDLER = 'JS.run'",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: JS | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function PIMP with handler "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function PIMP with handler "
                 + "JS.run"},
             {"CREATE OR REPLACE FUNCTION fimp6(x NUMBER) RETURNS NUMBER LANGUAGE JAVA IMPORTS = "
                 + "('@jst/nosuch.jar') HANDLER = 'JS.f'",
@@ -73,8 +73,8 @@ public class JavaImportedHandlerTest extends MeasuredCellsTestSupport {
                 + "'@jst/other/') HANDLER = 'JS.f'",
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: JS | \tat "
                 + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FIMP7 with handler "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FIMP7 with handler "
                 + "JS.f"},
             {"CREATE OR REPLACE FUNCTION fimp8(x NUMBER) RETURNS NUMBER LANGUAGE JAVA IMPORTS = ('@jst/dir') "
                 + "HANDLER = 'JS.f'",

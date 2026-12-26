@@ -33,6 +33,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class TryCastTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object val(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -46,12 +57,8 @@ public class TryCastTest extends BaseDatabaseTest {
         assertEquals(123L, ((Number) val("SELECT TRY_CAST('123' AS INTEGER)")).longValue());
         // TRY_CAST converts only FROM a string: a numeric source errors "Function TRY_CAST cannot
         // be used with arguments of types NUMBER(3,0) and VARCHAR(134217728)" (live-verified).
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                val("SELECT TRY_CAST(123 AS VARCHAR)");
-            }
-        });
+        assertEquals("SQL compilation error:\nFunction TRY_CAST cannot be used with arguments of types NUMBER(3,0) and VARCHAR(134217728)",
+            refusal("SELECT TRY_CAST(123 AS VARCHAR)"));
         assertEquals(1.5, num("SELECT TRY_CAST('1.5' AS FLOAT)"), 1e-9);
     }
 
@@ -85,18 +92,10 @@ public class TryCastTest extends BaseDatabaseTest {
     public void functionCallShapesAreSyntaxErrors() {
         // TRY_CAST is pure grammar: the two-argument function form and the one-argument form are
         // both syntax errors (live-verified: "unexpected ','" / "unexpected ')'"), never calls.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                val("SELECT TRY_CAST('1.5', 'NUMBER(10,2)')");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                val("SELECT TRY_CAST('1.5')");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 21 unexpected ','.\nsyntax error line 1 at position 37 unexpected ')'.",
+            refusal("SELECT TRY_CAST('1.5', 'NUMBER(10,2)')"));
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 21 unexpected ')'.",
+            refusal("SELECT TRY_CAST('1.5')"));
     }
 
     @Test

@@ -31,40 +31,40 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aFromClauseCallMatchesItsArgumentsExactly() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpa(x INT) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r RESULTSET; "
                 + "BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpv(x VARCHAR) RETURNS TABLE (a VARCHAR) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpd(x DATE) RETURNS TABLE (a DATE) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpb(x BOOLEAN) RETURNS TABLE (a BOOLEAN) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpf(x FLOAT) RETURNS TABLE (a FLOAT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpt(x TIMESTAMP_NTZ) RETURNS TABLE (a TIMESTAMP_NTZ) LANGUAGE SQL AS $$ "
                 + "DECLARE r RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpr(x VARIANT) RETURNS TABLE (a VARIANT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpy(x ARRAY) RETURNS TABLE (a ARRAY) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpn(x NUMBER(5,2)) RETURNS TABLE (a NUMBER(5,2)) LANGUAGE SQL AS $$ "
                 + "DECLARE r RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpm(x TIME) RETURNS TABLE (a TIME) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpo(x OBJECT) RETURNS TABLE (a OBJECT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE tpx(x BINARY) RETURNS TABLE (a BINARY) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT :x AS a); RETURN TABLE(r); END; $$");
         assertAnswer(
@@ -627,8 +627,7 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 20 | Invalid argument types for function "
                 + "'TPY': (VARIANT)",
             "SELECT * FROM TABLE(tpy(PARSE_JSON('1')))");
-        answer(
-            "SELECT * FROM TABLE(tpy(ARRAY_CONSTRUCT(1)))");
+        assertEngineAnswer("[1]", "SELECT * FROM TABLE(tpy(ARRAY_CONSTRUCT(1)))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | Invalid argument types for function "
                 + "'TPY': (TIMESTAMP_NTZ(9))",
@@ -864,8 +863,7 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 20 | Invalid argument types for function "
                 + "'TPO': (TIME(9))",
             "SELECT * FROM TABLE(tpo('10:11:12'::TIME))");
-        answer(
-            "SELECT * FROM TABLE(tpo(OBJECT_CONSTRUCT('k', 1)))");
+        assertEngineAnswer("{\"k\":1}", "SELECT * FROM TABLE(tpo(OBJECT_CONSTRUCT('k', 1)))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | Invalid argument types for function "
                 + "'TPO': (BINARY(67108864))",
@@ -965,66 +963,66 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void scalesDigitsDefaultsAndNames() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qa(x INT) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r RESULTSET; "
                 + "BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qn(x NUMBER(5,2)) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qw(x NUMBER(10,0)) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qv(x VARCHAR) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qs(x VARCHAR(3)) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qt(x TIMESTAMP_NTZ) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE q3(x TIMESTAMP_NTZ(3)) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE "
                 + "r RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE ql(x TIMESTAMP_LTZ) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qm(x TIME) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r RESULTSET; "
                 + "BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qf(x FLOAT) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qr(x VARIANT) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qy(x ARRAY) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qo(x OBJECT) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qx(x BINARY) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qd(x DATE) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r RESULTSET; "
                 + "BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qb(x BOOLEAN) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE q2(x INT, y VARCHAR) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qe(x INT DEFAULT 1) RETURNS TABLE (a INT) LANGUAGE SQL AS $$ DECLARE r "
                 + "RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE PROCEDURE qg(x INT, y VARCHAR DEFAULT 'd') RETURNS TABLE (a INT) LANGUAGE SQL AS "
                 + "$$ DECLARE r RESULTSET; BEGIN r := (SELECT 1 AS a); RETURN TABLE(r); END; $$");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR, n NUMBER(5,2), f FLOAT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x', 1.25, 1.5");
         assertAnswer(
             "1",
@@ -1057,7 +1055,8 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1",
             "SELECT * FROM TABLE(qa((SELECT 1)))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 23 | invalid identifier '$1'",
             "SELECT * FROM TABLE(qa($1))");
         assertAnswer(
             "1",
@@ -1074,7 +1073,8 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1",
             "SELECT * FROM TABLE(qa(TO_NUMBER('1')))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Invalid aggregate function in ON clause [COUNT(*)]",
             "SELECT * FROM TABLE(qa(COUNT(*)))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 20 | Invalid argument types for function "
@@ -1363,8 +1363,7 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1",
             "SELECT * FROM TABLE(qb(1 = 1))");
-        answer(
-            "SELECT * FROM TABLE(qb(NOT TRUE))");
+        assertEngineAnswer("1", "SELECT * FROM TABLE(qb(NOT TRUE))");
         assertAnswer(
             "1",
             "SELECT * FROM TABLE(q2(1, 'x'))");
@@ -1414,7 +1413,9 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 20 | Invalid argument types for function "
                 + "'QE': (NULL)",
             "SELECT * FROM TABLE(qe(NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Stored procedure execution error on line 1 position 20: SQL compilation error: error line 0 at "
+                + "position -1 | too many arguments for function [QE(1, 2)] expected 1, got 2",
             "SELECT * FROM TABLE(qe(1, 2))");
         assertAnswer(
             "1",
@@ -1434,11 +1435,17 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 20 | Invalid argument types for function "
                 + "'QG': ()",
             "SELECT * FROM TABLE(qg())");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 27: Invalid argument T1.C for procedure in FROM "
+                + "clause",
             "SELECT * FROM t1, TABLE(qa(t1.c))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 27: Invalid argument T1.N for procedure in FROM "
+                + "clause",
             "SELECT * FROM t1, TABLE(qn(t1.n))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 24 | Invalid argument types for function 'QA': "
+                + "(NUMBER(5,2))",
             "SELECT * FROM t1, TABLE(qa(t1.n))");
         assertAnswer(
             "1",
@@ -1505,11 +1512,15 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 1 at position 28 | Invalid argument types for function "
                 + "'QA': (VARCHAR(1))",
             "SELECT ABS(1, 2) FROM TABLE(qa('1'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 23 | too many arguments for function [ABS(1, 2)] "
+                + "expected 1, got 2",
             "SELECT * FROM TABLE(qa(ABS(1, 2)))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unknown function NOSUCHFN.",
             "SELECT * FROM TABLE(qa(nosuchfn(1)))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 23 | invalid identifier 'NOSUCHCOL'",
             "SELECT * FROM TABLE(qa(nosuchcol))");
         assertAnswer(
             "REFUSED SQL compilation error: | Unknown table function NOSUCHPROC",
@@ -1522,15 +1533,15 @@ public class TableProcedureArgumentTypesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aLiteralIsMatchedAtTheScaleItsValueNeeds() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION n1(a INT, b INT) RETURNS INT AS 'a + b'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tov(a INT, b VARCHAR) RETURNS TABLE (v INT) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION tn(a NUMBER(5,2)) RETURNS TABLE (v NUMBER(5,2)) AS 'SELECT a'");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (c INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 SELECT 1, 'x'");
         assertAnswer(
             "1",

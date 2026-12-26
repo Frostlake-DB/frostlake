@@ -16,7 +16,7 @@
     {"name": "insert-with-column-list", "steps": [
       {"sql": "CREATE TABLE users (id INTEGER, name VARCHAR, age INTEGER, city VARCHAR)"},
       {"sql": "INSERT INTO users (id, name, age) VALUES (1, 'Alice', 30)"},
-      {"sql": "SELECT * FROM users", "expect": {"rows": [["1", "Alice", "30", "NULL"]]}}
+      {"sql": "SELECT * FROM users", "expect": {"rows": [["1", "Alice", "30", null]]}}
     ]},
     {"name": "insert-with-different-types", "steps": [
       {"sql": "CREATE TABLE test_types (int_col INTEGER, str_col VARCHAR, bool_col BOOLEAN, float_col FLOAT)"},
@@ -26,7 +26,7 @@
     {"name": "insert-with-nulls", "steps": [
       {"sql": "CREATE TABLE users (id INTEGER, name VARCHAR, age INTEGER)"},
       {"sql": "INSERT INTO users VALUES (1, 'Alice', null)"},
-      {"sql": "SELECT age FROM users", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT age FROM users", "expect": {"rows": [[null]]}}
     ]},
     {"name": "basic-update", "steps": [
       {"sql": "CREATE TABLE users (id INTEGER, name VARCHAR, age INTEGER)"},
@@ -81,7 +81,7 @@
       {"sql": "CREATE TABLE users (id INTEGER, name VARCHAR, age INTEGER)"},
       {"sql": "INSERT INTO users VALUES (1, 'Alice', 30), (2, 'Bob', 25), (3, 'Charlie', 35), (4, 'Diana', 28)"},
       {"sql": "DELETE FROM users WHERE age > 25 AND age < 35"},
-      {"sql": "SELECT name FROM users ORDER BY id", "expect": {"rows": [["Bob"], ["Charlie"]]}}
+      {"sql": "SELECT name FROM users ORDER BY id", "expect": {"rows": [["Bob"], ["Charlie"]], "ordered": true}}
     ]},
     {"name": "delete-no-match", "steps": [
       {"sql": "CREATE TABLE users (id INTEGER, name VARCHAR, age INTEGER)"},

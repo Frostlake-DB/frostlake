@@ -16,14 +16,17 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A HAVING subquery's own aggregate converting an outer number to BOOLEAN nests in the HAVING's when the
- * statistics leave the conversion open, printed CAST(CORRELATION(FZ.ID) <> 0 AS BOOLEAN); a comparison converted
- * to a number goes through NUMBER(2,0) whatever the cast names, and is cast to its own type once more in
- * arithmetic, as an AND, an OR, a NOT, an IN and a BETWEEN of comparisons are (all live-verified).
+ * A HAVING subquery's own aggregate converting an outer number to BOOLEAN nests in the HAVING's, printed
+ * CAST(CORRELATION(FZ.ID) <> 0 AS BOOLEAN); a comparison converted to a number goes through NUMBER(2,0) whatever the
+ * cast names, and is cast to its own type once more in arithmetic, as an AND, an OR, a NOT, an IN and a BETWEEN of
+ * comparisons are. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class HavingSubqueryBooleanPrintsTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -129,17 +132,13 @@ public class HavingSubqueryBooleanPrintsTest extends MeasuredCellsTestSupport {
                 + "(CAST(G.V AS NUMBER(38,0))))] nested in [MAX(MAX((CAST(CAST(CAST(CORRELATION(FZ.ID) <> 0 AS "
                 + "BOOLEAN) AS NUMBER(2,0)) AS NUMBER(38,0))) + (CAST(G.V AS NUMBER(38,0)))))]",
             "SELECT id, MAX((SELECT MAX(fz.id::BOOLEAN::INT + g.v) FROM g)) = 61 FROM fz GROUP BY id ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 15",
+        assertEngineAnswer("0|60 ;; 5|61 ;; 7|61 ;; null|null",
             "SELECT id, MAX((SELECT MAX(fz.id::BOOLEAN::INT + g.v) FROM g)) FROM fz GROUP BY id ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("0|60 ;; 5|61 ;; 7|61 ;; null|null",
             "SELECT id, (SELECT MAX(fz.id::BOOLEAN::INT + g.v) FROM g) FROM fz ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 25",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz WHERE (SELECT MAX(fz.id::BOOLEAN::INT + g.v) FROM g) = 61 ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 38",
+        assertEngineAnswer("5 ;; 7",
             "SELECT id FROM fz GROUP BY id HAVING (SELECT MAX(fz.id::BOOLEAN::INT + g.v) FROM g) = 61 ORDER BY id");
         assertAnswer("REFUSED SQL compilation error:  | Aggregate functions cannot be nested: "
                 + "[MAX((CAST(CAST(CAST(CORRELATION(FZ.ID) <> 0 AS BOOLEAN) AS NUMBER(2,0)) AS NUMBER(38,0))) + "

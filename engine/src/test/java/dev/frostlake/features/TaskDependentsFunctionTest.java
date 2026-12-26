@@ -17,6 +17,7 @@
 package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.functions.StatementAnswers;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
@@ -88,11 +89,20 @@ public class TaskDependentsFunctionTest extends BaseDatabaseTest {
 
     @Test
     public void theBareNameIsNoFunction() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nInvalid identifier TASK_DEPENDENTS", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT * FROM TABLE(TASK_DEPENDENTS(TASK_NAME => 'dep_root'))");
             }
-        });
+        }).getMessage());
+    }
+
+    /** A NULL for the task name is the name left out. */
+    @Test
+    public void aNullTaskNameIsTheNameLeftOut() {
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Missing required argument TASK_NAME for function TASK_DEPENDENTS.",
+            StatementAnswers.refusalOf(engine, "SELECT * FROM TABLE(INFORMATION_SCHEMA.TASK_DEPENDENTS(TASK_NAME => NULL))"));
     }
 }

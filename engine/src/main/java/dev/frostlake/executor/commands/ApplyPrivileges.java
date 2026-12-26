@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.HiddenObject;
 import dev.frostlake.executor.PrivilegeRefusal;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlAccessControlError;
@@ -31,8 +32,8 @@ import dev.frostlake.security.SecurityManager;
  * policies on columns", and a table owner may do so only after {@code GRANT APPLY ON MASKING POLICY … TO ROLE
  * table_owner}). Without it a role that may SELECT from a protected table clones it, owns the clone, and detaches the
  * clone's policies. Owning the policy or the tag counts as APPLY on it, as OWNERSHIP counts for every other
- * privilege this engine asks. The refusal's wording is the engine's own form for a missing privilege; live's is not
- * measured.
+ * privilege this engine asks. A policy the session holds no privilege on at all is
+ * refused as one that is not there, a tag and any other policy by the APPLY it lacks (live-verified).
  */
 public final class ApplyPrivileges {
 
@@ -83,6 +84,9 @@ public final class ApplyPrivileges {
         final SecurityManager security = queryExecutor.getSecurityManager();
         if (security.holdsPrivilege(Privilege.APPLY, kind, fullName, owner)) {
             return;
+        }
+        if (HiddenObject.hides(security, kind, fullName, owner)) {
+            throw HiddenObject.refusal(kind, fullName);
         }
         throw new PrivilegeRefusal(SqlAccessControlError.privilegeRequired(kind, QualifiedName.parse(fullName).last(),
             security.getSessionContext().getCurrentRole(), security.getSessionContext().isSecondaryRolesInUse(),

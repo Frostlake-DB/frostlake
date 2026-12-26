@@ -21,6 +21,7 @@ import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.FunctionCallExpression;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
 import dev.frostlake.metastore.model.Schema;
@@ -46,6 +47,7 @@ import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
+import java.util.concurrent.atomic.AtomicLong;
 
 /**
  * What a query reads, as a view tracking its changes and a dynamic table need it (live-verified).
@@ -77,6 +79,11 @@ import java.util.Set;
  * query it stands. A common table expression is none, whatever it reads.
  */
 public final class ChangeTrackedQuery {
+
+    /** The trees of the queries and of the CREATE statements read lately, by their texts (see {@link #parsed}). */
+    private static final BoundedParseCache<ParseTree> QUERIES = new BoundedParseCache<ParseTree>(256, 4096, 1L << 19);
+    private static final BoundedParseCache<ParseTree> SCRIPTS = new BoundedParseCache<ParseTree>(256, 4096, 1L << 19);
+    private static final AtomicLong PARSES = new AtomicLong();
 
     private static final String VALUES = "Change tracking is not supported on queries with 'VALUES'.";
     private static final String SUBQUERY = "Change tracking is not supported on queries with subquery expressions.";
@@ -241,6 +248,21 @@ public final class ChangeTrackedQuery {
     }
 
     /**
+     * The relations with rows of their own a query reads, through its views too: tables, dynamic tables and
+     * materialized views, each once.
+     *
+     * @param catalog the catalog
+     * @param query   the query, its bare names read in the session's schema
+     * @return the relations, in the order the query names them
+     */
+    public static List<SqlObject> storedRelations(final Catalog catalog,
+                                                  final FrostlakeParser.SelectStatementContext query) {
+        final List<SqlObject> relations = new ArrayList<>();
+        collectRelations(catalog, catalog.getCurrentDatabase(), catalog.getCurrentSchema(), query, 0, relations);
+        return relations;
+    }
+
+    /**
      * The tables a dynamic table's query names itself: its inputs that are tables. A table it reads only through a
      * view is that view's (see {@link #readViews}).
      *
@@ -317,6 +339,18 @@ public final class ChangeTrackedQuery {
     private static void collectTables(final Catalog catalog, final String database, final String schema,
                                       final FrostlakeParser.SelectStatementContext body, final int depth,
                                       final List<Table> out) {
+        final List<SqlObject> relations = new ArrayList<>();
+        collectRelations(catalog, database, schema, body, depth, relations);
+        for (final SqlObject relation : relations) {
+            if (relation instanceof Table && !out.contains(relation)) {
+                out.add((Table) relation);
+            }
+        }
+    }
+
+    private static void collectRelations(final Catalog catalog, final String database, final String schema,
+                                         final FrostlakeParser.SelectStatementContext body, final int depth,
+                                         final List<SqlObject> out) {
         if (body == null || depth >= MAX_DEPTH) {
             return;
         }
@@ -337,12 +371,71 @@ public final class ChangeTrackedQuery {
                 continue;
             }
             if (container.hasViewExact(relation)) {
-                collectTables(catalog, relationDatabase, relationSchema, body(container.getView(relation)), depth + 1,
-                    out);
-            } else if (container.tableExact(relation) != null && !out.contains(container.tableExact(relation))) {
-                out.add(container.tableExact(relation));
+                collectRelations(catalog, relationDatabase, relationSchema, body(container.getView(relation)),
+                    depth + 1, out);
+                continue;
+            }
+            final SqlObject stored = container.tableExact(relation) != null ? container.tableExact(relation)
+                : container.hasDynamicTable(relation) ? container.getDynamicTable(relation)
+                : container.hasMaterializedView(relation) ? container.getMaterializedView(relation) : null;
+            if (stored != null && !out.contains(stored)) {
+                out.add(stored);
             }
         }
+    }
+
+    /**
+     * Whether a view's query names the view itself among the relations it reads, its subqueries and the views it
+     * reads included: a name that is no common table expression of the query and that, read in the view's schema, is
+     * the view, or a view whose own query reads it.
+     *
+     * @param catalog  the catalog
+     * @param database the view's database, which the query's bare names are read in
+     * @param holder   the view's schema
+     * @param view     the view's name
+     * @param query    the view's query
+     * @return true when the query reads the view
+     */
+    public static boolean namesView(final Catalog catalog, final String database, final Schema holder,
+                                    final String view, final FrostlakeParser.SelectStatementContext query) {
+        return namesView(catalog, database, holder, holder, view, query, new HashSet<View>());
+    }
+
+    /**
+     * @param database the database the query's bare names are read in
+     * @param scope    the schema they are read in
+     * @param holder   the schema of the view looked for
+     * @param followed the views whose queries were read on the way, each read once
+     */
+    private static boolean namesView(final Catalog catalog, final String database, final Schema scope,
+                                     final Schema holder, final String view,
+                                     final FrostlakeParser.SelectStatementContext query, final Set<View> followed) {
+        final Set<String> ctes = new HashSet<>();
+        QueryExecutor.collectCteNames(query, ctes);
+        final List<FrostlakeParser.TableQualifiedNameContext> names = new ArrayList<>();
+        relationNames(query, names);
+        for (final FrostlakeParser.TableQualifiedNameContext name : names) {
+            if (ctes.contains(ParseTreeText.getQualifiedName(name).toUpperCase(Locale.ROOT))) {
+                continue;
+            }
+            final String[] parts = catalog.withoutAccount(ParseTreeText.qualifiedNameParts(name), 3);
+            final String relationDatabase = parts.length == 3 ? parts[0] : database;
+            final Schema container = schemaNamed(catalog, relationDatabase,
+                parts.length >= 2 ? parts[parts.length - 2] : scope.getName());
+            final String relation = parts[parts.length - 1];
+            if (container == holder && view.equals(relation)) {
+                return true;
+            }
+            if (container == null || !container.hasViewExact(relation)) {
+                continue;
+            }
+            final View read = container.getView(relation);
+            final FrostlakeParser.SelectStatementContext body = followed.add(read) ? body(read) : null;
+            if (body != null && namesView(catalog, relationDatabase, container, holder, view, body, followed)) {
+                return true;
+            }
+        }
+        return false;
     }
 
     private static void relationNames(final ParseTree node, final List<FrostlakeParser.TableQualifiedNameContext> out) {
@@ -702,10 +795,39 @@ public final class ChangeTrackedQuery {
         return query == null ? null : (FrostlakeParser.SelectStatementContext) query;
     }
 
+    /** A dynamic table's query as written, or null where it does not parse. */
+    static FrostlakeParser.SelectStatementContext query(final DynamicTable dynamicTable) {
+        final ParseTree query = parsed(dynamicTable.getQuery(), true);
+        return query == null ? null : (FrostlakeParser.SelectStatementContext) query;
+    }
+
+    /**
+     * The text's tree, parsed once however many refreshes and questions of one ask for it: a text's tree is the same
+     * whatever the session, and nothing that reads it changes it. A text that does not parse is parsed each time.
+     */
     private static ParseTree parsed(final String text, final boolean query) {
         if (text == null) {
             return null;
         }
+        final BoundedParseCache<ParseTree> trees = query ? QUERIES : SCRIPTS;
+        final ParseTree held = trees.get(text);
+        if (held != null) {
+            return held;
+        }
+        final ParseTree tree = parse(text, query);
+        if (tree != null) {
+            trees.put(text, tree);
+        }
+        return tree;
+    }
+
+    /** How many texts were parsed in this JVM: what a test counts. */
+    static long parsesMade() {
+        return PARSES.get();
+    }
+
+    private static ParseTree parse(final String text, final boolean query) {
+        PARSES.incrementAndGet();
         final FrostlakeLexer lexer = new FrostlakeLexer(SqlCharStream.of(text));
         lexer.removeErrorListeners();
         final FrostlakeParser parser = new FrostlakeParser(new CommonTokenStream(lexer));

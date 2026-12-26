@@ -32,7 +32,7 @@ public class UnknownTypeWordTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWordInAColumnList() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE nf_p (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 30 | Invalid character length: 0. Must be "
@@ -105,7 +105,9 @@ public class UnknownTypeWordTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected ')'.",
             "CREATE TABLE nf_q51 (n nosuchtype,)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 45 | Invalid character length: 0. Must be "
+                + "between 1 and 134,217,728.",
             "CREATE TABLE nf_q52 (n nosuchtype, v VARCHAR(0), m other)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 31 | Invalid character length: 0. Must be "
@@ -141,7 +143,8 @@ public class UnknownTypeWordTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported data type 'nosuch'.",
             "ALTER TABLE nf_p ADD COLUMN y \"nosuch\"");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Unsupported data type 'NOSUCH'.",
             "ALTER TABLE nf_p ADD COLUMN y nosuch, z other");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 38 unexpected '('.",
@@ -167,7 +170,7 @@ public class UnknownTypeWordTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWordInACastOrARoutine() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE nf_p (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | Unsupported data type 'nosuchtype(5)'.",

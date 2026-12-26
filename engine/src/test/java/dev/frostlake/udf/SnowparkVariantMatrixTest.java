@@ -141,7 +141,12 @@ public class SnowparkVariantMatrixTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "1970-01-02|\"1970-01-02\"|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|86400000|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|STRING/null|1970-01-02",
                 "SELECT mx(18)");
-            answer(
+            assertEngineAnswer(
+                "1970-01-01 00:00:01.5|\"1970-01-01 00:00:01.5\"|EX:UncheckedIOException|EX:UncheckedIOException|EX:Un"
+                    + "checkedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:U"
+                    + "ncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|EX:"
+                    + "UncheckedIOException|1500|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOExcepti"
+                    + "on|STRING/null|1970-01-01 00:00:01.5",
                 "SELECT mx(19)");
             assertAnswer(
                 "[1,\"b\",null]|[1,\"b\","
@@ -172,7 +177,10 @@ public class SnowparkVariantMatrixTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "10:11:12|\"10:11:12\"|0|0|0|0.0|0.0|0|0|false|EX:UncheckedIOException|EX:IllegalArgumentException|36672000|EX:IllegalArgumentException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|STRING/null|10:11:12",
                 "SELECT mx(28)");
-            answer(
+            assertEngineAnswer(
+                "2024-03-05 10:11:12.345|\"2024-03-05 10:11:12.345\"|0|0|0|0.0|0.0|0|0|false|EX:UncheckedIOException|E"
+                    + "X:IllegalArgumentException|EX:NumberFormatException|1709633472345|EX:UncheckedIOException|EX:Un"
+                    + "checkedIOException|EX:UncheckedIOException|STRING/null|2024-03-05 10:11:12.345",
                 "SELECT mx(29)");
             assertAnswer(
                 "ff01|\"ff01\"|0|0|0|0.0|0.0|0|0|false|7dfd35|EX:IllegalArgumentException|EX:IllegalArgumentException|EX:IllegalArgumentException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|STRING/null|ff01",
@@ -239,7 +247,7 @@ public class SnowparkVariantMatrixTest extends MeasuredCellsTestSupport {
                 "/w==|\"/w==\"|0|0|0|0.0|0.0|0|0|false|ff|EX:IllegalArgumentException|EX:IllegalArgumentException|EX:IllegalArgumentException|EX:UncheckedIOException|EX:UncheckedIOException|EX:UncheckedIOException|STRING/null|/w==",
                 "SELECT mx(50)");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }
@@ -407,7 +415,7 @@ public class SnowparkVariantMatrixTest extends MeasuredCellsTestSupport {
                 "true|false|true|false|true|false|false|true|true|false|true|true|false|true|true|true|false|true",
                 "SELECT mq()");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

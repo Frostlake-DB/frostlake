@@ -174,7 +174,7 @@ public final class RoutineImports {
     }
 
     /** The account's sentence for a stage that holds no file at an import's path, the path as written. */
-    private static String missingFile(final String relative) {
+    static String missingFile(final String relative) {
         return "Remote file '" + relative + "' was not found. If you are running a copy command, please make sure"
             + " files are not deleted when they are being loaded or files are not being loaded into two different"
             + " tables concurrently with auto purge option.";

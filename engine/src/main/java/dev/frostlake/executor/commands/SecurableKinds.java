@@ -77,6 +77,10 @@ final class SecurableKinds {
         if (type.EVENT() != null) {
             return "EVENT_TABLE";
         }
+        if (type.EXTERNAL() != null || type.ICEBERG() != null) {
+            // An external table and an Iceberg table take a grant as the table each is (documented).
+            return "TABLE";
+        }
         if (type.securableKind() == null) {
             throw new RuntimeException(SqlCompilationError.inline("Object type or Class '"
                 + type.getText().toUpperCase(Locale.ROOT) + "' does not exist or not authorized."));

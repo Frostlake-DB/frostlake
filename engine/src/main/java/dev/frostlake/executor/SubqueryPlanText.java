@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.Expression;
+import dev.frostlake.executor.expressions.VolatileCalls;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeParser;
@@ -151,11 +153,8 @@ final class SubqueryPlanText {
                 || reference.sampleClause() != null || reference.matchRecognizeClause() != null) {
             return null;
         }
-        final Table table;
-        try {
-            table = executor.getCatalog().resolveTable(
-                ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName()));
-        } catch (final RuntimeException noTable) {
+        final Table table = executor.statisticsTable(reference.tableSource());
+        if (table == null) {
             return null;
         }
         final FrostlakeParser.NonJoinKeywordIdentifierContext bare = reference.nonJoinKeywordIdentifier();
@@ -174,9 +173,9 @@ final class SubqueryPlanText {
         final Set<String> outer = new HashSet<>(around);
         outer.remove(relation);
         printer.setEnclosingQualifiers(outer);
-        final List<Row> statistics = executor.statisticsRowsFor(executor.getFullyQualifiedTableName(
-            ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName())));
-        final Row only = statistics.size() == 1 ? statistics.get(0) : null;
+        // One row is read as its values where the plan may be told every one of them.
+        final List<Row> statistics = executor.tellsOfEveryColumn(table) ? executor.statisticsRowsFor(table) : null;
+        final Row only = statistics != null && statistics.size() == 1 ? statistics.get(0) : null;
         final FrostlakeParser.WhereClauseContext where = ParseTreeText.getWhereClause(select);
         final StringBuilder text = new StringBuilder("(SELECT ");
         final List<FrostlakeParser.SelectItemContext> items = select.selectList().selectItem();
@@ -198,8 +197,11 @@ final class SubqueryPlanText {
         if (where == null && select.DISTINCT() == null && select.groupByClause() == null
                 && select.havingClause() == null && query.orderByClause() == null && constantsAlone(items)) {
             // Constants read over a table whole are as many rows of a GENERATOR: the LIMIT counts them.
-            long rows = executor.statisticsRowsFor(executor.getFullyQualifiedTableName(
-                ParseTreeText.getQualifiedName(reference.tableSource().tableQualifiedName()))).size();
+            final Long held = executor.baseTableRowCount(table);
+            if (held == null) {
+                return null;
+            }
+            long rows = held.longValue();
             if (query.limitClause() != null) {
                 if (query.limitClause().OFFSET() != null) {
                     return null;
@@ -326,7 +328,7 @@ final class SubqueryPlanText {
      * {@code (SELECT 12345 AS "V" FROM TABLE (GENERATOR(ROWCOUNT => 1, rowCount => 1)))}, an item computed over the row
      * as its value, an ORDER BY dropped and a DISTINCT kept; grouped, the table is read still and the keys are the
      * row's values, {@code (SELECT 12345 AS "V" FROM SRC AS SRC GROUP BY 12345)} (all live-verified). Null for any
-     * other query.
+     * other query, one drawing a value such as {@code RANDOM()} among them, which is read from the table.
      */
     private static String pinnedRow(final QueryExecutor executor, final ExpressionEvaluator printer,
                                     final FrostlakeParser.SelectStatementContext query,
@@ -355,7 +357,12 @@ final class SubqueryPlanText {
                 return null;
             }
             final String itemText = ParseTreeText.getOriginalText(item.booleanExpr());
-            final String literal = literalOf(printer.evaluate(ExpressionEvaluator.parse(itemText), row));
+            final Expression value = ExpressionEvaluator.parse(itemText);
+            if (VolatileCalls.writes(value)) {
+                // A value drawn anew for each row is none of the row's: the plan reads the table and draws it.
+                return null;
+            }
+            final String literal = literalOf(printer.evaluate(value, row));
             if (literal == null) {
                 return null;
             }

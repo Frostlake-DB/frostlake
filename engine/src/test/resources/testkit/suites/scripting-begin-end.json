@@ -29,10 +29,10 @@
       {"sql": "DECLARE x INTEGER DEFAULT 42;\nBEGIN\n    RETURN x;\nEND;", "expect": {"value": "42"}}
     ]},
     {"name": "bare-return-yields-null-row", "steps": [
-      {"sql": "BEGIN RETURN; END;", "expect": {"rowCount": 1, "value": "NULL"}}
+      {"sql": "BEGIN RETURN; END;", "expect": {"rowCount": 1, "value": null}}
     ]},
     {"name": "block-without-return-executes", "steps": [
-      {"sql": "DECLARE x INTEGER DEFAULT 1; BEGIN x := 2; END;"}
+      {"sql": "DECLARE x INTEGER DEFAULT 1; BEGIN x := 2; END;", "expect": {"value": null}}
     ]},
     {"name": "return-array-built-from-cursor", "steps": [
       {"sql": "DECLARE c1 CURSOR FOR SELECT 1 as c UNION SELECT 2 as c;\nBEGIN\n    LET a ARRAY := [];\n    FOR rec IN c1 DO\n        a := array_append(a, rec.c);\n    END FOR;\n    RETURN a;\nEND;",

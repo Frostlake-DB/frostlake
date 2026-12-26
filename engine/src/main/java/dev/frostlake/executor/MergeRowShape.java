@@ -16,11 +16,16 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.DmlTargetScope;
+import dev.frostlake.executor.expressions.Expression;
+import dev.frostlake.executor.operators.ChunkSkipping;
+import dev.frostlake.executor.operators.RowExpressionEvaluator;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.ScannedRows;
 
 import java.util.ArrayList;
 import java.util.HashMap;
@@ -155,11 +160,16 @@ public final class MergeRowShape {
         evaluator.setDeclaredTypeBase(targetTable, aliasToTable, relations);
         // The statement's compilation judged its correlated scalar subqueries over the two relations' statistics.
         evaluator.setCorrelationsPlanned(true);
+        evaluator.setDmlTarget(new DmlTargetScope(targetTable, targetAlias));
         return new MergeRowShape(mergedTable, evaluator, slotFromSource, slotIndex);
     }
 
     /** Evaluate {@code expr} over the merged row for this pair (refills only the values list). */
     public Object evaluate(final String expr, final Row targetRow, final Row sourceRow) {
+        return evaluator.evaluate(expr, merged(targetRow, sourceRow));
+    }
+
+    private Row merged(final Row targetRow, final Row sourceRow) {
         final List<Object> mergedVals = new ArrayList<>(slotIndex.length);
         final int sourceWidth = sourceRow != null ? sourceRow.getValues().size() : 0;
         final int targetWidth = targetRow != null ? targetRow.getValues().size() : 0;
@@ -170,7 +180,39 @@ public final class MergeRowShape {
                 mergedVals.add(slotIndex[i] < targetWidth ? targetRow.getValue(slotIndex[i]) : null);
             }
         }
-        return evaluator.evaluate(expr, new Row(mergedVals));
+        return new Row(mergedVals);
+    }
+
+    /**
+     * The target's rows a join condition may hold for: all of them, less the chunks whose statistics of the clustering
+     * key prove it FALSE beside every source row (see {@link ChunkSkipping}). What proves it reads the target and
+     * constants alone, so no source row is asked.
+     *
+     * @param condition the ON condition
+     * @param targets   the target's rows
+     * @return the rows, in their order; the list itself where nothing is left out
+     */
+    List<Row> mayJoin(final Expression condition, final List<Row> targets) {
+        final ChunkSkipping skipping = ChunkSkipping.over(condition, targets, new RowExpressionEvaluator() {
+            @Override
+            public Object evaluate(final Expression expression, final Row target) {
+                return evaluator.evaluate(expression, merged(target, null));
+            }
+        }, evaluator);
+        if (skipping == null) {
+            return targets;
+        }
+        final List<Row> read = new ArrayList<>();
+        for (int from = 0; from < targets.size(); from += ScannedRows.CHUNK_ROWS) {
+            if (!skipping.skips(from / ScannedRows.CHUNK_ROWS)) {
+                final int end = Math.min(targets.size(), from + ScannedRows.CHUNK_ROWS);
+                for (int i = from; i < end; i++) {
+                    read.add(targets.get(i));
+                }
+            }
+        }
+        skipping.done(0, read.size());
+        return read;
     }
 
     public Table mergedTable() {

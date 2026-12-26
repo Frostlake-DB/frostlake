@@ -27,9 +27,9 @@ public class LexerLiteralReadingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void binaryLiteralsAreStrings() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE sc (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO sc VALUES (1)");
         assertAnswer(
             "1",
@@ -104,9 +104,9 @@ public class LexerLiteralReadingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void quotedNamesOfSeveralLines() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE sc (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO sc VALUES (1)");
         assertAnswer(
             "1",
@@ -147,9 +147,9 @@ public class LexerLiteralReadingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void commentsThatNeverClose() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE sc (a INT)");
-        answer(
+        engine.execute(
             "INSERT INTO sc VALUES (1)");
         assertAnswer(
             "REFUSED SQL compilation error: | parse error line 1 at position 40 near '<EOF>'.",
@@ -306,9 +306,9 @@ public class LexerLiteralReadingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNameOfSeveralLinesInATable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tq (\"a\nb\" INT, \"c d\" INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tq VALUES (1, 2)");
         assertAnswer(
             "1",

@@ -153,7 +153,7 @@ public class QueryHistoryKindsTest extends MeasuredCellsTestSupport {
     @Test
     public void aRefusedForUpdateLeavesItsOwnRowAlone() {
         engine.execute("CREATE TABLE hu_t (id INT)");
-        answer("SELECT * FROM hu_t FOR UPDATE");
+        assertEngineAnswer("REFUSED Unsupported feature 'FOR UPDATE clause'.", "SELECT * FROM hu_t FOR UPDATE");
         assertEquals("SELECT_FOR_UPDATE|FAILED_WITH_ERROR",
             listed("SELECT * FROM hu_t FOR UPDATE", "QUERY_TYPE, EXECUTION_STATUS"));
         assertAnswer("0", "SELECT COUNT(*) FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(RESULT_LIMIT => "
@@ -229,7 +229,7 @@ public class QueryHistoryKindsTest extends MeasuredCellsTestSupport {
             + " UNION ALL SELECT " + String.format(latest, "insert into ht_t values (99)")
             + " UNION ALL SELECT " + String.format(latest, "commit") + ")");
         assertAnswer("true", "SELECT " + String.format(latest, "commit") + "::VARCHAR = LAST_TRANSACTION()");
-        answer("TRUNCATE TABLE ht_t");
+        engine.execute("TRUNCATE TABLE ht_t");
         assertAnswer("true",
             "SELECT " + String.format(latest, "TRUNCATE TABLE ht_t") + "::VARCHAR = LAST_TRANSACTION()");
     }

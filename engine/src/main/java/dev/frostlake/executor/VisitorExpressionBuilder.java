@@ -33,6 +33,7 @@ import dev.frostlake.executor.procedural.VariableExpression;
 import dev.frostlake.functions.SystemFunctionNames;
 import dev.frostlake.functions.table.TagReferencesFunction;
 import dev.frostlake.metastore.Catalog;
+import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.Task;
 import dev.frostlake.parser.FrostlakeParser;
@@ -43,6 +44,7 @@ import dev.frostlake.task.TaskGraphConfig;
 import dev.frostlake.task.TaskOnlyFunctions;
 import dev.frostlake.task.TaskScheduler;
 import dev.frostlake.task.UserTaskCancellation;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.NumericLiteralTypes;
 import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
@@ -417,6 +419,27 @@ public class VisitorExpressionBuilder {
         return value != null ? evaluateExpression(value, false) : firstCellOfSelect(visitor.getOriginalText(ctx));
     }
 
+    /** The two sides of a concatenation, each evaluated in turn, as one text; NULL where either is. */
+    private Object concatenated(final FrostlakeParser.AdditiveExprContext written,
+                                final boolean scriptingNamesVisible) {
+        final Object left = evaluateExpression(written.expression(0), scriptingNamesVisible);
+        final Object right = evaluateExpression(written.expression(1), scriptingNamesVisible);
+        if (left == null || right == null) {
+            return null;
+        }
+        return left.toString() + right.toString();
+    }
+
+    /** Whether every name and call of a written expression may be read without holding the engine's data. */
+    private boolean readsBeside(final ParserRuleContext written) {
+        try {
+            return BlockExpressionReads.beside(BlockExpressionReads.judgedText(
+                ExpressionEvaluator.parse(visitor.getOriginalText(written))), queryExecutor);
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
+    }
+
     private Object evaluateExpression(final FrostlakeParser.ExpressionContext ctx,
                                       final boolean scriptingNamesVisible) {
         if (scriptingNamesVisible && visitor.getProceduralExecutor() != null
@@ -481,10 +504,19 @@ public class VisitorExpressionBuilder {
                 && ((FrostlakeParser.AdditiveExprContext) ctx).PIPE_PIPE() != null
                 && !ComparisonLevelChain.appliesToPatternList(ctx)) {
             final FrostlakeParser.AdditiveExprContext cc = (FrostlakeParser.AdditiveExprContext) ctx;
-            final Object left = evaluateExpression(cc.expression(0), scriptingNamesVisible);
-            final Object right = evaluateExpression(cc.expression(1), scriptingNamesVisible);
-            if (left == null || right == null) return null;
-            return left.toString() + right.toString();
+            // Two sides that each read rows in a query are read as one reading, of one state of each table, in a
+            // block that runs beside other sessions' requests (see ProceduralExecutor#readTogether).
+            if (scriptingNamesVisible && visitor.getProceduralExecutor() != null && ScriptedRequest.carrying()
+                    && StatementsHoldingRows.readsRowsInAQuery(cc.expression(0))
+                    && StatementsHoldingRows.readsRowsInAQuery(cc.expression(1))) {
+                return visitor.getProceduralExecutor().readTogether(readsBeside(cc), new ComputedStatement() {
+                    @Override
+                    public Object compute() {
+                        return concatenated(cc, true);
+                    }
+                });
+            }
+            return concatenated(cc, scriptingNamesVisible);
         }
         if (ctx instanceof FrostlakeParser.CurrentTimestampExprContext) { return queryExecutor.getFunctionRegistry().getFunction("CURRENT_TIMESTAMP").evaluate(Collections.emptyList()); }
         if (ctx instanceof FrostlakeParser.CurrentDateExprContext) { return queryExecutor.getFunctionRegistry().getFunction("CURRENT_DATE").evaluate(Collections.emptyList()); }
@@ -554,7 +586,7 @@ public class VisitorExpressionBuilder {
             final String operator = unaryCtx.op.getText();
 
             if (operator.equals("-") && operand instanceof Number) {
-                if (operand instanceof Long) {
+                if (operand instanceof Long && ((Long) operand).longValue() != Long.MIN_VALUE) {
                     return -((Long) operand);
                 } else if (operand instanceof Integer) {
                     return -((Integer) operand);
@@ -733,11 +765,7 @@ public class VisitorExpressionBuilder {
                 TaskOnlyFunctions.requireTask("SYSTEM$GET_PREDECESSOR_RETURN_VALUE");
                 final Task currentTask = TaskScheduler.currentTask();
                 if (currentTask != null && !currentTask.getPredecessors().isEmpty()) {
-                    String predName = currentTask.getPredecessors().get(0);
-                    final int dot = predName.lastIndexOf('.');
-                    if (dot >= 0) {
-                        predName = predName.substring(dot + 1);
-                    }
+                    final String predName = QualifiedName.parse(currentTask.getPredecessors().get(0)).last();
                     try {
                         final Catalog cat = queryExecutor.getCatalog();
                         final Task predecessor = cat.getDatabase(cat.getCurrentDatabase())
@@ -808,12 +836,17 @@ public class VisitorExpressionBuilder {
                     args.isEmpty() ? null : args.get(0));
 
             case "SYSTEM$GENERATE_SCIM_ACCESS_TOKEN":
-                return "{\"token\": \"" + UUID.randomUUID() + "\", \"expires_at\": null}";
+                return IntegrationChecks.generateScimAccessToken(queryExecutor.getCatalog(), args.get(0));
 
             case "SYSTEM$PIPE_FORCE_RESUME":
                 return queryExecutor.evaluateSystemFunction(rawName, args);
 
             case "SYSTEM$PIPE_STATUS": {
+                if (!args.isEmpty() && args.get(0) == null) {
+                    // A NULL names no pipe: it is refused as a constant that is no text.
+                    throw new RuntimeException(
+                        SqlCompilationError.of("argument needs to be a string: 'null'"));
+                }
                 final String pipeName = args.isEmpty() || args.get(0) == null ? "" : args.get(0).toString().replaceAll("^'|'$", "");
                 // Reflect the pipe's actual state (RUNNING/PAUSED); getPipe throws on an unknown pipe, matching Snowflake.
                 if (queryExecutor != null && !pipeName.isEmpty()) {
@@ -823,7 +856,7 @@ public class VisitorExpressionBuilder {
             }
 
             case "SYSTEM$EXTERNAL_TABLE_PIPE_STATUS":
-                return "{\"executionState\": \"RUNNING\"}";
+                return IntegrationChecks.externalTablePipeStatus(queryExecutor.getCatalog(), args.get(0));
 
             case "SYSTEM$AUTO_REFRESH_STATUS":
                 return AutoRefreshStatus.answer(queryExecutor.getCatalog(), args.isEmpty() ? null : args.get(0));
@@ -832,16 +865,19 @@ public class VisitorExpressionBuilder {
                 return UUID.randomUUID().toString();
 
             case "SYSTEM$REFERENCE":
-                return ObjectReferenceTokens.create(queryExecutor.getCatalog(), args);
+                return ObjectReferenceTokens.create(queryExecutor.getCatalog(), args,
+                    queryExecutor.getSecurityManager());
 
             // ── Wait ───────────────────────────────────────────────────────────
             case "SYSTEM$WAIT":
                 return SystemWait.waitFor(args);
 
             case "SYSTEM$VALIDATE_STORAGE_INTEGRATION":
+                return IntegrationChecks.validateStorageIntegration(queryExecutor.getCatalog(), args);
             case "SYSTEM$VERIFY_EXTERNAL_VOLUME":
+                return IntegrationChecks.verifyExternalVolume(queryExecutor.getCatalog(), args.get(0));
             case "SYSTEM$VERIFY_CATALOG_INTEGRATION":
-                return "{\"status\": \"OK\"}";
+                return IntegrationChecks.verifyCatalogIntegration(queryExecutor.getCatalog(), args.get(0));
 
             default:
                 throw new RuntimeException("Unsupported system function: " + rawName);

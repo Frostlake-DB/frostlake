@@ -213,12 +213,16 @@ public class ShowQualifiedAndAccountScopeTest extends BaseDatabaseTest {
     public void aQualifiedReferenceToAMissingSchemaStillFails() {
         twoDatabasesOfObjects();
         for (final String kind : KINDS) {
-            assertThrows(RuntimeException.class, new Executable() {
+            final String refused = assertThrows(RuntimeException.class, new Executable() {
                 @Override
                 public void execute() {
                     engine.executeQuery("SHOW " + kind + " IN SCHEMA fl_scope_a.nosuchschema");
                 }
-            }, "SHOW " + kind + " over a missing schema must fail, not list nothing");
+            }, "SHOW " + kind + " over a missing schema must fail, not list nothing").getMessage();
+            // Either of the two missing-object answers, whichever the kind gives.
+            assertTrue(refused.equals("SQL compilation error:\nObject does not exist, or operation cannot be performed.")
+                    || refused.contains("Schema 'FL_SCOPE_A.NOSUCHSCHEMA' does not exist or not authorized"),
+                "SHOW " + kind + ": " + refused);
         }
         final RuntimeException tagged = assertThrows(RuntimeException.class, new Executable() {
             @Override

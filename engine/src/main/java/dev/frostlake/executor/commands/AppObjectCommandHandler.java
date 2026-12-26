@@ -24,6 +24,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StagePrefix;
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.GrantNames;
 import dev.frostlake.metastore.QualifiedName;
@@ -151,7 +152,8 @@ public class AppObjectCommandHandler {
                 } else if (option.QUERY_WAREHOUSE() != null) {
                     object.setQueryWarehouse(queryWarehouse(option.identifier()));
                 } else if (option.IDLE_AUTO_SHUTDOWN_TIME_SECONDS() != null) {
-                    object.setIdleAutoShutdownTimeSeconds(Long.valueOf(option.INTEGER_LITERAL().getText()));
+                    object.setIdleAutoShutdownTimeSeconds(WrittenInteger.longOfParameter(option.INTEGER_LITERAL().getText(),
+                        "IDLE_AUTO_SHUTDOWN_TIME_SECONDS"));
                 }
             }
         } else {
@@ -338,7 +340,8 @@ public class AppObjectCommandHandler {
         } else if (option.QUERY_WAREHOUSE() != null) {
             object.setQueryWarehouse(queryWarehouse(option.identifier()));
         } else if (option.IDLE_AUTO_SHUTDOWN_TIME_SECONDS() != null) {
-            object.setIdleAutoShutdownTimeSeconds(Long.valueOf(option.INTEGER_LITERAL().getText()));
+            object.setIdleAutoShutdownTimeSeconds(WrittenInteger.longOfParameter(option.INTEGER_LITERAL().getText(),
+                        "IDLE_AUTO_SHUTDOWN_TIME_SECONDS"));
         } else if (option.RUNTIME_NAME() != null) {
             object.setRuntimeName(literal(option.STRING_LITERAL()));
         } else if (option.COMPUTE_POOL() != null) {

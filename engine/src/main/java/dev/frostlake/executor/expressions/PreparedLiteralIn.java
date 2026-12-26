@@ -20,7 +20,7 @@ import java.util.List;
 import java.util.Set;
 
 /**
- * The members of a long {@code IN (…)} list of literals, hashed once: whole numbers, or texts. A row's subject of
+ * The members of an {@code IN (…)} list of literals, hashed once: whole numbers, or texts. A row's subject of
  * the same kind is looked up in it where each member was compared with it in turn before, which over a list of
  * thousands and a table of many rows was most of a query's time. A list with a NULL, a member that is no literal
  * or members of mixed kinds is not prepared, and a subject of another kind than the list's is compared member by
@@ -28,8 +28,12 @@ import java.util.Set;
  */
 final class PreparedLiteralIn {
 
-    /** The members a list has to have before hashing it pays. */
-    static final int WORTH_FROM = 16;
+    /**
+     * The members a list has to have before it is hashed: any list of more than one. The list is hashed once for the
+     * rows an evaluator reads, and each row is then spared a comparison - with what a comparison asks of its two
+     * sides' types - for every member.
+     */
+    static final int WORTH_FROM = 2;
 
     private final Set<Long> wholeNumbers;
     private final Set<String> texts;

@@ -226,6 +226,7 @@ import dev.frostlake.functions.scalar.math.Power;
 import dev.frostlake.functions.scalar.math.Radians;
 import dev.frostlake.functions.scalar.math.Random;
 import dev.frostlake.functions.scalar.math.Round;
+import dev.frostlake.functions.scalar.math.ScaledRoundIntDivide;
 import dev.frostlake.functions.scalar.math.Sign;
 import dev.frostlake.functions.scalar.math.Sin;
 import dev.frostlake.functions.scalar.math.Sinh;
@@ -338,6 +339,7 @@ import dev.frostlake.functions.scalar.string.Contains;
 import dev.frostlake.functions.scalar.string.EditDistance;
 import dev.frostlake.functions.scalar.string.EndsWith;
 import dev.frostlake.functions.scalar.string.Ilike;
+import dev.frostlake.functions.scalar.string.IlikeAny;
 import dev.frostlake.functions.scalar.string.InitCap;
 import dev.frostlake.functions.scalar.string.Insert;
 import dev.frostlake.functions.scalar.string.JarowinklerSimilarity;
@@ -347,6 +349,8 @@ import dev.frostlake.functions.scalar.string.Left;
 import dev.frostlake.functions.scalar.string.Len;
 import dev.frostlake.functions.scalar.string.Length;
 import dev.frostlake.functions.scalar.string.Like;
+import dev.frostlake.functions.scalar.string.LikeAll;
+import dev.frostlake.functions.scalar.string.LikeAny;
 import dev.frostlake.functions.scalar.string.Lower;
 import dev.frostlake.functions.scalar.string.NormalizeFn;
 import dev.frostlake.functions.scalar.string.OctetLength;
@@ -479,6 +483,7 @@ import dev.frostlake.functions.aggregate.VectorAvg;
 import dev.frostlake.functions.aggregate.VectorMax;
 import dev.frostlake.functions.aggregate.VectorMin;
 import dev.frostlake.functions.aggregate.VectorSum;
+import dev.frostlake.functions.scalar.CountInternal;
 import dev.frostlake.functions.scalar.GroupingFn;
 import dev.frostlake.functions.scalar.GroupingIdFn;
 
@@ -499,6 +504,9 @@ public class FunctionRegistry {
      * judged by where no registry is at hand, the reading of an expression's text ({@link #isBuiltInName}).
      */
     private static final Set<String> BUILT_IN_NAMES = ConcurrentHashMap.newKeySet();
+
+    /** The names of the built-in scalar and aggregate functions, the ones a call outside FROM can reach. */
+    private static final Set<String> CALLABLE_BUILT_IN_NAMES = ConcurrentHashMap.newKeySet();
 
     private final Map<String, BuiltInFunction> functions;
     private final Map<String, AggregateFunction> aggregateFunctions;
@@ -537,6 +545,8 @@ public class FunctionRegistry {
         BUILT_IN_NAMES.addAll(functions.keySet());
         BUILT_IN_NAMES.addAll(aggregateFunctions.keySet());
         BUILT_IN_NAMES.addAll(tableFunctions.keySet());
+        CALLABLE_BUILT_IN_NAMES.addAll(functions.keySet());
+        CALLABLE_BUILT_IN_NAMES.addAll(aggregateFunctions.keySet());
     }
 
     /**
@@ -547,6 +557,17 @@ public class FunctionRegistry {
      */
     public static boolean isBuiltInName(final String name) {
         return name != null && BUILT_IN_NAMES.contains(name);
+    }
+
+    /**
+     * Whether a name is a built-in scalar or aggregate function's — one a call outside a FROM clause reaches, which
+     * a table function's is not.
+     *
+     * @param name the name, upper-cased
+     * @return whether a scalar or an aggregate function is built in under it
+     */
+    public static boolean isCallableBuiltInName(final String name) {
+        return name != null && CALLABLE_BUILT_IN_NAMES.contains(name);
     }
 
     private void registerBuiltInFunctions() {
@@ -591,6 +612,9 @@ public class FunctionRegistry {
         functions.put("RLIKE", new RegexpLike());   // RLIKE(subject, pattern) is a synonym for REGEXP_LIKE
         register(new Like());                        // LIKE(subject, pattern) — function-call form of the LIKE operator
         register(new Ilike());                       // ILIKE(subject, pattern) — function-call form of the ILIKE operator
+        register(new LikeAll());                     // LIKE_ALL(subject, escape, pattern, …) — LIKE ALL as a call
+        register(new LikeAny());                     // LIKE_ANY(subject, escape, pattern, …) — LIKE ANY as a call
+        register(new IlikeAny());                    // ILIKE_ANY(subject, escape, pattern, …) — ILIKE ANY as a call
         register(new RegexpSubstr());
         register(new RegexpSubstrAll());
         functions.put("REGEXP_EXTRACT_ALL", new RegexpSubstrAll()); // REGEXP_EXTRACT_ALL == REGEXP_SUBSTR_ALL
@@ -617,8 +641,10 @@ public class FunctionRegistry {
 
         // Numeric functions
         register(new Div());
+        registerUnlisted(new CountInternal());
         register(new Div0(false));   // DIV0
         register(new Div0(true));    // DIV0NULL
+        register(new ScaledRoundIntDivide());
         register(new ZeroIfNull());
         register(new NullIfZero());
         register(new Abs());

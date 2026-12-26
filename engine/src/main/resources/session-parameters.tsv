@@ -2,6 +2,7 @@
 # name<TAB>default<TAB>description<TAB>type   (\n in a description is a real newline)
 ABORT_DETACHED_QUERY	false	If true, Snowflake will automatically abort queries when it detects that the client has disappeared.	BOOLEAN
 ACTIVE_PYTHON_PROFILER		Which profiler is currently active to analyze user code for Python sprocs. Possible values are "LINE" and "MEMORY".	STRING
+AI_EXTRACT_PREVIEW_072026_ENABLED	false	If true, AI_EXTRACT runs arctic-extract followed by per-question inference	BOOLEAN
 AI_SQL_EMBED_SIMILARITY_ERROR_HANDLING_USE_FAIL_ON_ERROR	false	When enabled, old fail on error behavior will be observed for AI_EMBED and AI_SIMILARITY	BOOLEAN
 AI_SQL_ERROR_HANDLING_USE_FAIL_ON_ERROR	false	When enabled, old fail on error behavior will be observed	BOOLEAN
 AUTOCOMMIT	true	The autocommit property determines whether is statement should to be implicitly\nwrapped within a transaction or not. If autocommit is set to true, then a \nstatement that requires a transaction is executed within a transaction \nimplicitly. If autocommit is off then an explicit commit or rollback is required\nto close a transaction. The default autocommit value is true.	BOOLEAN
@@ -35,6 +36,7 @@ DYNAMIC_TABLE_REFRESH_HISTORY_VIEW_VERSION	12	INFORMATION_SCHEMA.DYNAMIC_TABLE_R
 ENABLE_CONSOLE_OUTPUT	false	Enable stdout/stderr fast path logging for anonyous stored procs. This is a public parameter (similar to LOG_LEVEL).	BOOLEAN
 ENABLE_FBE_GET_EXACT_FILE_MATCH	false	When set, a file GET on a versioned (FBE) stage matches the requested path exactly (equals) instead of by prefix, returning exactly one file or none. Intended for single-file downloads: it stops a single-file GET from over-matching prefix siblings (e.g. profiles.yml vs profiles.yml.template) and folder children (SNOW-3637888). Set it only on sessions issuing single-file requests -- while set, a directory/prefix GET matches no files. No effect on non-versioned stages.	BOOLEAN
 ENABLE_GET_DDL_USE_DATA_TYPE_ALIAS	false	If true, GET_DDL will return data type alias instead of canonical data type when alias is available	BOOLEAN
+ENABLE_LS_SOURCE_METADATA_COLUMNS	false	Enable the source_size and source_md5 columns in LIST output for versioned stages.	BOOLEAN
 ENABLE_NATIVE_TABLE_OVERRIDE_DEFAULT	false	If true, suppresses implicit DEFAULT_METADATA_WRITE_FORMAT and ADDITIONAL_METADATA_READ_FORMATS augmentation for the current session. CREATE TABLE creates a plain FDN table regardless of schema-level defaults. Explicit CREATE ICEBERG TABLE is unaffected. No-op for catalog-linked databases (CLDs), which cannot create FDN tables.	BOOLEAN
 ENABLE_PROVIDER_LISTING_PROGRAMMATIC_ACCESS_DESCRIBE_LISTING	true	If true, describe listing returns based on the listing programmatic access design.	BOOLEAN
 ENABLE_SCOS_FEATURE	false	Enables SCOS feature for Snowpark Connect	BOOLEAN
@@ -61,7 +63,7 @@ ENABLE_STRUCTURED_TYPES_NATIVE_ARROW_FORMAT	false	If true, in the Arrow ResultSe
 ENABLE_TRY_CAST_STRUCTURED_TYPES	false	Enable TRY_CAST for variant to structured type conversions	BOOLEAN
 ENABLE_UNHANDLED_EXCEPTIONS_REPORTING	true	Enables reporting of unhandled exceptions thrown by UDFs and procedures	BOOLEAN
 ENABLE_UNLOAD_PHYSICAL_TYPE_OPTIMIZATION	true	Enable physical-type optimizations used in Snowflake to affect the Parquet output	BOOLEAN
-ENABLE_USE_STABLE_PATH	false	Add support for stable path	BOOLEAN
+ENABLE_USE_STABLE_PATH	true	Add support for stable path	BOOLEAN
 ERROR_ON_NONDETERMINISTIC_MERGE	true	raise an error when attempting to merge-update a row that joins many rows	BOOLEAN
 ERROR_ON_NONDETERMINISTIC_UPDATE	false	raise an error when attempting to update a row that joins many rows	BOOLEAN
 GEOGRAPHY_OUTPUT_FORMAT	GeoJSON	GEOGRAPHY display format: GeoJSON, WKT, or WKB(case-insensitive)	STRING

@@ -206,12 +206,12 @@ public class ToTimestampNtzTest extends BaseJdbcTest {
     public void testToTimestampNtzInvalid() {
         logger.info("Testing TO_TIMESTAMP_NTZ with invalid input");
 
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.executeQuery("SELECT TO_TIMESTAMP_NTZ('invalid-timestamp')");
-                
             }
         });
+        assertEquals("Timestamp 'invalid-timestamp' is not recognized", refused.getMessage());
     }
 }

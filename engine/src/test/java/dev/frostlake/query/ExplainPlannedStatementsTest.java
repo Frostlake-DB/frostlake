@@ -65,7 +65,10 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
                 + "null ;; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.EX|null|null|null ;; 1|2|[1]|"
                 + "TableScan|TEST_DB.TEST_SCHEMA.ET|null|A|1|1|1024",
             "EXPLAIN CREATE TABLE ex (z) AS SELECT a FROM et");
-        answer("EXPLAIN CREATE TABLE test_db.test_schema.ex AS SELECT a FROM et");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|null|null|null|null ;; 1|1|[0]|CreateTableAsSelect|null|null|ABC12345.TES"
+                + "T_DB.TEST_SCHEMA.EX|null|null|null ;; 1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|A|1|1|1024",
+            "EXPLAIN CREATE TABLE test_db.test_schema.ex AS SELECT a FROM et");
         assertAnswer("GlobalStats: |     partitionsTotal=1 |     partitionsAssigned=1 |     bytesAssigned=1024 | "
                 + "Operations: | 1:0     ->Result   | 1:1          ->CreateTableAsSelect  TEST_DB.TEST_SCHEMA.EX   | "
                 + "1:2               ->TableScan  TEST_DB.TEST_SCHEMA.ET  A  {partitionsTotal=1, partitionsAssigned=1,"
@@ -187,11 +190,19 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "EXPLAIN CREATE TABLE ex (a INT) AS SELECT a FROM et");
         assertAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; 1|0|null|Result|null|null|null|null|null|null",
             "EXPLAIN SHOW TABLES LIKE 'E%'");
-        answer("EXPLAIN CREATE OR REPLACE TABLE ex AS SELECT a, b FROM et WHERE a > 1 ORDER BY a");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; "
+                + "1|0|null|Result|null|null|null|null|null|null ;; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST"
+                + "_SCHEMA.EX|null|null|null ;; 1|2|[1]|Sort|null|null|ET.A ASC NULLS LAST|null|null|null ;; "
+                + "1|3|[2]|Filter|null|null|ET.A > 1|null|null|null ;; "
+                + "1|4|[3]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|A, B|1|1|1024",
+            "EXPLAIN CREATE OR REPLACE TABLE ex AS SELECT a, b FROM et WHERE a > 1 ORDER BY a");
         assertAnswer("REFUSED SQL compilation error: | Object 'NOSUCH_T' does not exist or not authorized. Your "
                 + "primary role <ROLE> must have at least one privilege granted on TABLE NOSUCH_T.",
             "EXPLAIN TABLE nosuch_t");
-        answer("EXPLAIN TABLE et ORDER BY a");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|2|2|2048 ;; 1|0|null|Result|null|null|ET.A, "
+                + "ET.B|null|null|null ;; 1|1|[0]|Sort|null|null|ET.A ASC NULLS LAST|null|null|null ;; "
+                + "1|2|[1]|TableScan|TEST_DB.TEST_SCHEMA.ET, TEST_DB.TEST_SCHEMA.ET|null|A, A, B|1|1|1024",
+            "EXPLAIN TABLE et ORDER BY a");
         assertAnswer("REFUSED SQL compilation error: | Schema 'TEST_DB.NOSUCH_S' does not exist or not authorized. "
                 + "Your primary role <ROLE> must have USAGE or any other privilege granted on SCHEMA TEST_DB.NOSUCH_S.",
             "EXPLAIN DROP SCHEMA nosuch_s");
@@ -260,14 +271,18 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
                 + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN CREATE TABLE ex AS SELECT a FROM et LIMIT 1");
-        answer("SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
-            + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN CREATE TABLE ex AS SELECT a, COUNT(*) AS n FROM et GROUP BY a");
-        answer("SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
-            + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        engine.execute("EXPLAIN CREATE TABLE ex AS SELECT a FROM et LIMIT 1");
+        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EX} > Limit{rowCount: 1} > "
+                + "TableScan[TEST_DB.TEST_SCHEMA.ET]{A}",
+            "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
+                + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        engine.execute("EXPLAIN CREATE TABLE ex AS SELECT a, COUNT(*) AS n FROM et GROUP BY a");
+        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EX} > Aggregate{aggExprs: [COUNT(*)], "
+                + "groupKeys: [ET.A]} > TableScan[TEST_DB.TEST_SCHEMA.ET]{A}",
+            "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
+                + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
         assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|null|null|null|"
                 + "null ;; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.EX|null|null|null ;; 1|2|[1]|"
                 + "UnionAll|null|null|null|null|null|null ;; 1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|A|1|1|1024 "
@@ -278,14 +293,19 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
                 + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN CREATE TABLE ex AS SELECT e.a FROM et e WHERE e.a = 1");
-        answer("SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
-            + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN CREATE TABLE ex AS SELECT et.a FROM et JOIN eu ON et.a = eu.a");
-        answer("SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
-            + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        engine.execute("EXPLAIN CREATE TABLE ex AS SELECT e.a FROM et e WHERE e.a = 1");
+        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EX} > Filter{E.A = 1} > "
+                + "TableScan[TEST_DB.TEST_SCHEMA.ET]{A}",
+            "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
+                + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        engine.execute("EXPLAIN CREATE TABLE ex AS SELECT et.a FROM et JOIN eu ON et.a = eu.a");
+        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EX} > InnerJoin{joinKey: (EU.A = ET.A)} "
+                + "> TableScan[TEST_DB.TEST_SCHEMA.EU]{A} > JoinFilter{joinKey: (EU.A = ET.A)} > "
+                + "TableScan[TEST_DB.TEST_SCHEMA.ET]{A}",
+            "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
+                + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
         assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|null|null|null|"
                 + "null ;; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.EX|null|null|null ;; 1|2|[1]|"
                 + "TableScan|TEST_DB.TEST_SCHEMA.ET|null|A|1|1|1024",
@@ -324,20 +344,24 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
                 + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN CREATE MATERIALIZED VIEW ew AS SELECT a, b FROM et WHERE a > 0");
-        answer("SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
-            + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        engine.execute("EXPLAIN CREATE MATERIALIZED VIEW ew AS SELECT a, b FROM et WHERE a > 1");
+        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EW} > Filter{ET.A > 1} > "
+                + "TableScan[TEST_DB.TEST_SCHEMA.ET]{METADATA$PARTITION_NAME, A, B}",
+            "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
+                + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
         assertAnswer("REFUSED SQL compilation error: | Object 'EV0' already exists as VIEW",
             "EXPLAIN CREATE OR REPLACE MATERIALIZED VIEW ev0 AS SELECT a FROM et");
         assertShapedAnswer("REFUSED Query <QID> has no result because it failed",
             "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
                 + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN CREATE TABLE ex AS SELECT a FROM et ORDER BY a");
-        answer("SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
-            + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
+        engine.execute("EXPLAIN CREATE TABLE ex AS SELECT a FROM et ORDER BY a");
+        assertEngineAnswer("Result > CreateTableAsSelect{TEST_DB.TEST_SCHEMA.EX} > Sort{ET.A ASC NULLS LAST} > "
+                + "TableScan[TEST_DB.TEST_SCHEMA.ET, TEST_DB.TEST_SCHEMA.ET]{A, A}",
+            "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
+                + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
         assertAnswer("GlobalStats: |     partitionsTotal=0 |     partitionsAssigned=0 |     bytesAssigned=0 | "
                 + "Operations: | 1:0     ->Result   | ",
             "EXPLAIN USING TEXT SHOW TABLES");
@@ -360,13 +384,14 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "SELECT LISTAGG(\"operation\" || COALESCE('[' || \"objects\" || ']', '') || COALESCE('{' || "
                 + "\"expressions\" || '}', ''), ' > ') WITHIN GROUP (ORDER BY \"id\") FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"id\" IS NOT NULL");
-        answer("EXPLAIN CREATE TABLE test_db.test_schema.ex AS SELECT a FROM et");
-        answer("SELECT \"expressions\" = CURRENT_ACCOUNT() || '.TEST_DB.TEST_SCHEMA.EX', \"expressions\" = "
-            + "CURRENT_ACCOUNT_NAME() || '.TEST_DB.TEST_SCHEMA.EX', \"expressions\" = "
-            + "CURRENT_ORGANIZATION_NAME() || '.' || CURRENT_ACCOUNT_NAME() || '.TEST_DB.TEST_SCHEMA.EX', "
-            + "\"expressions\" LIKE '%.TEST_DB.TEST_SCHEMA.EX', REGEXP_COUNT(\"expressions\", '[.]') FROM "
-            + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"operation\" = 'CreateTableAsSelect'");
-        answer("EXPLAIN CREATE MATERIALIZED VIEW test_db.test_schema.ew AS SELECT a FROM et");
+        engine.execute("EXPLAIN CREATE TABLE test_db.test_schema.ex AS SELECT a FROM et");
+        assertEngineAnswer("true|true|false|true|3",
+            "SELECT \"expressions\" = CURRENT_ACCOUNT() || '.TEST_DB.TEST_SCHEMA.EX', \"expressions\" = "
+                + "CURRENT_ACCOUNT_NAME() || '.TEST_DB.TEST_SCHEMA.EX', \"expressions\" = "
+                + "CURRENT_ORGANIZATION_NAME() || '.' || CURRENT_ACCOUNT_NAME() || '.TEST_DB.TEST_SCHEMA.EX', "
+                + "\"expressions\" LIKE '%.TEST_DB.TEST_SCHEMA.EX', REGEXP_COUNT(\"expressions\", '[.]') FROM "
+                + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"operation\" = 'CreateTableAsSelect'");
+        engine.execute("EXPLAIN CREATE MATERIALIZED VIEW test_db.test_schema.ew AS SELECT a FROM et");
         assertAnswer("true|3",
             "SELECT \"expressions\" LIKE '%.TEST_DB.TEST_SCHEMA.EW', REGEXP_COUNT(\"expressions\", '[.]') FROM "
                 + "TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"operation\" = 'CreateTableAsSelect'");
@@ -475,14 +500,21 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "EXPLAIN CREATE TABLE ex AS SELECT a FROM et;");
         assertAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; 1|0|null|Result|null|null|null|null|null|null",
             "EXPLAIN SHOW TABLES;");
-        answer("EXPLAIN MERGE INTO et USING eu ON et.a = eu.a WHEN MATCHED THEN DELETE");
+        assertEngineAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|number of "
+                + "rows deleted|null|null|null ;; 1|1|[0]|Merge|TEST_DB.TEST_SCHEMA.ET|null|null|null|null|null ;; "
+                + "1|2|[1]|InnerJoin|null|null|joinKey: (EU.A = ET.A)|null|null|null ;; "
+                + "1|3|[2]|TableScan|TEST_DB.TEST_SCHEMA.EU|null|A|0|0|0 ;; "
+                + "1|4|[2]|JoinFilter|null|null|joinKey: (EU.A = ET.A)|null|null|null ;; "
+                + "1|5|[4]|TableScan|TEST_DB.TEST_SCHEMA.ET|null|A|1|1|1024",
+            "EXPLAIN MERGE INTO et USING eu ON et.a = eu.a WHEN MATCHED THEN DELETE");
         assertAnswer("null|null|null|GlobalStats|null|null|null|0|0|0 ;; 1|0|null|Result|null|null|null|null|null|"
                 + "null ;; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.EU|null|null|null ;; 1|2|[1]|"
                 + "TableScan|TEST_DB.TEST_SCHEMA.EU|null|A|0|0|0",
             "EXPLAIN CREATE OR REPLACE TABLE eu AS SELECT a FROM eu");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 44 unexpected 'FOR'.",
             "EXPLAIN CREATE TABLE ex AS SELECT a FROM et FOR UPDATE");
-        answer("EXPLAIN CREATE TABLE ex AS VALUES (1)");
+        assertEngineAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 27 unexpected 'VALUES'.",
+            "EXPLAIN CREATE TABLE ex AS VALUES (1)");
         assertAnswer("null|null|null|GlobalStats|null|null|null|1|1|1024 ;; 1|0|null|Result|null|null|null|null|null|"
                 + "null ;; 1|1|[0]|CreateTableAsSelect|null|null|TEST_DB.TEST_SCHEMA.EX|null|null|null ;; 1|2|[1]|"
                 + "TableScan|TEST_DB.TEST_SCHEMA.ET|null|A, B|1|1|1024",
@@ -499,22 +531,24 @@ public class ExplainPlannedStatementsTest extends MeasuredCellsTestSupport {
             "EXPLAIN DESCRIBE FUNCTION nosuch_f()");
         assertAnswer("", "SHOW TABLES LIKE 'EX'");
         assertAnswer("2", "SELECT COUNT(*) FROM et");
-        answer("SHOW SEQUENCES LIKE 'ES0'");
-        answer("SHOW VIEWS LIKE 'EV0'");
+        assertEngineListing("ES0|TEST_DB|TEST_SCHEMA|1|1|<TIME>|SYSADMIN||ROLE|N", "SHOW SEQUENCES LIKE 'ES0'");
+        assertEngineListing("<TIME>|EV0||TEST_DB|TEST_SCHEMA|SYSADMIN||CREATE OR REPLACE VIEW ev0 AS SELECT a FROM "
+                + "et|false|false|ROLE|OFF",
+            "SHOW VIEWS LIKE 'EV0'");
     }
 
     @Test
     public void anObjectNamedWithItsDatabaseIsNamedWithTheAccountFirst() {
         engine.execute("CREATE OR REPLACE TABLE et (a INT, b VARCHAR)");
         engine.execute("INSERT INTO et VALUES (1, 'x'), (2, 'y')");
-        answer("EXPLAIN CREATE TABLE test_db.test_schema.ex AS SELECT a FROM et");
+        engine.execute("EXPLAIN CREATE TABLE test_db.test_schema.ex AS SELECT a FROM et");
         assertAnswer("true|3", "SELECT \"expressions\" = CURRENT_ACCOUNT() || '.TEST_DB.TEST_SCHEMA.EX', "
             + "REGEXP_COUNT(\"expressions\", '[.]') FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) "
             + "WHERE \"operation\" = 'CreateTableAsSelect'");
-        answer("EXPLAIN CREATE MATERIALIZED VIEW test_db.test_schema.ew AS SELECT a FROM et");
+        engine.execute("EXPLAIN CREATE MATERIALIZED VIEW test_db.test_schema.ew AS SELECT a FROM et");
         assertAnswer("true", "SELECT \"expressions\" = CURRENT_ACCOUNT() || '.TEST_DB.TEST_SCHEMA.EW' "
             + "FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"operation\" = 'CreateTableAsSelect'");
-        answer("EXPLAIN CREATE TABLE test_schema.ex AS SELECT a FROM et");
+        engine.execute("EXPLAIN CREATE TABLE test_schema.ex AS SELECT a FROM et");
         assertAnswer("TEST_DB.TEST_SCHEMA.EX", "SELECT \"expressions\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) "
             + "WHERE \"operation\" = 'CreateTableAsSelect'");
         assertAnswer("", "SHOW TABLES LIKE 'EX'");

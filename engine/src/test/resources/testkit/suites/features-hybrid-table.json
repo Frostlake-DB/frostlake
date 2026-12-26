@@ -52,7 +52,8 @@
       "steps": [
         {
           "sql": "EXECUTE IMMEDIATE 'CREATE HYBRID TABLE IF NOT EXISTS cfg (k1 VARCHAR NOT NULL, k2 VARCHAR NOT NULL, CONSTRAINT pk_cfg PRIMARY KEY (k1, k2))'"
-        }
+        },
+        {"sql": "SHOW HYBRID TABLES LIKE 'CFG' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}}
       ]
     },
     {

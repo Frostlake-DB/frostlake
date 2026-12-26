@@ -53,6 +53,55 @@ public final class StatementDraws {
     }
 
     /**
+     * How many draws the statement being recorded has made so far, for {@link #dropAfter}.
+     *
+     * @return the count, or -1 when nothing is being recorded
+     */
+    public static int drawnSoFar() {
+        final List<CounterDraw> drawn = RECORDING.get();
+        return drawn == null ? -1 : drawn.size();
+    }
+
+    /**
+     * Forgets the draws made since {@link #drawnSoFar} answered {@code count}: the statement dropped what it
+     * computed with them and runs again, drawing afresh, and its record keeps the values its rows hold.
+     *
+     * @param count what {@link #drawnSoFar} answered
+     */
+    public static void dropAfter(final int count) {
+        final List<CounterDraw> drawn = RECORDING.get();
+        if (drawn != null && count >= 0) {
+            while (drawn.size() > count) {
+                drawn.remove(drawn.size() - 1);
+            }
+        }
+    }
+
+    /**
+     * The draws made since {@link #drawnSoFar} answered {@code count}.
+     *
+     * @param count what {@link #drawnSoFar} answered
+     * @return the draws, in order; empty when nothing is being recorded
+     */
+    public static List<CounterDraw> since(final int count) {
+        final List<CounterDraw> drawn = RECORDING.get();
+        return drawn == null || count < 0 || count >= drawn.size() ? new ArrayList<CounterDraw>()
+            : new ArrayList<CounterDraw>(drawn.subList(count, drawn.size()));
+    }
+
+    /**
+     * Passes over recorded draws whose values a replayed statement is handed otherwise.
+     *
+     * @param count how many
+     */
+    public static void skipReplayed(final int count) {
+        final Deque<CounterDraw> replay = REPLAYING.get();
+        for (int i = 0; i < count && replay != null && !replay.isEmpty(); i++) {
+            replay.pollFirst();
+        }
+    }
+
+    /**
      * Records what a statement inside the recorded one draws apart from it, until {@link #endApart}: the draws of a
      * statement the log may keep in a record of its own.
      *

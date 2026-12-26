@@ -112,7 +112,7 @@ public class CortexSearchServiceStatementsTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void theListingHasItsTwentyColumns() {
+    public void theListingHasItsTwentyOneColumns() {
         final ResultSet listed = engine.executeQuery("SHOW CORTEX SEARCH SERVICES LIKE 'CSS1'");
         assertEquals(0, listed.getRowCount());
         final List<String> names = new ArrayList<>();
@@ -122,6 +122,7 @@ public class CortexSearchServiceStatementsTest extends BaseDatabaseTest {
         assertEquals(Arrays.asList("created_on", "name", "database_name", "schema_name", "target_lag", "warehouse",
             "search_column", "attribute_columns", "columns", "definition", "comment", "embedding_model",
             "indexing_state", "serving_state", "source_data_num_rows", "primary_key_columns",
-            "scoring_profile_count", "auto_suspend", "refresh_mode", "vector_indexes"), names);
+            "scoring_profile_count", "auto_suspend", "refresh_mode", "vector_indexes",
+            "inherit_data_governance_policies"), names);
     }
 }

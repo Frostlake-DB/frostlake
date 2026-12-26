@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
 import dev.frostlake.functions.FunctionRegistry;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Table;
@@ -98,10 +99,8 @@ final class TableFunctionCorrelationRule {
                 || !correlatesTo(subquery.selectStatement(), produced)) {
                 continue;
             }
-            throw new RuntimeException(SqlCompilationError.of(
-                "Unsupported subquery type cannot be evaluated at line "
-                    + subquery.getStart().getLine() + ", position "
-                    + (subquery.getStart().getCharPositionInLine() + 1)));
+            throw UnsupportedSubqueryException.at(subquery.getStart().getLine(),
+                subquery.getStart().getCharPositionInLine() + 1);
         }
     }
 

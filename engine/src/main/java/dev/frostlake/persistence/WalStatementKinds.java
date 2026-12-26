@@ -70,8 +70,8 @@ public final class WalStatementKinds {
 
     /**
      * Whether a statement of a family the log leaves out writes what it must carry all the same: a sequence's
-     * NEXTVAL, however it is spelled, moves the sequence; a TO_QUERY may run a CALL; and SYSTEM$TASK_DEPENDENTS_ENABLE
-     * resumes a task graph. Read off the statement's tokens, as {@code ReadOnlyRequest} judges a read-only request.
+     * NEXTVAL, however it is spelled, moves the sequence; a GETNEXTVAL draws from it too; a TO_QUERY may run
+     * a CALL; SYSTEM$TASK_DEPENDENTS_ENABLE resumes a task graph and SYSTEM$PIPE_FORCE_RESUME a pipe. Read off the statement's tokens, as {@code ReadOnlyRequest} judges a read-only request.
      *
      * @param sql the statement's text
      * @return true when it writes durable state
@@ -80,9 +80,10 @@ public final class WalStatementKinds {
         for (final Token token : tokens(sql)) {
             final String text = token.getText();
             if (token.getType() == FrostlakeLexer.NEXTVAL || "\"NEXTVAL\"".equalsIgnoreCase(text)
-                    || "TO_QUERY".equalsIgnoreCase(text) || "\"TO_QUERY\"".equalsIgnoreCase(text)
+                    || "GETNEXTVAL".equalsIgnoreCase(text) || "TO_QUERY".equalsIgnoreCase(text) || "\"TO_QUERY\"".equalsIgnoreCase(text)
                     || token.getType() == FrostlakeLexer.SYSTEM_FUNC
-                        && "SYSTEM$TASK_DEPENDENTS_ENABLE".equalsIgnoreCase(text)) {
+                        && ("SYSTEM$TASK_DEPENDENTS_ENABLE".equalsIgnoreCase(text)
+                            || "SYSTEM$PIPE_FORCE_RESUME".equalsIgnoreCase(text))) {
                 return true;
             }
         }
@@ -102,11 +103,28 @@ public final class WalStatementKinds {
         if (statement == null) {
             return true;
         }
+        if (refreshesSecondaryDatabase(statement)) {
+            return false;
+        }
         return statement.queryStatement() == null
             && statement.explainStatement() == null
             && statement.showStatement() == null
             && statement.describeStatement() == null
             && statement.transactionStatement() == null;
+    }
+
+    /**
+     * Whether a statement is {@code ALTER DATABASE … REFRESH}, which copies another account's database into a
+     * secondary one: read again, it would ask that account once more, for what the database holds by then. What a
+     * refresh brought is kept by the step that applies it, and the statement stays out of the log.
+     */
+    private static boolean refreshesSecondaryDatabase(final FrostlakeParser.StatementContext statement) {
+        final FrostlakeParser.DdlStatementContext ddl = statement.ddlStatement();
+        if (ddl == null || ddl.alterStatement() == null) {
+            return false;
+        }
+        final FrostlakeParser.DatabaseActionContext action = ddl.alterStatement().databaseAction();
+        return action != null && action.REFRESH() != null;
     }
 
     /**
@@ -161,6 +179,28 @@ public final class WalStatementKinds {
             statement.ddlStatement() == null ? null : statement.ddlStatement().alterStatement();
         return alter != null && alter.PIPE() != null && alter.pipeAction() != null
             && alter.pipeAction().REFRESH() != null;
+    }
+
+    /**
+     * Whether a statement runs a task or an alert, EXECUTE TASK or EXECUTE ALERT: the run logs the statements it ran
+     * and what it left (see {@link LoggedRun}), and changes nothing besides.
+     *
+     * @param statement the statement
+     * @return whether it is one of the two
+     */
+    public static boolean runsTaskOrAlert(final FrostlakeParser.StatementContext statement) {
+        return statement != null && statement.taskStatement() != null && statement.taskStatement().DBT() == null;
+    }
+
+    /**
+     * {@link #runsTaskOrAlert(FrostlakeParser.StatementContext)} for a text: whether it is one such statement.
+     *
+     * @param script the text's parse
+     * @return whether it is a single statement that runs a task or an alert
+     */
+    public static boolean runsTaskOrAlert(final FrostlakeParser.SqlScriptContext script) {
+        return script != null && script.flowChain().size() == 1 && script.flowChain().get(0).statement().size() == 1
+            && runsTaskOrAlert(script.flowChain().get(0).statement().get(0));
     }
 
     /**

@@ -15,18 +15,19 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 
 /**
- * A derived relation — a subquery, a common table expression or a view — that passes the columns of one
- * table through is planned as the query over that table, so a correlated subquery over it is judged before
- * any row exists: {@code … FROM (SELECT * FROM fz WHERE 1 = 0) fz} and {@code … FROM (SELECT * FROM fz LIMIT
- * 0) fz} are refused. The relation's own WHERE prunes as a statement's does — FALSE and a filter the
- * statistics rule out, not {@code 1 = 0} — and over the relation the statement's {@code WHERE 1 = 0} and
- * {@code LIMIT 0} prune too, the latter while the relation has no limit of its own. A relation over a table
- * of one row at most is read row by row. Every cell is live-verified.
+ * A correlated subquery over a derived relation - a subquery, a common table expression or a view - that passes the
+ * columns of one table through is computed for each row the relation gives, as over the table itself: none over {@code
+ * … FROM (SELECT * FROM fz WHERE 1 = 0) fz} and {@code … FROM (SELECT * FROM fz LIMIT 0) fz}, under the relation's own
+ * WHERE or the statement's, over a relation of one row at most and of several, and beside columns of the relation's
+ * own. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class DerivedOuterRelationPlanJudgementTest extends MeasuredCellsTestSupport {
 
     @BeforeEach
@@ -48,43 +49,68 @@ public class DerivedOuterRelationPlanJudgementTest extends MeasuredCellsTestSupp
 
     @Test
     public void aRelationPassingATableThroughIsJudgedAsTheTable() {
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE id = 6) fz");
+        assertEngineAnswer(
+            "5|50",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 1) fz");
+        assertEngineAnswer(
+            "5|50",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE id = 5) fz");
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz) fz ORDER BY id");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz ORDER BY id LIMIT 0) fz");
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fzv fz ORDER BY id");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fzv0 fz");
+        assertEngineAnswer(
+            "",
+            "WITH c AS (SELECT * FROM fz WHERE 1 = 0) SELECT id, (SELECT v FROM g WHERE g.id = c.id) AS x FROM c");
+        assertEngineAnswer(
+            "",
+            "WITH c AS (SELECT * FROM fz LIMIT 0) SELECT id, (SELECT v FROM g WHERE g.id = c.id) AS x FROM c");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz LIMIT 0");
         assertCells(new String[][] {
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 0) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE id = 6) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 1) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE id = 5) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz) fz ORDER BY id",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz ORDER BY id LIMIT 0) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fzv fz ORDER BY id", unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fzv0 fz", unsupportedAt(12)},
-            {"WITH c AS (SELECT * FROM fz WHERE 1 = 0) SELECT id, (SELECT v FROM g WHERE g.id = c.id) AS x FROM c",
-                unsupportedAt(53)},
-            {"WITH c AS (SELECT * FROM fz LIMIT 0) SELECT id, (SELECT v FROM g WHERE g.id = c.id) AS x FROM c",
-                unsupportedAt(49)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE 1 = 0", unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz LIMIT 0", unsupportedAt(12)},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM fz WHERE FALSE", ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT DISTINCT id FROM fz WHERE 1 = 0) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0 AND id = 5) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0 ORDER BY "
-                + "id) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT TOP 0 * FROM fz) fz",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 5 OFFSET 5) fz",
-                unsupportedAt(12)},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT DISTINCT id FROM fz WHERE 1 = 0) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0 AND id = 5) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0 ORDER BY "
+                + "id) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT TOP 0 * FROM fz) fz");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 5 OFFSET 5) fz");
+        assertCells(new String[][] {
             {"SELECT id, (SELECT value FROM tt WHERE tt.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz", ""},
             {"SELECT id, (SELECT MAX(v) FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz", ""},
         });
@@ -102,14 +128,20 @@ public class DerivedOuterRelationPlanJudgementTest extends MeasuredCellsTestSupp
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz WHERE "
                 + "id > 100",
                 ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz WHERE "
-                + "id = 6",
-                unsupportedAt(12)},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz WHERE "
+                + "id = 6");
+        assertCells(new String[][] {
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) fz WHERE "
                 + "1 = 0",
                 ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 0) fz LIMIT 0",
-                unsupportedAt(12)},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM fz LIMIT 0) fz LIMIT 0");
+        assertCells(new String[][] {
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT * FROM (SELECT * FROM fz) WHERE "
                 + "1 = 0) fz",
                 ""},
@@ -135,25 +167,27 @@ public class DerivedOuterRelationPlanJudgementTest extends MeasuredCellsTestSupp
         assertCells(new String[][] {
             {"SELECT id FROM (SELECT * FROM fz WHERE 1 = 0) fz WHERE (SELECT v FROM g WHERE g.id = fz.id) > 0", ""},
             {"SELECT id FROM (SELECT * FROM fz LIMIT 0) fz WHERE (SELECT v FROM g WHERE g.id = fz.id) > 0",
-                unsupportedAt(52)},
+                "", ENGINE_ONLY},
             {"SELECT id FROM (SELECT * FROM fz LIMIT 0) fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id = fz.id LIMIT 1)",
-                unsupportedAt(51)},
+                "", ENGINE_ONLY},
             {"SELECT id, EXISTS (SELECT 1 FROM g WHERE g.id = fz.id LIMIT 1) FROM (SELECT * FROM fz LIMIT 0) fz",
-                unsupportedAt(11)},
-            {"SELECT id FROM (SELECT * FROM fz WHERE 1 = 0) fz GROUP BY id HAVING (SELECT v FROM g WHERE g.id = "
-                + "fz.id) > 0",
-                unsupportedAt(69)},
+                "", ENGINE_ONLY},
         });
+        assertEngineAnswer(
+            "",
+            "SELECT id FROM (SELECT * FROM fz WHERE 1 = 0) fz GROUP BY id HAVING (SELECT v FROM g WHERE g.id = "
+                + "fz.id) > 0");
     }
 
     @Test
-    public void aRelationOfSeveralRowsOfItsOwnIsRefusedByTheRowThatReachesIt() {
+    public void aRelationOfSeveralRowsOfItsOwnIsAnsweredByTheRowThatReachesIt() {
+        assertEngineAnswer(
+            "5|50 ;; 7|null",
+            "SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT 5 AS id UNION ALL SELECT 7) fz "
+                + "ORDER BY id");
         assertCells(new String[][] {
-            {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (SELECT 5 AS id UNION ALL SELECT 7) fz "
-                + "ORDER BY id",
-                unsupportedAt(12)},
             {"SELECT id, (SELECT v FROM g WHERE g.id = fz.id) AS x FROM (VALUES (5), (7)) fz (id) ORDER BY id",
-                unsupportedAt(12)},
+                "5|50 ;; 7|null", ENGINE_ONLY},
         });
     }
 
@@ -166,25 +200,37 @@ public class DerivedOuterRelationPlanJudgementTest extends MeasuredCellsTestSupp
                 "5|50 ;; 5|50"},
             {"SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM k d ORDER BY 1", "5|50 ;; 5|50"},
             {"SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM k WHERE 1 = 0) d", ""},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT f.id FROM fz f WHERE 1 = 0) d",
-                unsupportedAt(12)},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT f.id FROM fz f WHERE 1 = 0) d");
+        assertCells(new String[][] {
             {"SELECT id FROM (SELECT * FROM fz WHERE 1 = 0) d WHERE EXISTS (SELECT 1 FROM g WHERE g.id = d.id)", ""},
             {"SELECT id, (SELECT MAX(v) FROM g WHERE g.id = d.id LIMIT 1) FROM (SELECT * FROM fz WHERE 1 = 0) d",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT MAX(v) FROM g WHERE g.id = d.id LIMIT 1) FROM fz d WHERE 1 = 0", unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT *, id + 1 AS n FROM fz WHERE 1 = 0) d",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE b) d",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE id = 5 AND 1 = 0) d",
-                unsupportedAt(12)},
-            {"SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) d ORDER BY id",
-                unsupportedAt(12)},
-            {"SELECT DISTINCT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) d",
-                unsupportedAt(21)},
-            {"SELECT id, MAX((SELECT v FROM g WHERE g.id = d.id)) AS x FROM (SELECT * FROM fz WHERE 1 = 0) d "
-                + "GROUP BY id",
-                unsupportedAt(15)},
+                "", ENGINE_ONLY},
+            {"SELECT id, (SELECT MAX(v) FROM g WHERE g.id = d.id LIMIT 1) FROM fz d WHERE 1 = 0",
+                "", ENGINE_ONLY},
+        });
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT *, id + 1 AS n FROM fz WHERE 1 = 0) d");
+        assertEngineAnswer(
+            "5|50",
+            "SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE b) d");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE id = 5 AND 1 = 0) d");
+        assertEngineAnswer(
+            "",
+            "SELECT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) d ORDER BY id");
+        assertEngineAnswer(
+            "",
+            "SELECT DISTINCT id, (SELECT v FROM g WHERE g.id = d.id) AS x FROM (SELECT * FROM fz WHERE 1 = 0) d");
+        assertEngineAnswer(
+            "",
+            "SELECT id, MAX((SELECT v FROM g WHERE g.id = d.id)) AS x FROM (SELECT * FROM fz WHERE 1 = 0) d "
+                + "GROUP BY id");
+        assertCells(new String[][] {
             {"SELECT COUNT(*) FROM (SELECT id, (SELECT MAX(v) FROM g WHERE g.id = d.id) AS x FROM (SELECT * "
                 + "FROM fz) d)",
                 "2"},

@@ -5,21 +5,21 @@
   "tests": [
     {"name": "procedure-default-integer-param", "steps": [
       {"sql": "CREATE OR REPLACE PROCEDURE add_rows(n INTEGER DEFAULT 1) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN 'ok'; END $$"},
-      {"sql": "CALL add_rows()"}
+      {"sql": "CALL add_rows()", "expect": {"value": "ok"}}
     ]},
     {"name": "procedure-default-string-param", "steps": [
       {"sql": "CREATE OR REPLACE PROCEDURE greet(name VARCHAR DEFAULT 'World') RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN 'hello'; END $$"},
-      {"sql": "CALL greet()"},
-      {"sql": "CALL greet('Alice')"}
+      {"sql": "CALL greet()", "expect": {"value": "hello"}},
+      {"sql": "CALL greet('Alice')", "expect": {"value": "hello"}}
     ]},
     {"name": "mixed-default-and-required", "steps": [
       {"sql": "CREATE OR REPLACE PROCEDURE compute(x INTEGER, y INTEGER DEFAULT 10) RETURNS INTEGER LANGUAGE SQL AS $$ BEGIN RETURN x; END $$"},
-      {"sql": "CALL compute(5)"},
-      {"sql": "CALL compute(5, 20)"}
+      {"sql": "CALL compute(5)", "expect": {"value": "5"}},
+      {"sql": "CALL compute(5, 20)", "expect": {"value": "5"}}
     ]},
     {"name": "missing-required-param-throws", "steps": [
       {"sql": "CREATE OR REPLACE PROCEDURE strict_proc(x INTEGER) RETURNS INTEGER LANGUAGE SQL AS $$ BEGIN RETURN x; END $$"},
-      {"sql": "CALL strict_proc()", "expect": {"error": {}}}
+      {"sql": "CALL strict_proc()", "expect": {"error": {"messageContains": "Invalid argument types for function 'STRICT_PROC': ()"}}}
     ]},
     {"name": "default-param-visible-in-show-procedures", "steps": [
       {"sql": "CREATE OR REPLACE PROCEDURE with_default(i INTEGER DEFAULT 0) RETURNS INTEGER LANGUAGE SQL AS $$ BEGIN RETURN i; END $$"},

@@ -31,16 +31,21 @@ public class VariantCastArgumentsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCastOfAVariantReadsItsScaleOrItsDigits() {
-        answer("SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), 1)");
+        assertEngineAnswer("2024-01-01T00:00:00.100+01:00",
+            "SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), 1)");
         assertAnswer("TIMESTAMP_TZ(1)[SB8]",
             "SELECT SYSTEM$TYPEOF(AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), "
                 + "1))");
-        answer("SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), 9)");
+        assertEngineAnswer("2024-01-01T00:00:00.123456789+01:00",
+            "SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), 9)");
         assertAnswer("REFUSED SQL compilation error: | invalid value [10] for parameter 'AS_TIMESTAMP_TZ(?, ?, scale)'",
             "SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), 10)");
         assertAnswer("REFUSED SQL compilation error: | invalid value [-1] for parameter 'AS_TIMESTAMP_TZ(?, ?, scale)'",
             "SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), -1)");
-        answer("SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), 1, 2)");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for "
+                + "function [AS_TIMESTAMP_TZ(CAST(CAST('2024-01-01 00:00:00.123456789 +01:00' AS TIMESTAMP_TZ(9)) AS "
+                + "VARIANT), 1, 2)] expected 2, got 3",
+            "SELECT AS_TIMESTAMP_TZ(TO_VARIANT('2024-01-01 00:00:00.123456789 +01:00'::TIMESTAMP_TZ), 1, 2)");
         assertAnswer("null", "SELECT AS_TIMESTAMP_NTZ(TO_VARIANT(1), 1)");
         assertAnswer("2024-01-01T00:00",
             "SELECT AS_TIMESTAMP_NTZ(TO_VARIANT('2024-01-01 00:00:00.987'::TIMESTAMP_NTZ), 0)");
@@ -87,11 +92,11 @@ public class VariantCastArgumentsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theCastsArgumentsAreJudgedAsWritten() {
-        answer("SELECT SYSTEM$TYPEOF(AS_NUMBER(TO_VARIANT(5), 0))");
+        assertEngineAnswer("NUMBER(0,0)[SB1]", "SELECT SYSTEM$TYPEOF(AS_NUMBER(TO_VARIANT(5), 0))");
         assertAnswer("REFUSED Number out of representable range: type FIXED, value 123",
             "SELECT AS_NUMBER(TO_VARIANT(123), 2)");
         assertAnswer("5", "SELECT AS_DECIMAL(TO_VARIANT(5), 0, 0)");
-        answer("SELECT SYSTEM$TYPEOF(AS_DECIMAL(TO_VARIANT(5), 0, 0))");
+        assertEngineAnswer("NUMBER(0,0)[SB1]", "SELECT SYSTEM$TYPEOF(AS_DECIMAL(TO_VARIANT(5), 0, 0))");
         assertAnswer("REFUSED SQL compilation error: | invalid value [39] for parameter 'AS_NUMBER(?, precision...)'",
             "SELECT AS_NUMBER(TO_VARIANT(5), 39)");
         assertAnswer("REFUSED SQL compilation error: | invalid value [11] for parameter 'AS_NUMBER(?, ?, scale)'",

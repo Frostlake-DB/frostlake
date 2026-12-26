@@ -69,12 +69,12 @@ public class WarehouseModelTest {
 
     @Test
     public void testCannotDropDefaultWarehouse() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Cannot drop default warehouse", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.getCatalog().dropWarehouse("COMPUTE_WH");
             }
-        });
+        }).getMessage());
     }
 
     @Test

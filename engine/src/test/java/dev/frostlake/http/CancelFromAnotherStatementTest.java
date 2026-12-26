@@ -23,6 +23,7 @@ import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.concurrent.atomic.AtomicReference;
 
@@ -33,7 +34,9 @@ import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertNull;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * Over the HTTP driver a statement object's {@code cancel()} cancels that object's own statement alone (a JDBC
@@ -71,6 +74,24 @@ public class CancelFromAnotherStatementTest {
         return rs.getString(1);
     }
 
+    /** Waits, for up to 20 seconds, until QUERY_HISTORY lists a statement of the text RUNNING. */
+    private static void awaitRunning(final String text) throws SQLException, InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        try (Connection watcher = DriverManager.getConnection("jdbc:frostlake://" + address)) {
+            final Statement st = watcher.createStatement();
+            while (System.nanoTime() < deadline) {
+                final ResultSet rows = st.executeQuery("""
+                    SELECT COUNT(*) FROM TABLE(cfa_db.INFORMATION_SCHEMA.QUERY_HISTORY())
+                    WHERE execution_status = 'RUNNING' AND query_text = '""" + text.replace("'", "''") + "'");
+                if (rows.next() && rows.getInt(1) > 0) {
+                    return;
+                }
+                Thread.sleep(20L);
+            }
+        }
+        fail("no statement " + text + " was listed RUNNING");
+    }
+
     private static void pause(final long millis) {
         try {
             Thread.sleep(millis);
@@ -87,6 +108,8 @@ public class CancelFromAnotherStatementTest {
             final Statement second = connection.createStatement();
             // The session the cancels name is the connection's once a request has answered.
             assertEquals("1", one(first, "SELECT 1"));
+            // The database whose QUERY_HISTORY the watcher reads.
+            first.execute("CREATE DATABASE IF NOT EXISTS cfa_db");
             final AtomicReference<String> answered = new AtomicReference<>();
             final AtomicReference<SQLException> refused = new AtomicReference<>();
             final AtomicBoolean done = new AtomicBoolean();
@@ -94,7 +117,7 @@ public class CancelFromAnotherStatementTest {
                 @Override
                 public void run() {
                     try {
-                        answered.set(one(first, "SELECT SYSTEM$WAIT(2)"));
+                        answered.set(one(first, "SELECT SYSTEM$WAIT(4)"));
                     } catch (final SQLException e) {
                         refused.set(e);
                     } finally {
@@ -104,7 +127,8 @@ public class CancelFromAnotherStatementTest {
             });
             firstRunner.start();
             // The first statement takes the connection; the second waits behind it, and asks to cancel meanwhile.
-            pause(300);
+            awaitRunning("SELECT SYSTEM$WAIT(4)");
+            assertFalse(done.get(), "the first statement ended before the second was sent");
             final Thread secondRunner = new Thread(new Runnable() {
                 @Override
                 public void run() {
@@ -121,10 +145,11 @@ public class CancelFromAnotherStatementTest {
                 second.cancel();
                 pause(20);
             }
-            firstRunner.join();
-            secondRunner.join();
+            firstRunner.join(TimeUnit.SECONDS.toMillis(20));
+            secondRunner.join(TimeUnit.SECONDS.toMillis(20));
+            assertFalse(secondRunner.isAlive(), "the second statement never ran");
             assertNull(refused.get());
-            assertEquals("waited 2 seconds", answered.get());
+            assertEquals("waited 4 seconds", answered.get());
             assertEquals("1", one(second, "SELECT 1"));
         } finally {
             connection.close();

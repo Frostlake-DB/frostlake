@@ -23,6 +23,7 @@ import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.ReturnColumnTypes;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlStringLiterals;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.expressions.BinaryLiteralText;
 import dev.frostlake.executor.expressions.CollationSpec;
 import dev.frostlake.executor.expressions.Expression;
@@ -33,10 +34,10 @@ import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.CheckConstraint;
 import dev.frostlake.metastore.model.ConstraintNames;
-import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DefaultValueExpression;
 import dev.frostlake.metastore.model.ForeignKeyConstraint;
 import dev.frostlake.metastore.model.Parameter;
+import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Sequence;
 import dev.frostlake.metastore.model.SequenceDefault;
 import dev.frostlake.metastore.model.StringLiteralDefault;
@@ -76,8 +77,10 @@ import java.math.BigDecimal;
 import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.HashSet;
+import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -754,8 +757,9 @@ public class ColumnDefinitionParser implements CommandHandler {
                 if (props != null) {
                     if (props.identityPair() != null) {
                         // (start, step) paren form
-                        identityStart = parseSignedInteger(props.identityPair().signedInteger(0));
-                        identityIncrement = parseSignedInteger(props.identityPair().signedInteger(1));
+                        identityStart = parseSignedInteger(props.identityPair().signedInteger(0), "SEQUENCE_START");
+                        identityIncrement = parseSignedInteger(props.identityPair().signedInteger(1),
+                                "SEQUENCE_INCREMENT");
                     }
                     // An option written twice is refused where the second one stands (live-verified). The sequence
                     // behind the column hands its numbers out in order, or not.
@@ -767,10 +771,11 @@ public class ColumnDefinitionParser implements CommandHandler {
                     for (final FrostlakeParser.IdentityWordOptionContext opt : props.identityWordOption()) {
                         if (opt.START() != null) {
                             requireOnce(sequenceOptions, "SEQUENCE_START");
-                            identityStart = parseSignedInteger(opt.signedInteger());
+                            identityStart = parseSignedInteger(opt.signedInteger(), "SEQUENCE_START");
                         } else if (opt.INCREMENT() != null) {
                             requireOnce(sequenceOptions, "SEQUENCE_INCREMENT");
-                            identityIncrement = parseSignedInteger(opt.signedInteger());
+                            identityIncrement = parseSignedInteger(opt.signedInteger(),
+                                "SEQUENCE_INCREMENT");
                         } else {
                             requireOnce(sequenceOptions, "SEQUENCE_ORDER");
                             identityOrdered = opt.ORDER() != null;
@@ -1167,6 +1172,28 @@ public class ColumnDefinitionParser implements CommandHandler {
         }
     }
 
+    /**
+     * The named constraints a column added by ALTER TABLE brings take no name the table's constraints have, nor one
+     * a column added before it in the statement took.
+     *
+     * @param table  the table the column is added to
+     * @param colDef the added column's definition
+     * @param taken  the names the statement's earlier columns took, which the column's are added to
+     */
+    static void rejectTakenConstraintNames(final Table table, final FrostlakeParser.ColumnDefContext colDef,
+                                           final Set<String> taken) {
+        for (final FrostlakeParser.ColumnConstraintContext constraint : colDef.columnConstraint()) {
+            if (constraint.constraintName() != null && (constraint.CHECK() != null || !leavesOut(constraint))) {
+                final String name = ParseTreeText.getIdentifier(constraint.constraintName().identifier());
+                if (table.hasConstraintNamed(name)) {
+                    throw constraintNameTaken(name, constraint.REFERENCES() != null, table.getName());
+                }
+                claimConstraintName(taken, constraint.constraintName(), constraint.REFERENCES() != null,
+                    table.getName());
+            }
+        }
+    }
+
     private static void claimConstraintName(final Set<String> taken, final FrostlakeParser.ConstraintNameContext named,
                                             final boolean foreignKey, final String tableName) {
         final String name = ParseTreeText.getIdentifier(named.identifier());
@@ -1440,6 +1467,37 @@ public class ColumnDefinitionParser implements CommandHandler {
     }
 
     /**
+     * The CHECK constraints an added column's definition brings, those its properties leave out apart.
+     *
+     * @param colDef the added column's definition
+     * @param column the column's name
+     * @param table  the table it is added to
+     * @return each check to add, with whether the rows the table holds are to pass it
+     */
+    Map<CheckConstraint, Boolean> addedColumnChecks(final FrostlakeParser.ColumnDefContext colDef, final String column,
+                                                    final Table table) {
+        final List<String> columnNames = new ArrayList<>();
+        for (final TableColumn existing : table.getColumns()) {
+            columnNames.add(existing.getName());
+        }
+        columnNames.add(column);
+        final Map<CheckConstraint, Boolean> checks = new LinkedHashMap<>();
+        for (final FrostlakeParser.ColumnConstraintContext constraint : colDef.columnConstraint()) {
+            if (constraint.CHECK() != null) {
+                final CheckConstraint check = buildCheckConstraint(constraint.constraintName(),
+                    constraint.booleanExpr(), columnNames);
+                ColumnChecks.requireOwnColumn(check, column);
+                final CheckConstraintProperties properties =
+                    CheckConstraintProperties.read(constraint.keyConstraintProperty());
+                if (properties.kept()) {
+                    checks.put(check, Boolean.valueOf(!properties.unvalidated()));
+                }
+            }
+        }
+        return checks;
+    }
+
+    /**
      * Every CHECK constraint a column list declares, in declaration order — the column-level ones as
      * their columns appear, then the table-level ones. GET_DDL renders them all as table-level lines
      * whichever way they were written (live-verified), so both forms land in the same list here.
@@ -1455,13 +1513,20 @@ public class ColumnDefinitionParser implements CommandHandler {
                 for (final FrostlakeParser.ColumnConstraintContext constraint
                         : item.columnDef().columnConstraint()) {
                     if (constraint.CHECK() != null) {
-                        checks.add(buildCheckConstraint(constraint.constraintName(), constraint.booleanExpr(),
-                            columnNames));
+                        final CheckConstraint check = buildCheckConstraint(constraint.constraintName(),
+                            constraint.booleanExpr(), columnNames);
+                        ColumnChecks.requireOwnColumn(check,
+                            ParseTreeText.namePartText(item.columnDef().columnDefName()));
+                        if (CheckConstraintProperties.read(constraint.keyConstraintProperty()).kept()) {
+                            checks.add(check);
+                        }
                     }
                 }
             } else if (item.tableConstraint() != null && item.tableConstraint().checkConstraint() != null) {
                 final FrostlakeParser.CheckConstraintContext check = item.tableConstraint().checkConstraint();
-                checks.add(buildCheckConstraint(check.constraintName(), check.booleanExpr(), columnNames));
+                if (CheckConstraintProperties.read(check.keyConstraintProperty()).kept()) {
+                    checks.add(buildCheckConstraint(check.constraintName(), check.booleanExpr(), columnNames));
+                }
             }
         }
         return checks;
@@ -1474,6 +1539,7 @@ public class ColumnDefinitionParser implements CommandHandler {
     public CheckConstraint buildCheckConstraint(final FrostlakeParser.ConstraintNameContext nameCtx,
                                                 final FrostlakeParser.BooleanExprContext expr,
                                                 final List<String> columnNames) {
+        ColumnChecks.requireKnownColumns(expr, columnNames);
         final boolean autoNamed = nameCtx == null;
         final String name = autoNamed ? ConstraintNames.generate() : getText(nameCtx.identifier());
         return new CheckConstraint(name, getOriginalText(expr), autoNamed,
@@ -1500,7 +1566,7 @@ public class ColumnDefinitionParser implements CommandHandler {
             final String[] parts = ParseTreeText.qualifiedNameParts(name);
             final String last = parts[parts.length - 1];
             for (final String column : columnNames) {
-                if (column.equalsIgnoreCase(last) && !into.contains(column)) {
+                if (column.equals(last) && !into.contains(column)) {
                     into.add(column);
                 }
             }
@@ -1913,22 +1979,25 @@ public class ColumnDefinitionParser implements CommandHandler {
      * schema of the session's database, a three-part one where it says.
      *
      * @param parts the name's canonical parts, NEXTVAL last
-     * @return the sequence, or null when no sequence carries the name
+     * @return the sequence, or null when no sequence the session knows carries the name
      */
     private Sequence sequenceNamed(final String[] parts) {
         try {
+            final Schema home;
+            final Sequence sequence;
             if (parts.length == 4) {
-                return catalog.databaseExact(parts[0]).schemaExact(parts[1]).getSequenceExact(parts[2]);
+                home = catalog.databaseExact(parts[0]).schemaExact(parts[1]);
+                sequence = home.getSequenceExact(parts[2]);
+            } else {
+                if (catalog.getCurrentDatabase() == null || parts.length == 2 && catalog.getCurrentSchema() == null) {
+                    return null;
+                }
+                home = catalog.getDatabase(catalog.getCurrentDatabase())
+                    .getSchema(parts.length == 3 ? parts[0] : catalog.getCurrentSchema());
+                sequence = home.getSequence(parts[parts.length - 2]);
             }
-            if (catalog.getCurrentDatabase() == null) {
-                return null;
-            }
-            final Database database = catalog.getDatabase(catalog.getCurrentDatabase());
-            if (parts.length == 3) {
-                return database.getSchema(parts[0]).getSequence(parts[1]);
-            }
-            return catalog.getCurrentSchema() == null ? null
-                : database.getSchema(catalog.getCurrentSchema()).getSequence(parts[0]);
+            return sequence != null && queryExecutor != null && queryExecutor.hidesSequence(home, sequence) ? null
+                : sequence;
         } catch (final RuntimeException absent) {
             return null;
         }
@@ -2014,9 +2083,9 @@ public class ColumnDefinitionParser implements CommandHandler {
         }
     }
 
-    private static long parseSignedInteger(final FrostlakeParser.SignedIntegerContext ctx) {
-        final long value = Long.parseLong(ctx.INTEGER_LITERAL().getText());
-        return ctx.MINUS() != null ? -value : value;
+    private static long parseSignedInteger(final FrostlakeParser.SignedIntegerContext ctx, final String property) {
+        return WrittenInteger.longOfProperty((ctx.MINUS() != null ? "-" : "") + ctx.INTEGER_LITERAL().getText(),
+            property);
     }
 
 

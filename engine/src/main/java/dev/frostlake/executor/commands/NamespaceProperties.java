@@ -26,6 +26,7 @@ import dev.frostlake.parser.FrostlakeParser;
 
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.List;
@@ -51,6 +52,7 @@ final class NamespaceProperties {
         ParameterLevels.CLASSIFICATION_PROFILE, "OBJECT_VISIBILITY"));
 
     private final List<FrostlakeParser.CommentClauseContext> comments = new ArrayList<>();
+    private boolean commentCleared;
     private final List<FrostlakeParser.TagListContext> tags = new ArrayList<>();
     private final Map<String, String> parameters = new LinkedHashMap<>();
     private String retention;
@@ -90,6 +92,8 @@ final class NamespaceProperties {
     }
 
     /** Whether a CREATE of the kind takes a property no parameter list holds. */
+    private static final String COMMENT = "COMMENT";
+
     private static boolean createOnly(final String key, final String kind) {
         return ("SCHEMA".equals(kind) ? SCHEMA_CREATE_ONLY : DATABASE_CREATE_ONLY).contains(key);
     }
@@ -108,7 +112,7 @@ final class NamespaceProperties {
                 ? ParameterRegistry.isSchemaParameter(key) || ContainerParameterCatalog.isSchemaParameter(key)
                 : ParameterRegistry.isDatabaseParameter(key) || ContainerParameterCatalog.isDatabaseParameter(key);
             taken.add(Boolean.valueOf("DATA_RETENTION_TIME_IN_DAYS".equals(key) || createOnly(key, kind)
-                || levelParameter));
+                || levelParameter || "SCHEMA".equals(kind) && COMMENT.equals(key)));
         }
         ParameterLevels.judgeCreate(names, taken, kind);
     }
@@ -118,12 +122,25 @@ final class NamespaceProperties {
             retention = (property.MINUS() != null ? "-" : "") + property.INTEGER_LITERAL().getText();
         } else if (property.commentClause() != null) {
             comments.add(property.commentClause());
+            commentCleared = false;
+        } else if (property.COMMENT() != null) {
+            // COMMENT = NULL, which sets none.
+            commentCleared = true;
+        } else if (property.DATA_RETENTION_TIME_IN_DAYS() != null) {
+            // DATA_RETENTION_TIME_IN_DAYS = NULL, which sets none; a later one takes an earlier one's value away.
+            retention = null;
         } else if (property.tagList() != null) {
             tags.add(property.tagList());
         } else if (property.optionKey() != null) {
             final String raw = property.optionKey().getText();
             final String key = ParameterRegistry.canonical(raw);
-            if ("DATA_RETENTION_TIME_IN_DAYS".equals(key)) {
+            if (property.NULL() != null && ("DATA_RETENTION_TIME_IN_DAYS".equals(key)
+                    || "DEFAULT_DDL_COLLATION".equals(key))) {
+                // Left unset (live-verified on a schema).
+                return;
+            }
+            // A schema's COMMENT of no text is a value the parameter does not take: COMMENT=TRUE (live-verified).
+            if ("DATA_RETENTION_TIME_IN_DAYS".equals(key) || "SCHEMA".equals(kind) && COMMENT.equals(key)) {
                 throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
                     property.copyOptionValue().getText(), key));
             }
@@ -132,6 +149,10 @@ final class NamespaceProperties {
                 : ParameterRegistry.isDatabaseParameter(key) || ContainerParameterCatalog.isDatabaseParameter(key);
             if (!known && !createOnly(key, kind)) {
                 throw ParameterRegistry.invalidProperty(ParameterRegistry.spell(raw), kind);
+            }
+            if (property.NULL() != null) {
+                throw new RuntimeException(SqlCompilationError.invalidValueForParameter(property.NULL().getText(),
+                    key));
             }
             ParameterLevels.refuseClassificationProfile(key, property.copyOptionValue());
             parameters.put(key, render(property.copyOptionValue()));
@@ -143,9 +164,17 @@ final class NamespaceProperties {
         return retention;
     }
 
-    /** The comment clauses, in the order written. */
+    /**
+     * The comment clause that counts: the last COMMENT written, which a COMMENT of NULL written after it takes away
+     * (live-verified). Two COMMENTs are two only in two spellings; one written twice is refused beforehand.
+     *
+     * @return the counting clause alone, or none
+     */
     List<FrostlakeParser.CommentClauseContext> comments() {
-        return comments;
+        if (commentCleared || comments.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return Collections.singletonList(comments.get(comments.size() - 1));
     }
 
     /** The inline tag lists, in the order written. */

@@ -68,6 +68,12 @@ public class AsyncJobOrderTest {
             EXECUTE IMMEDIATE $$ DECLARE r RESULTSET; BEGIN r := ASYNC (INSERT INTO jobs VALUES (70)); \
             RETURN (SELECT COUNT(*) FROM jobs WHERE n = 70) || ' before'; END; $$"""));
         assertEquals("0:", rows());
+        // The jobs ended with their blocks: a later block's AWAIT ALL has none of them to wait for.
+        assertEquals("none left", answer("EXECUTE IMMEDIATE $$ BEGIN AWAIT ALL; RETURN 'none left'; END; $$"));
+        assertEquals("0:", rows());
+        assertEquals("not awaited", answer("BEGIN ASYNC (INSERT INTO jobs VALUES (9)); RETURN 'not awaited'; END"));
+        assertEquals("none left", answer("BEGIN AWAIT ALL; RETURN 'none left'; END"));
+        assertEquals("0:", rows());
     }
 
     @Test
@@ -98,5 +104,19 @@ public class AsyncJobOrderTest {
         assertEquals("6", answer("""
             EXECUTE IMMEDIATE $$ BEGIN ASYNC (INSERT INTO jobs VALUES (6)); CALL leaves_a_job(); AWAIT ALL; \
             RETURN (SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM jobs); END; $$"""));
+    }
+
+    @Test
+    public void aBodysAwaitAllRunsNoJobOfItsCaller() {
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE awaits_its_own() RETURNS VARCHAR LANGUAGE SQL AS $$
+            BEGIN ASYNC (INSERT INTO jobs VALUES (31)); AWAIT ALL;
+            RETURN (SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM jobs); END; $$""");
+        // The caller's job is not the procedure's to await, and runs once, at the caller's own AWAIT ALL.
+        assertEquals("31 then 30,31", answer("""
+            EXECUTE IMMEDIATE $$ DECLARE inside VARCHAR; BEGIN ASYNC (INSERT INTO jobs VALUES (30)); \
+            CALL awaits_its_own() INTO :inside; AWAIT ALL; \
+            RETURN inside || ' then ' || (SELECT LISTAGG(n, ',') WITHIN GROUP (ORDER BY n) FROM jobs); END; $$"""));
+        assertEquals("2:30,31", rows());
     }
 }

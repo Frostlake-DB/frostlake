@@ -334,16 +334,19 @@ public class ShowRoutineModifiersTest extends BaseDatabaseTest {
      */
     @Test
     public void builtinAndUserCannotBeCombined() {
-        for (final String sql : new String[]{
-            "SHOW BUILTIN USER FUNCTIONS", "SHOW USER BUILTIN FUNCTIONS",
-            "SHOW BUILTIN USER PROCEDURES", "SHOW USER BUILTIN PROCEDURES",
-            "SHOW TERSE USER BUILTIN PROCEDURES"}) {
-            assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(sql);
-                }
-            }, sql + " must be rejected, as a real account rejects it");
+        for (final String[] refusal : new String[][]{
+            {"SHOW BUILTIN USER FUNCTIONS", "13 unexpected 'USER'"},
+            {"SHOW USER BUILTIN FUNCTIONS", "10 unexpected 'BUILTIN'"},
+            {"SHOW BUILTIN USER PROCEDURES", "13 unexpected 'USER'"},
+            {"SHOW USER BUILTIN PROCEDURES", "10 unexpected 'BUILTIN'"},
+            {"SHOW TERSE USER BUILTIN PROCEDURES", "16 unexpected 'BUILTIN'"}}) {
+            assertEquals("SQL compilation error:\nsyntax error line 1 at position " + refusal[1] + ".",
+                assertThrows(RuntimeException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        engine.executeQuery(refusal[0]);
+                    }
+                }, refusal[0] + " must be rejected, as a real account rejects it").getMessage());
         }
     }
 
@@ -354,15 +357,18 @@ public class ShowRoutineModifiersTest extends BaseDatabaseTest {
      */
     @Test
     public void terseMustPrecedeUserAndBuiltin() {
-        for (final String sql : new String[]{
-            "SHOW USER TERSE FUNCTIONS", "SHOW BUILTIN TERSE FUNCTIONS",
-            "SHOW USER TERSE PROCEDURES", "SHOW BUILTIN TERSE PROCEDURES"}) {
-            assertThrows(RuntimeException.class, new Executable() {
-                @Override
-                public void execute() {
-                    engine.executeQuery(sql);
-                }
-            }, sql + " must be rejected, as a real account rejects it");
+        for (final String[] refusal : new String[][]{
+            {"SHOW USER TERSE FUNCTIONS", "10 unexpected 'TERSE'"},
+            {"SHOW BUILTIN TERSE FUNCTIONS", "13 unexpected 'TERSE'"},
+            {"SHOW USER TERSE PROCEDURES", "10 unexpected 'TERSE'"},
+            {"SHOW BUILTIN TERSE PROCEDURES", "13 unexpected 'TERSE'"}}) {
+            assertEquals("SQL compilation error:\nsyntax error line 1 at position " + refusal[1] + ".",
+                assertThrows(RuntimeException.class, new Executable() {
+                    @Override
+                    public void execute() {
+                        engine.executeQuery(refusal[0]);
+                    }
+                }, refusal[0] + " must be rejected, as a real account rejects it").getMessage());
         }
     }
 }

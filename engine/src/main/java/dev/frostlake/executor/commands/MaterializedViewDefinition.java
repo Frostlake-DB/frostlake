@@ -19,6 +19,7 @@ package dev.frostlake.executor.commands;
 import dev.frostlake.executor.ExpressionEvaluator;
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.PivotChain;
 import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SelectItemAccessors;
 import dev.frostlake.executor.SqlCompilationError;
@@ -65,7 +66,9 @@ import java.util.Set;
  * keeps among the columns it does not unpivot. A star over an UNPIVOT therefore selects it: as the view's whole select
  * list it is refused as a column name a materialized view may not have, and anywhere else (beside another item, in a
  * branch of a set operation, or through a derived table or CTE that a star reads) as a duplicate column
- * (live-verified).
+ * (live-verified). The definition compiles before either refusal: a type conflict in the UNPIVOT, a column list that
+ * leaves the hidden column out and branches of different widths, the hidden column counted, are refused first (see
+ * {@link #refuseHiddenColumn}).
  */
 final class MaterializedViewDefinition {
 
@@ -101,6 +104,8 @@ final class MaterializedViewDefinition {
     private final Set<String> joinTypes = new LinkedHashSet<>();
     private int relationsWithoutTable;
     private boolean unreadSource;
+    /** Whether the view reads an interactive table that refreshes itself. */
+    private boolean refreshingRead;
     private boolean inSubquery;
     private Token subquery;
     private Token timeTravel;
@@ -116,6 +121,10 @@ final class MaterializedViewDefinition {
     private boolean partitionColumnSelected;
     /** Whether a star selects that column where it meets another copy of it. */
     private boolean partitionColumnDuplicated;
+    /** The branches of the view's set operation whose star selects that column. */
+    private final Set<Integer> hiddenColumnBranches = new HashSet<>();
+    /** Whether an UNPIVOT reads what a PIVOT aggregated. */
+    private boolean aggregatedUnpivot;
 
     /** The one table the view reads, and the name its columns are spelled under. */
     private Table table;
@@ -167,6 +176,9 @@ final class MaterializedViewDefinition {
             if (schema.hasMaterializedView(name)) {
                 // A materialized view is read together with the table it keeps.
                 sources++;
+            } else if (create.INTERACTIVE() != null && InteractiveDynamicTables.holds(schema, name)) {
+                // An interactive table that refreshes itself holds rows of its own, as a table does.
+                refreshingRead = true;
             } else if (schema.hasViewExact(name) || schema.hasDynamicTable(name)) {
                 if (viewRead == null) {
                     viewRead = name;
@@ -195,11 +207,18 @@ final class MaterializedViewDefinition {
             refuse(SqlCompilationError.at(0, -1, DEFINITION + "Join types [" + String.join(", ", joinTypes)
                 + "] not allowed in view definition."));
         }
+        if (refreshingRead) {
+            // Its query was judged when the interactive table was made, and its columns are the compilation's to find.
+            return;
+        }
         if (viewRead != null) {
             refuse(at(viewReadAt, DEFINITION + "'" + SqlIdentifiers.spellCanonical(viewRead) + "' should be a table."));
         }
         if (partitionColumnDuplicated) {
-            refuse(SqlCompilationError.of("duplicate column name '" + PARTITION_COLUMN + "'"));
+            return;
+        }
+        if (aggregatedUnpivot) {
+            refuse(at(create.objectName().getStart(), DEFINITION + "Aggregation/Distinct inside an unpivot."));
         }
         if (timeTravel != null) {
             final int[] place = LeadingCommentOffset.rebase(timeTravel.getLine(), timeTravel.getCharPositionInLine());
@@ -234,8 +253,7 @@ final class MaterializedViewDefinition {
         }
         if (partitionColumnSelected) {
             refuseGroupingSet();
-            refuse(SqlCompilationError.of("'" + PARTITION_COLUMN
-                + "' cannot be used as a column name for materialized views."));
+            return;
         }
         refuseNotDeterministic();
         refuseGroupingSet();
@@ -245,6 +263,39 @@ final class MaterializedViewDefinition {
             refuseUnselectedKeys(block);
         }
         refuseUnsupportedAggregates();
+    }
+
+    /** Whether a star selects the hidden partition column, which refuses the view once its query has compiled. */
+    boolean selectsHiddenColumn() {
+        return partitionColumnSelected || partitionColumnDuplicated;
+    }
+
+    /**
+     * Refuses a view whose star selects the hidden partition column, its query having compiled: for a column list that
+     * is not one column longer than what the query answers, for branches of a set operation of different widths, and
+     * otherwise for the column's name.
+     *
+     * @param declared the number of columns the view's own list names, or -1 where it writes none
+     * @param widths   the number of columns of each branch of the query, the hidden one left out
+     */
+    void refuseHiddenColumn(final int declared, final List<Integer> widths) {
+        if (partitionColumnSelected) {
+            if (declared >= 0 && declared != widths.get(0) + 1) {
+                refuse(SqlCompilationError.of("Invalid column definition list"));
+            }
+            refuse(SqlCompilationError.of("'" + PARTITION_COLUMN
+                + "' cannot be used as a column name for materialized views."));
+        }
+        int expected = -1;
+        for (int i = 0; i < widths.size() && widths.size() > 1; i++) {
+            final int width = widths.get(i) + (hiddenColumnBranches.contains(i) ? 1 : 0);
+            if (expected >= 0 && width != expected) {
+                refuse(SqlCompilationError.of("invalid number of result columns for set operator input branches, "
+                    + "expected " + expected + ", got " + width + " in branch " + (i + 1)));
+            }
+            expected = width;
+        }
+        refuse(SqlCompilationError.of("duplicate column name '" + PARTITION_COLUMN + "'"));
     }
 
     private void refuseGroupByAll() {
@@ -289,10 +340,11 @@ final class MaterializedViewDefinition {
     private void readUnpivotStars(final FrostlakeParser.SelectStatementContext select) {
         final List<FrostlakeParser.SelectOperandContext> operands = select.selectOperand();
         if (operands.size() > 1) {
-            for (final FrostlakeParser.SelectOperandContext operand : operands) {
-                final FrostlakeParser.SelectClauseContext block = operand.selectClause();
+            for (int i = 0; i < operands.size(); i++) {
+                final FrostlakeParser.SelectClauseContext block = operands.get(i).selectClause();
                 if (block != null && (starOverUnpivot(block) || starOverUnpivotStar(block, select))) {
                     partitionColumnDuplicated = true;
+                    hiddenColumnBranches.add(i);
                 }
             }
             return;
@@ -413,6 +465,8 @@ final class MaterializedViewDefinition {
             readBlock((FrostlakeParser.SelectClauseContext) node);
         } else if (node instanceof FrostlakeParser.TableExpressionContext) {
             readJoins((FrostlakeParser.TableExpressionContext) node);
+        } else if (node instanceof FrostlakeParser.TableReferenceContext) {
+            aggregatedUnpivot |= PivotChain.unpivotsAPivot((FrostlakeParser.TableReferenceContext) node);
         } else if (node instanceof FrostlakeParser.TableSourceContext) {
             readSource((FrostlakeParser.TableSourceContext) node);
         } else if (node instanceof FrostlakeParser.InSubqueryExprContext

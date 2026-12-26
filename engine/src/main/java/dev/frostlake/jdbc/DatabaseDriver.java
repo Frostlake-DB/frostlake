@@ -16,8 +16,10 @@
 
 package dev.frostlake.jdbc;
 
+import dev.frostlake.BuildInfo;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.persistence.DataDirectory;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -25,8 +27,6 @@ import java.io.File;
 import java.io.IOException;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
 import java.sql.Connection;
 import java.sql.Driver;
 import java.sql.DriverManager;
@@ -34,7 +34,10 @@ import java.sql.DriverPropertyInfo;
 import java.sql.SQLException;
 import java.sql.SQLFeatureNotSupportedException;
 import java.sql.Statement;
+import java.util.ArrayList;
+import java.util.Collections;
 import java.util.HashMap;
+import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Properties;
@@ -65,12 +68,12 @@ public class DatabaseDriver implements Driver {
     // snapshot-only persistence (autosave + save-on-close; a hard kill can lose the last interval). ?venv=
     // (URL-encoded path) pins python.venv for the rt-py runtime, replacing an ambient frostlake.properties.
     private static final String FILE_PREFIX = "jdbc:frostlake:file:";
-    private static final Map<String, DatabaseEngine> FILE_ENGINES = new HashMap<>();
-    private static final Map<String, Thread> FILE_SHUTDOWN_HOOKS = new HashMap<>();
-    /** The OS lock held on each open data directory, released when its engine closes. */
-    private static final Map<String, DataDirectoryLock> FILE_LOCKS = new HashMap<>();
-    private static final int MAJOR_VERSION = 1;
-    private static final int MINOR_VERSION = 0;
+    /**
+     * The data directories open in this JVM, by canonical path. The map's monitor guards the map alone: a directory's
+     * engine is opened and closed holding its own place's monitor (see {@link FileEngineSlot}), taken while the
+     * map's is not held, and the map's is taken inside it only to forget a place that is used up.
+     */
+    private static final Map<String, FileEngineSlot> FILE_ENGINES = new HashMap<>();
 
     // Register driver with DriverManager
     static {
@@ -168,6 +171,33 @@ public class DatabaseDriver implements Driver {
             }
             return engine;
         }
+    }
+
+    /**
+     * The engine registered under a direct name, created by a {@code jdbc:frostlake:direct:<name>} connection, by
+     * {@link #directEngine(String)} or by {@link #registerDirectEngine}; null when none is. Nothing is created.
+     *
+     * @param name the direct name, as the URL spells it after {@code direct:}
+     * @return the engine, or null
+     */
+    public static DatabaseEngine findDirectEngine(final String name) {
+        synchronized (DIRECT_ENGINES) {
+            return DIRECT_ENGINES.get(name.trim());
+        }
+    }
+
+    /**
+     * The names direct engines are registered under, sorted.
+     *
+     * @return the names
+     */
+    public static List<String> directEngineNames() {
+        final List<String> names;
+        synchronized (DIRECT_ENGINES) {
+            names = new ArrayList<String>(DIRECT_ENGINES.keySet());
+        }
+        Collections.sort(names);
+        return names;
     }
 
     /** Remove a registered direct engine; returns it (for shutdown) or null if the name is unknown. */
@@ -271,15 +301,8 @@ public class DatabaseDriver implements Driver {
             final String rawVenv = parseParameter(url, "venv");
             final String venv = rawVenv == null ? null : URLDecoder.decode(rawVenv, StandardCharsets.UTF_8);
 
-            DatabaseEngine engine;
-            synchronized (FILE_ENGINES) {
-                engine = FILE_ENGINES.get(key);
-                if (engine == null) {
-                    engine = openFileEngine(key, "false".equalsIgnoreCase(parseParameter(url, "wal")),
-                        venv, identityOverrides(url));
-                    FILE_ENGINES.put(key, engine);
-                }
-            }
+            final DatabaseEngine engine = fileEngine(key, "false".equalsIgnoreCase(parseParameter(url, "wal")),
+                venv, identityOverrides(url));
 
             final DirectConnection connection = new DirectConnection(engine);
 
@@ -309,56 +332,78 @@ public class DatabaseDriver implements Driver {
     }
 
     /**
-     * Create the engine behind a data directory: take the directory lock, pin persistence to the directory
-     * (WAL by default, snapshot-only when {@code snapshotOnly}), and register a JVM shutdown hook so an
-     * abandoned engine still persists its final state and releases the lock at exit. Callers hold the
-     * {@code FILE_ENGINES} monitor.
+     * The engine behind a data directory, opened when the directory has none: connections asked for while it opens
+     * wait for it and share it, and one asked for while the directory's engine closes waits for the close and opens
+     * the directory anew. Other directories open and close meanwhile.
      */
-    private static DatabaseEngine openFileEngine(final String canonicalDir, final boolean snapshotOnly,
-                                                 final String venv, final Properties identity)
-            throws IOException {
-        final Path dir = Path.of(canonicalDir);
-        Files.createDirectories(dir);
-        final DataDirectoryLock directoryLock = DataDirectoryLock.acquire(dir);
+    private static DatabaseEngine fileEngine(final String canonicalDir, final boolean snapshotOnly,
+                                             final String venv, final Properties identity) throws IOException {
+        while (true) {
+            final FileEngineSlot slot;
+            synchronized (FILE_ENGINES) {
+                FileEngineSlot held = FILE_ENGINES.get(canonicalDir);
+                if (held == null) {
+                    held = new FileEngineSlot();
+                    FILE_ENGINES.put(canonicalDir, held);
+                }
+                slot = held;
+            }
+            synchronized (slot) {
+                if (slot.isClosed()) {
+                    // Closed, or not opened, while this connection waited for it: the directory's next place.
+                    continue;
+                }
+                if (slot.engine() == null) {
+                    try {
+                        openFileEngine(slot, canonicalDir, snapshotOnly, venv, identity);
+                    } finally {
+                        if (slot.engine() == null) {
+                            forget(canonicalDir, slot);
+                        }
+                    }
+                }
+                return slot.engine();
+            }
+        }
+    }
 
+    /** A place is used up: the directory's next connection takes a new one. Callers hold the place's monitor. */
+    private static void forget(final String canonicalDir, final FileEngineSlot slot) {
+        slot.close();
+        synchronized (FILE_ENGINES) {
+            if (FILE_ENGINES.get(canonicalDir) == slot) {
+                FILE_ENGINES.remove(canonicalDir);
+            }
+        }
+    }
+
+    /**
+     * Create the engine behind a data directory, configured as every data directory is (see {@link DataDirectory}:
+     * WAL by default, snapshot-only when {@code snapshotOnly}), and register a JVM shutdown hook so an
+     * abandoned engine still persists its final state and releases the lock at exit. Callers hold the
+     * place's monitor.
+     */
+    private static void openFileEngine(final FileEngineSlot slot, final String canonicalDir,
+                                       final boolean snapshotOnly, final String venv, final Properties identity)
+            throws IOException {
         final Properties overrides = new Properties();
         overrides.putAll(identity);
-        overrides.setProperty(EngineConfig.PROP_PERSISTENCE_DIRECTORY, canonicalDir);
-        overrides.setProperty(EngineConfig.PROP_DURABILITY_WAL_FILE, canonicalDir + File.separator + "wal.log");
+        overrides.putAll(DataDirectory.settings(canonicalDir, snapshotOnly));
         if (venv != null && !venv.isEmpty()) {
             overrides.setProperty(EngineConfig.PROP_PYTHON_VENV, venv);
         }
-        if (snapshotOnly) {
-            overrides.setProperty(EngineConfig.PROP_PERSISTENCE_ENABLED, "true");
-            overrides.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "false");
-        } else {
-            // WAL mode: the log is the authoritative restore path (snapshot persistence stays off — the
-            // engine ignores it under WAL anyway). Periodic checkpoints bound the log and recovery time.
-            overrides.setProperty(EngineConfig.PROP_PERSISTENCE_ENABLED, "false");
-            overrides.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true");
-            overrides.setProperty(EngineConfig.PROP_DURABILITY_CHECKPOINT_INTERVAL, "500");
-        }
-
-        final DatabaseEngine engine;
-        try {
-            engine = new DatabaseEngine(new EngineConfig(overrides));
-        } catch (final RuntimeException e) {
-            directoryLock.release();
-            throw e;
-        }
+        // The engine takes the directory's lock as it starts and lets it go as it shuts down, or where it cannot start.
+        final DatabaseEngine engine = new DatabaseEngine(new EngineConfig(overrides));
 
         final DatabaseEngine opened = engine;
         final Thread hook = new Thread(new Runnable() {
             @Override
             public void run() {
                 opened.shutdown();
-                directoryLock.release();
             }
         }, "frostlake-file-engine-shutdown");
         Runtime.getRuntime().addShutdownHook(hook);
-        FILE_SHUTDOWN_HOOKS.put(canonicalDir, hook);
-        FILE_LOCKS.put(canonicalDir, directoryLock);
-        return engine;
+        slot.opened(engine, hook);
     }
 
     /**
@@ -366,29 +411,34 @@ public class DatabaseDriver implements Driver {
      * the directory lock and forget the engine, so a later connection re-opens the directory (restoring the
      * state) fresh. Returns the closed engine, or null if the directory has no open engine. This is the
      * in-JVM equivalent of the exit-time shutdown hook, for embedders that want to release a data directory
-     * without exiting.
+     * without exiting. A connection asked for while the engine closes waits until the directory is free; a
+     * statement a connection of the closed engine sends is refused.
      */
     public static DatabaseEngine closeFileEngine(final String dataDir) throws IOException {
         final String key = new File(dataDir).getCanonicalPath();
-        final DatabaseEngine engine;
-        final Thread hook;
-        final DataDirectoryLock directoryLock;
+        final FileEngineSlot slot;
         synchronized (FILE_ENGINES) {
-            engine = FILE_ENGINES.remove(key);
-            hook = FILE_SHUTDOWN_HOOKS.remove(key);
-            directoryLock = FILE_LOCKS.remove(key);
+            slot = FILE_ENGINES.get(key);
         }
-        if (engine == null) {
+        if (slot == null) {
             return null;
         }
-        if (hook != null) {
-            Runtime.getRuntime().removeShutdownHook(hook);
+        synchronized (slot) {
+            final DatabaseEngine engine = slot.engine();
+            if (slot.isClosed() || engine == null) {
+                return null;
+            }
+            if (slot.shutdownHook() != null) {
+                Runtime.getRuntime().removeShutdownHook(slot.shutdownHook());
+            }
+            try {
+                engine.shutdown();
+            } finally {
+                // Whatever the shutdown met, the directory is free and its next connection opens it anew.
+                forget(key, slot);
+            }
+            return engine;
         }
-        engine.shutdown();
-        if (directoryLock != null) {
-            directoryLock.release();
-        }
-        return engine;
     }
 
     @Override
@@ -412,12 +462,12 @@ public class DatabaseDriver implements Driver {
 
     @Override
     public int getMajorVersion() {
-        return MAJOR_VERSION;
+        return BuildInfo.versionPart(BuildInfo.version(), 0);
     }
 
     @Override
     public int getMinorVersion() {
-        return MINOR_VERSION;
+        return BuildInfo.versionPart(BuildInfo.version(), 1);
     }
 
     @Override

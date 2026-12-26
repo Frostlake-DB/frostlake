@@ -41,6 +41,7 @@ import java.util.UUID;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -185,6 +186,21 @@ public class FrostlakeHttpTransportTest {
         }
     }
 
+    @Test
+    public void aHostNoEngineIsRegisteredUnderIsRefusedAtLogin() {
+        final String name = unregisteredName("fl");
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
+            @Override
+            public void execute() throws SQLException {
+                DriverManager.getConnection("jdbc:snowflake://" + name + OPTIONS + "&httpTransport=frostlake",
+                    credentials()).close();
+            }
+        });
+        assertTrue(refused.getMessage().contains("No Frostlake engine is registered under the name '" + name + "'"),
+            refused.getMessage());
+        assertNull(DatabaseDriver.findDirectEngine(name), "the transport creates no engine");
+    }
+
     private static List<String> row(final String name, final String options, final String select)
             throws SQLException {
         final List<String> values = new ArrayList<String>();
@@ -204,8 +220,18 @@ public class FrostlakeHttpTransportTest {
         return directName("fl");
     }
 
-    /** A direct engine's name that is also a host name: letters and digits, a letter first. */
+    /**
+     * A direct engine's name that is also a host name: letters and digits, a letter first. Its engine is registered,
+     * as a {@code jdbc:frostlake:direct} connection registers it; the transport creates none.
+     */
     private String directName(final String prefix) {
+        final String name = unregisteredName(prefix);
+        DatabaseDriver.directEngine(name);
+        return name;
+    }
+
+    /** A host name no direct engine is registered under. */
+    private String unregisteredName(final String prefix) {
         final String name = prefix + UUID.randomUUID().toString().replace("-", "");
         directNames.add(name);
         return name;

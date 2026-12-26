@@ -115,7 +115,8 @@ public class OwnershipTransferHolderKindsTest {
         engine.execute("GRANT OWNERSHIP ON TABLE t TO ROLE o REVOKE CURRENT GRANTS");
         assertEquals("[OWNERSHIP ROLE O O]", grants().toString());
         asReader();
-        refusal("SELECT * FROM t");
+        assertEquals("SQL compilation error:\nObject 'T' does not exist or not authorized. Your primary role R or one of"
+            + " your secondary roles must have at least one privilege granted on TABLE T.", refusal("SELECT * FROM t"));
     }
 
     @Test

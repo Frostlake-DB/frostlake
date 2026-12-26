@@ -50,7 +50,7 @@
     {"name": "a-bare-parameter-in-a-procedure-body-is-rejected", "steps": [
       {"sql": "CREATE TABLE call_log (v VARCHAR)"},
       {"sql": "CREATE OR REPLACE PROCEDURE log_bare(v VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN INSERT INTO call_log VALUES (v); RETURN 'logged'; END $$"},
-      {"sql": "CALL log_bare('x')", "expect": {"error": {}}},
+      {"sql": "CALL log_bare('x')", "expect": {"error": {"messageContains": "invalid identifier 'V'"}}},
       {"sql": "SELECT COUNT(*) FROM call_log", "expect": {"value": 0}}
     ]}
   ]

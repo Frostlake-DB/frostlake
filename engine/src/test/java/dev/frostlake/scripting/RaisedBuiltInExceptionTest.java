@@ -30,9 +30,9 @@ public class RaisedBuiltInExceptionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void raisedCaughtAndUncaught() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "statement -20000 P0001",
@@ -100,9 +100,9 @@ public class RaisedBuiltInExceptionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void codesHandlersAndNames() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "-20000",
@@ -171,9 +171,9 @@ public class RaisedBuiltInExceptionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void inAProcedure() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "Function PQ successfully created.",
@@ -204,9 +204,9 @@ public class RaisedBuiltInExceptionTest extends MeasuredCellsTestSupport {
 
     @Test
     public void inAFunctionsBody() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "Drop statement executed successfully (F already dropped).",

@@ -26,7 +26,8 @@ import org.junit.jupiter.api.Test;
  * masks every column of a policy's type; a policy attached to the column itself wins over the tag's, a column the
  * tags reaching it give two policies is refused when it is read, a conditional policy reads its further arguments
  * from the columns named as its parameters, and a tag carrying a policy, or a policy a tag carries, is not dropped.
- * POLICY_REFERENCES lists a policy a tag gives a column with the tag.
+ * POLICY_REFERENCES lists a policy a tag gives a column with the tag. A stream's METADATA$ACTION, METADATA$ISUPDATE
+ * and METADATA$ROW_ID are no columns of the table, and a tag on the table or its schema masks none of them.
  */
 public class TagBasedMaskingTest extends MeasuredCellsTestSupport {
 
@@ -156,5 +157,28 @@ public class TagBasedMaskingTest extends MeasuredCellsTestSupport {
             "SELECT flag, f FROM t ORDER BY flag");
         engine.execute("ALTER TAG tc UNSET MASKING POLICY cm");
         engine.execute("DROP TAG tc");
+    }
+
+    @Test
+    public void aStreamsMetadataColumnsAreNotMaskedByTags() {
+        engine.execute("CREATE TABLE t77 (id INT, name STRING, flag BOOLEAN)");
+        engine.execute("ALTER TABLE t77 SET CHANGE_TRACKING = TRUE");
+        engine.execute("CREATE STREAM s77 ON TABLE t77");
+        engine.execute("INSERT INTO t77 VALUES (1, 'a', TRUE)");
+        engine.execute("CREATE TAG tg77");
+        engine.execute("CREATE MASKING POLICY mp77s AS (v STRING) RETURNS STRING -> '***'");
+        engine.execute("CREATE MASKING POLICY mp77b AS (v BOOLEAN) RETURNS BOOLEAN -> NULL");
+        engine.execute("CREATE MASKING POLICY mp77n AS (v NUMBER) RETURNS NUMBER -> -1");
+        engine.execute("ALTER TAG tg77 SET MASKING POLICY mp77s, MASKING POLICY mp77b, MASKING POLICY mp77n");
+        engine.execute("ALTER SCHEMA test_schema SET TAG tg77 = 'x'");
+        assertAnswer("-1|***|null|INSERT|false|40",
+            "SELECT id, name, flag, METADATA$ACTION, METADATA$ISUPDATE, LENGTH(METADATA$ROW_ID) FROM s77");
+        assertAnswer("1",
+            "SELECT COUNT(*) FROM s77 WHERE METADATA$ACTION = 'INSERT'");
+        engine.execute("ALTER SCHEMA test_schema UNSET TAG tg77");
+        engine.execute("ALTER TABLE t77 SET TAG tg77 = 'y'");
+        assertAnswer("-1|***|null|INSERT|false|40",
+            "SELECT id, name, flag, METADATA$ACTION, METADATA$ISUPDATE, LENGTH(METADATA$ROW_ID) FROM s77");
+        engine.execute("ALTER TABLE t77 UNSET TAG tg77");
     }
 }

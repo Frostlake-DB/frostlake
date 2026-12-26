@@ -34,8 +34,11 @@ import dev.frostlake.executor.FunctionBodyCompileError;
 import dev.frostlake.executor.InferredInitialiserCalls;
 import dev.frostlake.executor.InfiniteBindRefusal;
 import dev.frostlake.executor.LeadingCommentOffset;
+import dev.frostlake.executor.MemoryMark;
 import dev.frostlake.executor.ProceduralExecutor;
 import dev.frostlake.executor.QueryExecutor;
+import dev.frostlake.executor.QueryMemory;
+import dev.frostlake.executor.QueryTextAnswers;
 import dev.frostlake.executor.RowSourceBinds;
 import dev.frostlake.executor.SQLCommandVisitor;
 import dev.frostlake.executor.ScriptedErrorPlace;
@@ -53,6 +56,7 @@ import dev.frostlake.executor.procedural.BuiltInExceptions;
 import dev.frostlake.executor.procedural.CalledProcedureFailure;
 import dev.frostlake.executor.procedural.ProceduralException;
 import dev.frostlake.executor.procedural.UserDefinedException;
+import dev.frostlake.executor.udf.UdfRuntimes;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.parser.FrostlakeParser;
@@ -60,13 +64,11 @@ import dev.frostlake.storage.ResultSet;
 import dev.frostlake.transaction.TransactionManager;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.DataType;
-import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringResultWidths;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
 
 import org.antlr.v4.runtime.CharStream;
-import org.antlr.v4.runtime.ParserRuleContext;
 import org.antlr.v4.runtime.Token;
 import org.antlr.v4.runtime.misc.Interval;
 import org.slf4j.Logger;
@@ -77,7 +79,6 @@ import java.util.ArrayList;
 import java.util.Deque;
 import java.util.HashMap;
 import java.util.HashSet;
-import java.util.IdentityHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -101,14 +102,11 @@ public class BeginEndBlockHandler implements CommandHandler {
     private static final String INVALID_IDENTIFIER = "invalid identifier '";
 
     /** The type a FOR loop's counter is compiled with. */
-    private static final DataType COUNTER_TYPE = new NumericType("NUMBER", 9, 0);
+    private static final DataType COUNTER_TYPE = BlockExpressionTypes.SUPPLIED_COUNT;
 
     private final Catalog catalog;
     private final QueryExecutor queryExecutor;
     private final SQLCommandVisitor visitor;
-
-    /** Per statement list, the results of the flow chain stages it has run so far (see BlockFlowChains). */
-    private final Map<ParserRuleContext, List<ResultSet>> runningChains = new IdentityHashMap<>();
 
     public BeginEndBlockHandler(final Catalog catalog, final QueryExecutor queryExecutor,
                                 final SQLCommandVisitor visitor) {
@@ -199,6 +197,7 @@ public class BeginEndBlockHandler implements CommandHandler {
                     return;
                 }
                 BlockExpressionTypes.judgeCompiled(initialiser, declaredSoFar, queryExecutor);
+                BlockExpressionTypes.requireNamedCalls(initialiser, declaredSoFar, queryExecutor);
                 // A bind written alone hands on its variable's type.
                 final FrostlakeParser.VariableNameContext bound = bindWrittenAlone(initialiser);
                 DataType inferred;
@@ -338,17 +337,19 @@ public class BeginEndBlockHandler implements CommandHandler {
         // A block compiles whole: a function it calls that cannot use its secrets is refused before it runs.
         CalledRoutineSecrets.require(ctx, queryExecutor);
         final TransactionManager transactions = queryExecutor.getTransactionManager();
-        transactions.enterScope();
-        final int level = transactions.scopeDepth();
+        // The level the scope is entered at is told before it is entered, and it is entered where leaving it is
+        // certain: an Error raised as the count rises leaves it raised for none of the thread's later bodies.
+        final int level = transactions.scopeDepth() + 1;
         Object answer = null;
         RuntimeException failure = null;
         boolean leftOpen = false;
         try {
+            transactions.enterScope();
             answer = run(ctx);
         } catch (final RuntimeException failed) {
             failure = failed;
         } finally {
-            leftOpen = transactions.exitScope();
+            leftOpen = transactions.exitScope(level);
         }
         if (CallDepth.endedAt(level)) {
             // A block past the depth bodies run to was ended where it issued a statement: that is what the
@@ -388,6 +389,7 @@ public class BeginEndBlockHandler implements CommandHandler {
         // A call, a window or a CREATE TABLE refused for its shape alone is refused while the block compiles, on a
         // branch that never runs too, so no handler of the block catches it (see BlockCompiledShapes).
         BlockCompiledShapes.require(ctx, queryExecutor);
+        BlockCompiledShapes.requireNamedPlaces(ctx, queryExecutor);
         // What a SHOW statement's shape rules out, and a DESCRIBE TAG, are refused while the block compiles too, ahead
         // of an unnamed bind and of the names (see ShowShapeCompiler).
         ShowShapeCompiler.requireShapes(ctx, new ShowCommandHandler(catalog, queryExecutor));
@@ -452,6 +454,31 @@ public class BeginEndBlockHandler implements CommandHandler {
         // block's refusal (see CompiledTagCalls).
         CompiledTagCalls.require(ctx, queryExecutor);
 
+        // The block is left whatever becomes of it. The counts of running blocks and of open variable scopes are put
+        // back to what they are here rather than counted down, so neither stays raised for the thread's later
+        // statements: not where an Error is raised between a count's rise and the statements that undo it, and not
+        // where one cut the leaving of this block or of one inside it short, the stack having run out as it unwound.
+        final int enclosingBlocks = proceduralExecutor().getBlockDepth();
+        final int enclosingScopes = proceduralExecutor().scopeDepth();
+        try {
+            return runEntered(ctx, enclosingBlocks);
+        } finally {
+            try {
+                proceduralExecutor().exitBlockTo(enclosingBlocks);
+            } finally {
+                proceduralExecutor().exitScopeTo(enclosingScopes);
+            }
+        }
+    }
+
+    /**
+     * Enters a block that compiled, runs it and leaves it.
+     *
+     * @param ctx             the block
+     * @param enclosingBlocks how many blocks were running before it
+     * @return what the block answers
+     */
+    private Object runEntered(final FrostlakeParser.BeginEndBlockContext ctx, final int enclosingBlocks) {
         // Enter a new scope for this block; also snapshot cursors so inner-declared
         // cursors are cleaned up when the block exits.
         proceduralExecutor().enterBlockScope();
@@ -476,7 +503,12 @@ public class BeginEndBlockHandler implements CommandHandler {
         try {
             // Process DECLARE section if present
             if (ctx.declareSection() != null) {
-                visitor.visit(ctx.declareSection());
+                final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
+                try {
+                    visitor.visit(ctx.declareSection());
+                } finally {
+                    QueryTextAnswers.restore(outerAnswers);
+                }
             }
 
             // Check if there's an exception section
@@ -637,7 +669,7 @@ public class BeginEndBlockHandler implements CommandHandler {
                         && !(uncaught instanceof BlockExpressionTypeError) && !BodyPlacedError.isIn(uncaught)
                     ? ExpressionErrorPlace.placed(ctx, proceduralExecutor().getFailureLine(),
                         proceduralExecutor().getFailurePosition(), uncaught.getMessage(),
-                        proceduralExecutor().typesForJudging())
+                        proceduralExecutor().typesAtFailure())
                     : uncaught.getMessage();
                 final int[] failed = placedPastOpeningComments(ctx, proceduralExecutor().getFailureLine(),
                     proceduralExecutor().getFailurePosition());
@@ -646,10 +678,14 @@ public class BeginEndBlockHandler implements CommandHandler {
             }
             throw uncaught;
         } finally {
-            // Exit the scope and clean up cursors declared inside this block
-            proceduralExecutor().exitScope();
-            proceduralExecutor().restoreCursors(savedCursorNames);
-            proceduralExecutor().exitBlock();
+            // Exit the scope and clean up cursors declared inside this block. The block is left whatever that
+            // raises, and so are the blocks inside it that an Error kept from being left.
+            try {
+                proceduralExecutor().exitScope();
+                proceduralExecutor().restoreCursors(savedCursorNames);
+            } finally {
+                proceduralExecutor().exitBlockTo(enclosingBlocks);
+            }
             if (outermostBlock) {
                 proceduralExecutor().bindNamesByDeclarations(displacedBinding);
             }
@@ -742,6 +778,9 @@ public class BeginEndBlockHandler implements CommandHandler {
         final int raisedPosition = proceduralExecutor().getFailurePosition();
         final String raisedKind = proceduralExecutor().getFailureKind();
         proceduralExecutor().clearStatementFailure();
+        // An error of the handler's own ends the block it belongs to, a loop's in it too: no handler of this block
+        // takes it, and an enclosing block's takes it as this block's failure.
+        final List<ContinueHandler> running = proceduralExecutor().setAsideContinueHandlers();
         try {
             for (final FrostlakeParser.StatementContext stmtCtx : handlerCtx.statementList().statement()) {
                 StatementClock.advance();
@@ -766,6 +805,7 @@ public class BeginEndBlockHandler implements CommandHandler {
                 }
             }
         } finally {
+            proceduralExecutor().restoreContinueHandlers(running);
             proceduralExecutor().exitHandler();
             proceduralExecutor().exitCompound();
             proceduralExecutor().popHandledException();
@@ -788,23 +828,20 @@ public class BeginEndBlockHandler implements CommandHandler {
     }
 
     /**
-     * Undo a FAILED statement's buffered writes before its exception handler runs. With per-statement
-     * autocommit, a non-explicit active transaction holds at most the failed statement's own changes —
-     * rolling it back is Snowflake's statement-level rollback. An EXPLICIT (BEGIN-started) transaction
-     * is left open untouched, matching the top-level engine behavior.
-     */
-    /**
      * Runs one statement of the block, or of one of its exception handlers, and completes it. A child statement (see
      * {@link #isChildStatement}) takes its query ID, holding its result for RESULT_SCAN(LAST_QUERY_ID()), and its
      * QUERY_HISTORY row, a FAILED one when it fails (see {@code QueryExecutor.beginChildStatement}); a block running
      * as SQL the engine composed for itself (see {@code QueryExecutor.executeUnrecorded}) hands out none. A SQL
-     * statement of the block's own then sets the DML trio and ACTIVITY_COUNT, as a handler's statement never has, and
-     * any statement that took a query ID, itself or through what it ran, sets SQLID.
+     * statement then sets the DML trio and ACTIVITY_COUNT, a handler's as the block's own, and any statement that
+     * took a query ID, itself or through what it ran, sets SQLID.
      *
      * @param stmtCtx   the statement
      * @param inHandler whether it is a statement of an exception handler, which runs as written, unplaced
      */
     private void runStatement(final FrostlakeParser.StatementContext stmtCtx, final boolean inHandler) {
+        // Between two of the block's statements a language runtime takes back what it lent the last one and
+        // other statements wait for (see UdfRuntimes#betweenStatements).
+        UdfRuntimes.betweenStatements();
         if (issuesAStatement(stmtCtx)) {
             // What a body past the depth bodies run to may not do (see CallDepth).
             CallDepth.requireMayIssue(queryExecutor.getTransactionManager().scopeDepth());
@@ -819,8 +856,10 @@ public class BeginEndBlockHandler implements CommandHandler {
         // A stage of a flow chain reads the results of the stages before it (see BlockFlowChains).
         final List<ResultSet> outerStages = queryExecutor.getFlowChainResults();
         final List<ResultSet> stages = BlockFlowChains.followsAStage(stmtCtx)
-            ? runningChains.get(stmtCtx.getParent()) : null;
+            ? proceduralExecutor().runningFlowChains().get(stmtCtx.getParent()) : null;
         final Object stmtResult;
+        final QueryTextAnswers outerAnswers = QueryTextAnswers.begin();
+        final MemoryMark memory = QueryMemory.mark();
         try {
             if (bindsAsAStatement(stmtCtx)) {
                 InfiniteBindRefusal.requireFiniteBinds(stmtCtx, proceduralExecutor());
@@ -829,25 +868,34 @@ public class BeginEndBlockHandler implements CommandHandler {
                 queryExecutor.setFlowChainResults(stages);
             }
             stmtResult = inHandler ? visitor.visit(stmtCtx) : visitStatement(stmtCtx);
+            proceduralExecutor().endStatementMemory(memory);
             if (apart != null) {
                 apart.complete();
             }
         } catch (final RuntimeException failure) {
-            runningChains.remove(stmtCtx.getParent());
+            QueryMemory.failBlockStatement(memory);
+            proceduralExecutor().runningFlowChains().remove(stmtCtx.getParent());
             queryExecutor.failChildStatement(row, text, failure);
             throw failure;
         } finally {
+            QueryTextAnswers.restore(outerAnswers);
             queryExecutor.setFlowChainResults(outerStages);
             if (apart != null) {
                 queryExecutor.endApartRecording(apart, text, false);
             }
         }
+        // A SQL statement that answered no rows answered its status line, as it does sent on its own: RESULT_SCAN
+        // reads it under the statement's query ID, and a flow chain's next stage reads it as the stage's result.
+        final boolean plainSql = stmtCtx.proceduralStatement() == null;
+        final ResultSet status = stmtResult instanceof ResultSet
+            || !BlockFlowChains.feedsTheNext(stmtCtx) && (row == null || !plainSql) ? null
+            : queryExecutor.statusAnswer(stmtCtx);
         if (BlockFlowChains.feedsTheNext(stmtCtx)) {
             final List<ResultSet> kept = stages != null ? stages : new ArrayList<ResultSet>();
-            kept.add(stmtResult instanceof ResultSet ? (ResultSet) stmtResult : queryExecutor.statusAnswer(stmtCtx));
-            runningChains.put(stmtCtx.getParent(), kept);
+            kept.add(stmtResult instanceof ResultSet ? (ResultSet) stmtResult : status);
+            proceduralExecutor().runningFlowChains().put(stmtCtx.getParent(), kept);
         } else {
-            runningChains.remove(stmtCtx.getParent());
+            proceduralExecutor().runningFlowChains().remove(stmtCtx.getParent());
         }
         if (stmtResult instanceof ResultSet) {
             if (row != null) {
@@ -856,12 +904,10 @@ public class BeginEndBlockHandler implements CommandHandler {
                 // A scripting statement that answered a result set of its own still hands it out by query ID.
                 queryExecutor.getResultCache().cacheResult(text, (ResultSet) stmtResult);
             }
-            if (!inHandler) {
-                proceduralExecutor().recordSqlRowCount((ResultSet) stmtResult);
-            }
+            proceduralExecutor().recordSqlRowCount((ResultSet) stmtResult);
         } else {
-            queryExecutor.completeChildStatement(row, text, null);
-            if (!inHandler && stmtCtx.proceduralStatement() == null) {
+            queryExecutor.completeChildStatement(row, text, plainSql ? status : null);
+            if (plainSql) {
                 // A plain SQL statement (TRUNCATE, some DDL) that surfaced no result set still resets the DML
                 // trio and counts one status line.
                 proceduralExecutor().recordStatementWithoutResult();
@@ -904,9 +950,18 @@ public class BeginEndBlockHandler implements CommandHandler {
             || procedural.systemCallStatement() != null || procedural.executeImmediateStatement() != null;
     }
 
+    /**
+     * Undo a FAILED statement's buffered writes before its exception handler runs. With per-statement autocommit
+     * the active transaction holds at most the failed statement's own changes, and rolling it back is Snowflake's
+     * statement-level rollback. A transaction that outlives its statements — one a BEGIN opened, or the one a
+     * session with AUTOCOMMIT off holds — stays open: each DML statement that failed in it undid itself already
+     * (see StatementSavepoint), and what ran before stays. So does the transaction of a statement that is running
+     * the block as a part of itself, a function's body.
+     */
     private void rollbackFailedStatement() {
         final TransactionManager transactions = queryExecutor.getTransactionManager();
-        if (transactions.hasActiveTransaction() && !transactions.isExplicitTransaction()) {
+        if (transactions.hasActiveTransaction() && !transactions.isLastingTransaction()
+                && !transactions.inAtomicSection()) {
             transactions.rollback();
         }
     }

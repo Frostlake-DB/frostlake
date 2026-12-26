@@ -40,7 +40,7 @@ final class AddedColumns {
     /** Whether the table stored under this name holds a row. */
     static boolean holdsRows(final QueryExecutor executor, final String storageName) {
         final TableStorage storage = executor.getStorageEngine().getTableStorage(storageName);
-        return storage != null && !storage.scan().isEmpty();
+        return storage != null && storage.getRowCount() > 0;
     }
 
     /**

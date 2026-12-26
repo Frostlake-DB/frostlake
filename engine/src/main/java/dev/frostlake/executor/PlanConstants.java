@@ -49,7 +49,8 @@ interface PlanConstants {
 
     /**
      * @param call a call the plan writes
-     * @return the JavaScript function it calls, as the plan names it in place of the call, or null for any other call
+     * @return the JavaScript, Java or Python function it calls, as the plan names it in place of the call, or
+     *         null for any other call
      */
     ExternalFunctionCall external(FunctionCallExpression call);
 

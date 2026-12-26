@@ -37,7 +37,7 @@
     ]},
     {"name": "bare-null-binds-to-a-structured-parameter", "steps": [
       {"sql": "CREATE FUNCTION f_struct(o OBJECT(x VARCHAR)) RETURNS VARCHAR AS $$ o:x::VARCHAR $$"},
-      {"sql": "SELECT f_struct(NULL)", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT f_struct(NULL)", "expect": {"rows": [[null]]}}
     ]},
     {"name": "structured-column-binds-by-its-declared-type", "steps": [
       {"sql": "CREATE FUNCTION f_struct(o OBJECT(x VARCHAR)) RETURNS VARCHAR AS $$ o:x::VARCHAR $$"},

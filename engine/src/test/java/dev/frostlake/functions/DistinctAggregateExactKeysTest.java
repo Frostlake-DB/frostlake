@@ -122,13 +122,13 @@ public class DistinctAggregateExactKeysTest extends MeasuredCellsTestSupport {
                 "3",
                 "SELECT COUNT(DISTINCT id) FROM ids WHERE id > 9007199254740992");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ids");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS decs");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS sc");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS fl");
         }
     }
@@ -179,9 +179,9 @@ public class DistinctAggregateExactKeysTest extends MeasuredCellsTestSupport {
                 "1|0.01 ;; 2|0.07 ;; 5|0.07 ;; 5|0.07",
                 "SELECT x, SUM(DISTINCT n) OVER (PARTITION BY x > 1) AS s FROM ad ORDER BY x, s");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS av");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ad");
         }
     }

@@ -28,7 +28,7 @@ public class MaxAccumulator implements AggregateFunction.Accumulator {
     @SuppressWarnings("unchecked")
     public void accumulate(final Object value) {
         if (value != null && value instanceof Comparable) {
-            if (max == null || ValueComparisons.compareForExtreme(value, max) > 0) {
+            if (max == null || ValueComparisons.compareForRowExtreme(value, max) > 0) {
                 max = (Comparable) value;
             }
         }
@@ -37,16 +37,4 @@ public class MaxAccumulator implements AggregateFunction.Accumulator {
     @Override
     /** The value kept; a folded FLOAT in a VARIANT leaves the aggregate as a computed double (live-verified). */
     public Object getResult() { return FloatOriginNode.withoutOrigin(max); }
-
-    @Override
-    public void reset() { max = null; }
-
-    @Override
-    @SuppressWarnings("unchecked")
-    public void merge(final AggregateFunction.Accumulator other) {
-        final Comparable otherMax = ((MaxAccumulator) other).max;
-        if (otherMax != null && (max == null || ValueComparisons.compareForExtreme(otherMax, max) > 0)) {
-            max = otherMax;
-        }
-    }
 }

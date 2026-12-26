@@ -113,12 +113,13 @@ public class ImplicitLateralTableFunctionTest extends BaseDatabaseTest {
 
     @Test
     public void tableFlattenResolvesUnqualifiedInput() {
-        assertEquals(2, q("SELECT f.value:n::VARCHAR FROM t, TABLE(FLATTEN(INPUT => src:items)) f").getRowCount());
+        assertEquals("a ;; b", rowsInAnyOrder(q("SELECT f.value:n::VARCHAR FROM t, TABLE(FLATTEN(INPUT => src:items)) f")));
     }
 
     @Test
     public void tableFlattenResolvesThroughATableAlias() {
-        assertEquals(2, q("SELECT f.value:n::VARCHAR FROM t x, TABLE(FLATTEN(INPUT => x.src:items)) f").getRowCount());
+        assertEquals("a ;; b",
+            rowsInAnyOrder(q("SELECT f.value:n::VARCHAR FROM t x, TABLE(FLATTEN(INPUT => x.src:items)) f")));
     }
 
     @Test
@@ -131,26 +132,27 @@ public class ImplicitLateralTableFunctionTest extends BaseDatabaseTest {
     @Test
     public void tableFlattenPositionalInputWithNamedOuter() {
         // FLATTEN(<expr>, outer => TRUE) — positional input plus a named argument.
-        assertEquals(2, q("SELECT f.value::VARCHAR FROM t x, TABLE(FLATTEN(x.arr, outer => TRUE)) f").getRowCount());
+        assertEquals("x ;; y",
+            rowsInAnyOrder(q("SELECT f.value::VARCHAR FROM t x, TABLE(FLATTEN(x.arr, outer => TRUE)) f")));
     }
 
     @Test
     public void tableFlattenCorrelatesToTheSecondTableOfAJoin() {
-        assertEquals(2, q("SELECT f.value::VARCHAR FROM t x JOIN t y ON x.id = y.id, "
-            + "TABLE(FLATTEN(y.arr)) f").getRowCount());
+        assertEquals("x ;; y", rowsInAnyOrder(q("SELECT f.value::VARCHAR FROM t x JOIN t y ON x.id = y.id, "
+            + "TABLE(FLATTEN(y.arr)) f")));
     }
 
     @Test
     public void oneOutputRowPerSourceRowPerElement() {
         // Correlation is per row: two source rows with two elements each produce four rows.
         engine.execute("INSERT INTO t SELECT 2, PARSE_JSON('{}'), ARRAY_CONSTRUCT('p', 'q')");
-        assertEquals(4, q("SELECT f.value::VARCHAR FROM t x, TABLE(FLATTEN(x.arr)) f").getRowCount());
+        assertEquals("p ;; q ;; x ;; y", rowsInAnyOrder(q("SELECT f.value::VARCHAR FROM t x, TABLE(FLATTEN(x.arr)) f")));
     }
 
     @Test
     public void explicitLateralFlattenStillWorks() {
         // Regression: the spelling that already worked must be unchanged.
-        assertEquals(2, q("SELECT f.value::VARCHAR FROM t x, LATERAL FLATTEN(INPUT => x.arr) f").getRowCount());
+        assertEquals("x ;; y", rowsInAnyOrder(q("SELECT f.value::VARCHAR FROM t x, LATERAL FLATTEN(INPUT => x.arr) f")));
     }
 
     @Test
@@ -158,7 +160,8 @@ public class ImplicitLateralTableFunctionTest extends BaseDatabaseTest {
         // A table function that references nothing outside itself yields the same cross join as before:
         // 2 source rows x 3 generated rows.
         engine.execute("INSERT INTO t SELECT 2, PARSE_JSON('{}'), ARRAY_CONSTRUCT('p')");
-        assertEquals(6, q("SELECT t.id FROM t, TABLE(GENERATOR(ROWCOUNT => 3)) g").getRowCount());
+        assertEquals("1 ;; 1 ;; 1 ;; 2 ;; 2 ;; 2",
+            rowsInAnyOrder(q("SELECT t.id FROM t, TABLE(GENERATOR(ROWCOUNT => 3)) g")));
     }
 
     // ---- a LATERAL item written AFTER an explicit JOIN may correlate to the JOINED table ----
@@ -171,8 +174,8 @@ public class ImplicitLateralTableFunctionTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO d2 SELECT 1, ARRAY_CONSTRUCT('p', 'q'), 2");
         // Comma items were applied before the explicit joins, so the lateral ran while only `oc` was in
         // scope and failed with "Column not found: D2.PAIRS".
-        assertEquals(2, q("SELECT f.value::VARCHAR FROM oc JOIN d2 ON oc.k = d2.k, "
-            + "LATERAL FLATTEN(d2.pairs) f").getRowCount());
+        assertEquals("p ;; q", rowsInAnyOrder(q("SELECT f.value::VARCHAR FROM oc JOIN d2 ON oc.k = d2.k, "
+            + "LATERAL FLATTEN(d2.pairs) f")));
     }
 
     @Test
@@ -183,10 +186,10 @@ public class ImplicitLateralTableFunctionTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO d2 SELECT 1, ARRAY_CONSTRUCT('p', 'q'), 2");
         // The loader shape: JOIN … USING (k), LATERAL FLATTEN(<unqualified col of the joined table>),
         // with a WHERE on the joined table too.
-        assertEquals(2, q("SELECT f.value::VARCHAR FROM oc JOIN d2 USING (k), "
-            + "LATERAL FLATTEN(pairs) f WHERE d2.sz > 1").getRowCount());
-        assertEquals(2, q("SELECT f.value::VARCHAR FROM oc JOIN d2 USING (k), "
-            + "TABLE(FLATTEN(d2.pairs)) f").getRowCount());
+        assertEquals("p ;; q", rowsInAnyOrder(q("SELECT f.value::VARCHAR FROM oc JOIN d2 USING (k), "
+            + "LATERAL FLATTEN(pairs) f WHERE d2.sz > 1")));
+        assertEquals("p ;; q", rowsInAnyOrder(q("SELECT f.value::VARCHAR FROM oc JOIN d2 USING (k), "
+            + "TABLE(FLATTEN(d2.pairs)) f")));
     }
 
     @Test

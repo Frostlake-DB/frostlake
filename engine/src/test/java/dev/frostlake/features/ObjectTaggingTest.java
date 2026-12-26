@@ -130,22 +130,22 @@ public class ObjectTaggingTest extends BaseDatabaseTest {
     @Test
     public void testAllowedValuesEnforced() {
         // 'SECRET' is not in the tag's ALLOWED_VALUES ('PUBLIC','CONFIDENTIAL').
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Value 'SECRET' is not allowed by the specified allowed_values for tag 'SENSITIVITY'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE t SET TAG sensitivity = 'SECRET'");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void testSetUndefinedTagFails() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nTag 'NO_SUCH_TAG' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE t SET TAG no_such_tag = 'x'");
             }
-        });
+        }).getMessage());
     }
 
     @Test

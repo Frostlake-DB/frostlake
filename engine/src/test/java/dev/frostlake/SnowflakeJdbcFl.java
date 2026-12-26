@@ -97,7 +97,7 @@ public final class SnowflakeJdbcFl {
         closing.setDaemon(true);
         closing.start();
         try {
-            closing.join();
+            BoundedWait.join(closing);
         } catch (final InterruptedException interrupted) {
             Thread.currentThread().interrupt();
         }

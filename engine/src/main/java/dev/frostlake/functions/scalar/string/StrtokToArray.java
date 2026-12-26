@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar.string;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.functions.TextArgumentFunction;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
 import dev.frostlake.types.ArrayType;
@@ -50,6 +51,7 @@ public class StrtokToArray extends TextArgumentFunction {
             if (!str.isEmpty()) array.add(str);
             return VariantValue.ofNode(array);
         }
+        QueryMemory.requireRoomForTokens(str, delimiters);
         final String regex = "[" + Pattern.quote(delimiters) + "]+";
         for (final String token : str.split(regex, -1)) {
             if (!token.isEmpty()) array.add(token);

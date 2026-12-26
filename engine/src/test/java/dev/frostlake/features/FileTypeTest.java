@@ -304,6 +304,10 @@ public class FileTypeTest extends BaseDatabaseTest {
               RETURN NULL;
             END;
             $$""");
+        assertEquals("FT_FN_ARG(FILE) RETURN VARCHAR ;; FT_FN_RET(NUMBER) RETURN FILE",
+            rowsInAnyOrder(engine.executeQuery("SHOW USER FUNCTIONS LIKE 'FT_FN%' ->> SELECT \"arguments\" FROM $1")));
+        assertEquals("FT_PROC_ARG(FILE) RETURN VARCHAR ;; FT_PROC_RET(NUMBER) RETURN FILE",
+            rowsInAnyOrder(engine.executeQuery("SHOW PROCEDURES LIKE 'FT_PROC%' ->> SELECT \"arguments\" FROM $1")));
     }
 
     /**

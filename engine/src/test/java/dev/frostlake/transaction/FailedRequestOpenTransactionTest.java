@@ -74,14 +74,22 @@ public class FailedRequestOpenTransactionTest extends BaseJdbcTest {
         }
     }
 
-    /** Send a request that must fail. */
+    /** Send a request that must fail, and does at its INSERT into the missing table. */
     private void fails(final String sql) {
-        assertThrows(SQLException.class, new Executable() {
+        assertFailsAtTheMissingTable(assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 statement.execute(sql);
             }
-        }, sql);
+        }, sql));
+    }
+
+    private static void assertFailsAtTheMissingTable(final SQLException refused) {
+        assertTrue(refused.getMessage().contains(
+            "Execution of multiple statements failed on statement \"INSERT INTO nowhere_xyz VALUES...\""), refused.getMessage());
+        assertTrue(refused.getMessage().contains("Table 'NOWHERE_XYZ' does not exist or not authorized."),
+            refused.getMessage());
+        assertEquals(100132, refused.getErrorCode());
     }
 
     /** The state SHOW TRANSACTIONS gives the transaction of this name, or null when it lists none. */
@@ -157,13 +165,13 @@ public class FailedRequestOpenTransactionTest extends BaseJdbcTest {
         final Connection doomed = observer();
         try (Statement send = doomed.createStatement()) {
             send.execute("ALTER SESSION SET MULTI_STATEMENT_COUNT = 0");
-            assertThrows(SQLException.class, new Executable() {
+            assertFailsAtTheMissingTable(assertThrows(SQLException.class, new Executable() {
                 @Override
                 public void execute() throws SQLException {
                     send.execute("BEGIN TRANSACTION NAME " + name
                         + "; INSERT INTO ft4 VALUES (1); INSERT INTO nowhere_xyz VALUES (2)");
                 }
-            });
+            }));
         }
         assertEquals("running", listedState(statement, name));
         doomed.close();

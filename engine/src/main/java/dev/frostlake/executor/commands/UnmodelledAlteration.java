@@ -49,6 +49,9 @@ final class UnmodelledAlteration {
 
     private static final String COMMENT = "COMMENT";
 
+    /** The instant from which an application may be upgraded, which a text does not give (live-verified). */
+    private static final String UPGRADE_AFTER = "UPGRADE_AFTER";
+
     /** An application package's properties besides its comment. */
     private static final String[] APPLICATION_PACKAGE_PROPERTIES = {"DATA_RETENTION_TIME_IN_DAYS",
         "MAX_DATA_EXTENSION_TIME_IN_DAYS", "DEFAULT_DDL_COLLATION", "DISTRIBUTION", "MULTIPLE_INSTANCES",
@@ -56,7 +59,7 @@ final class UnmodelledAlteration {
 
     /** An application's properties besides its comment. */
     private static final String[] APPLICATION_PROPERTIES = {"SHARE_EVENTS_WITH_PROVIDER", "DEBUG_MODE",
-        "AUTHORIZE_TELEMETRY_EVENT_SHARING"};
+        "AUTHORIZE_TELEMETRY_EVENT_SHARING", UPGRADE_AFTER};
 
     /** The properties whose value is a number of days: a text is an invalid value. */
     private static final String[] DAY_COUNTS = {"DATA_RETENTION_TIME_IN_DAYS", "MAX_DATA_EXTENSION_TIME_IN_DAYS"};
@@ -105,6 +108,11 @@ final class UnmodelledAlteration {
             if (isDayCount(canonical(name)) && property.unmodelledPropertyValue().stringText() != null) {
                 throw new RuntimeException(SqlCompilationError.invalidValueForParameter(
                     ParseTreeText.getOriginalText(property.unmodelledPropertyValue()), name.getText()));
+            }
+            if (UPGRADE_AFTER.equals(canonical(name)) && property.unmodelledPropertyValue().stringText() != null) {
+                throw new RuntimeException(SqlCompilationError.of("invalid type ["
+                    + ParseTreeText.getOriginalText(property.unmodelledPropertyValue()) + "] for parameter '"
+                    + name.getText() + "'"));
             }
         }
     }
@@ -182,6 +190,11 @@ final class UnmodelledAlteration {
                 judgeValue(item, name, comment);
             }
             return;
+        }
+        if (value.COLON() != null) {
+            // Named without its colon (live-verified).
+            throw new RuntimeException(SqlCompilationError.of("Bind variable " + value.identifier().getText()
+                + " not set."));
         }
         if (value.SESSION_VAR_REF() != null) {
             final Token variable = value.SESSION_VAR_REF().getSymbol();

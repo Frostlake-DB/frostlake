@@ -41,4 +41,20 @@ public class CurrentVersionTest extends BaseDatabaseTest {
         Assumptions.assumeFalse(isLiveSnowflake(), "the version identity differs on live Snowflake");
         assertEquals(BuildInfo.version(), scalar("SELECT CURRENT_VERSION()"));
     }
+
+    /** The function takes no argument: one is one too many, a NULL as any other, and what it answers is never NULL. */
+    @Test
+    public void anArgumentIsOneTooMany() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_VERSION(1)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_VERSION(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [CURRENT_VERSION(null)] expected 0, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT CURRENT_VERSION(NULL)"));
+        assertEquals(
+            "[false]",
+            StatementAnswers.firstRowOf(engine, "SELECT CURRENT_VERSION() IS NULL").toString());
+    }
 }

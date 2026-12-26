@@ -16,6 +16,7 @@
 
 package dev.frostlake.session;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.http.SessionContext;
 import dev.frostlake.storage.ResultSet;
@@ -94,7 +95,7 @@ public class WindowStateAcrossSessionsTest {
             thread.start();
         }
         for (final Thread thread : threads) {
-            thread.join();
+            BoundedWait.join(thread);
         }
         assertEquals(new ArrayList<String>(), wrong);
     }

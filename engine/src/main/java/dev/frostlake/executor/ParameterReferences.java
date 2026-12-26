@@ -59,7 +59,8 @@ public final class ParameterReferences {
     private static final int[][] UNREADABLE = new int[0][];
 
     /** The references of bodies already read, by the parameters' names and the body. */
-    private static final BoundedParseCache<int[][]> READ = new BoundedParseCache<int[][]>(512, 8192);
+    // 512 bodies of up to 8,192 characters, and longer ones up to 512K characters together.
+    private static final BoundedParseCache<int[][]> READ = new BoundedParseCache<int[][]>(512, 8192, 1L << 19);
 
     private ParameterReferences() {
     }

@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.copy.CopyCommandExecutor;
 import dev.frostlake.executor.copy.CsvRecordReader;
 import dev.frostlake.executor.copy.FileFormatOptions;
 import dev.frostlake.executor.copy.JsonNullStripping;
@@ -116,7 +117,7 @@ final class StageQueryExecutor {
         final Map<String, String> kept = arguments.formatWritten() ? new HashMap<String, String>()
             : executor.stageFileFormat(location);
         if (named == null && kept.get("FORMAT_NAME") != null) {
-            named = InferSchemaArguments.resolveFileFormat(executor.getCatalog(), kept.get("FORMAT_NAME"));
+            named = InferSchemaArguments.resolveFileFormat(executor, kept.get("FORMAT_NAME"));
         }
         if (named != null) {
             options.takeFormat(named);
@@ -129,11 +130,26 @@ final class StageQueryExecutor {
         final String fileFormat = options.getType();
         final String pattern = arguments.pattern();
 
+        final String kind = RecordedReads.STAGE + executor.getCatalog().heldDatabaseName() + " "
+            + executor.getCatalog().heldSchemaName() + " " + readsPositions + " " + location
+            + (params == null ? "" : " " + ParseTreeText.getOriginalText(params));
+        final RecordedRead recorded = executor.recordedReads().next(kind, true);
+        if (recorded != null) {
+            return replayed(recorded, alias);
+        }
         // The path selects files by prefix, at any depth, and PATTERN matches the file's stored path —
         // the reading COPY gives both (live-verified).
         final StagePrefix staged = requireRoot(executor.resolveStagePrefix(location), location);
+        if ("JSON".equals(fileFormat) && staged.kind() == StageKind.TABLE) {
+            // A query over a table's stage reads the table's columns, which no JSON record is, even where the table
+            // has one VARIANT column.
+            throw CopyCommandExecutor.oneColumnOnly(fileFormat);
+        }
         final List<Path> files = staged.files(pattern);
-        // A write that reads these files reads them as they are now (see CheckpointDebt).
+        // A write that reads these files reads them as they are now: what it reads of them goes to the log with it,
+        // or it owes a checkpoint.
+        final String asTheyAre = executor.recordedReads().records() ? filesAsTheyAre(files) : null;
+        final boolean owed = CheckpointDebt.settle();
         CheckpointDebt.owe();
         final boolean csv = "CSV".equals(fileFormat);
         final StageFileReader recordReader = csv ? null : StageReaderFactory.forType(fileFormat);
@@ -183,7 +199,7 @@ final class StageQueryExecutor {
                         // them (a number written with an exponent stays a DOUBLE, see JsonStageReader).
                         fieldRows.add(new ArrayList<>(Arrays.asList("XML".equals(fileFormat)
                             ? (Object) ArrayFunctionHelper.toCanonicalVariant(record)
-                            : (Object) ArrayFunctionHelper.toCanonicalVariant(keysSorted(record)))));
+                            : (Object) ArrayFunctionHelper.toKeptVariant(keysSorted(record)))));
                         fileMetadata.add(metadata);
                         rowNumbers.add(++rowNumber);
                     }
@@ -230,22 +246,7 @@ final class StageQueryExecutor {
         if (owner != null) {
             width = ownerColumns.size();
         }
-        final List<TableColumn> columns = new ArrayList<>();
-        // A positional column's declared width follows the KIND of stage: a named or user stage
-        // declares the 128MB text, a table stage the 16MB one (live-verified). The values agree.
-        final DataType fieldType = csv ? (staged.kind() == StageKind.TABLE ? StringType.VARCHAR
-            : new StringType("VARCHAR", DeclaredTypeFold.UNKNOWN_LENGTH_VARCHAR))
-            : VariantType.VARIANT;
-        // A star reads a CSV query's fields over a table's stage only: over a named or user stage it reads none, so a
-        // bare star is "SELECT with no columns" and ORDER BY 1 names no column (live-verified).
-        final boolean starless = csv && staged.kind() != StageKind.TABLE;
-        for (int i = 1; i <= width; i++) {
-            // $N canonicalizes to COLUMNN engine-wide (SqlIdentifiers), so the virtual columns use
-            // that name — $1/$2 references resolve, and star output shows COLUMN1.. like COPY does.
-            final TableColumn field = new TableColumn("COLUMN" + i, fieldType, true, null, false, false, false);
-            columns.add(starless ? field.starHiddenCopy() : field);
-        }
-        StagedFileMetadata.addColumns(columns);
+        final List<TableColumn> columns = stageColumns(csv, staged.kind() == StageKind.TABLE, width);
 
         final List<Row> rows = new ArrayList<>();
         for (int r = 0; r < fieldRows.size(); r++) {
@@ -261,14 +262,21 @@ final class StageQueryExecutor {
         }
         logger.debug("Stage query over {} file(s): {} row(s), {} field column(s)", files.size(), rows.size(), width);
 
-        final Table virtualTable = new Table(alias != null ? alias : "STAGE_QUERY", columns, false);
         // $N reads the fields by position, never the METADATA$ columns after them, and NULL past the fields up
         // to the positions the query reads: 4096 for a CSV query over a named or user stage, as many as its
         // table's columns over a table stage (see StagePositions).
         final boolean tableStage = staged.kind() == StageKind.TABLE;
         final int positions = !csv ? width : tableStage ? ownerColumns.size()
             : StagePositions.NAMED_STAGE_POSITIONS;
-        virtualTable.setStagePositions(new StagePositions(width, positions, fieldType, csv && !tableStage));
+        final Table virtualTable = stageQueryTable(alias, columns,
+            new StagePositions(width, positions, fieldType(csv, tableStage), csv && !tableStage));
+        if (asTheyAre != null && refusedRecord == null && recorded(kind, asTheyAre, csv, tableStage, width, positions,
+                rows)) {
+            CheckpointDebt.settle();
+            if (owed) {
+                CheckpointDebt.owe();
+            }
+        }
         if (refusedRecord != null) {
             final RuntimeException refused = refusedRecord;
             return new TableData(virtualTable, new RowsProvider() {
@@ -284,6 +292,101 @@ final class StageQueryExecutor {
             }, alias, null);
         }
         return new TableData(virtualTable, rows, alias);
+    }
+
+    /** A positional column's type in a query over a kind of stage. */
+    private static DataType fieldType(final boolean csv, final boolean tableStage) {
+        return csv ? (tableStage ? StringType.VARCHAR
+            : new StringType("VARCHAR", DeclaredTypeFold.UNKNOWN_LENGTH_VARCHAR))
+            : VariantType.VARIANT;
+    }
+
+    /** The columns a query over staged files reads: its positions, then the files' metadata. */
+    private static List<TableColumn> stageColumns(final boolean csv, final boolean tableStage, final int width) {
+        final List<TableColumn> columns = new ArrayList<>();
+        // A positional column's declared width follows the KIND of stage: a named or user stage
+        // declares the 128MB text, a table stage the 16MB one (live-verified). The values agree.
+        final DataType fieldType = fieldType(csv, tableStage);
+        // A star reads a CSV query's fields over a table's stage only: over a named or user stage it reads none, so a
+        // bare star is "SELECT with no columns" and ORDER BY 1 names no column (live-verified).
+        final boolean starless = csv && !tableStage;
+        for (int i = 1; i <= width; i++) {
+            // $N canonicalizes to COLUMNN engine-wide (SqlIdentifiers), so the virtual columns use
+            // that name — $1/$2 references resolve, and star output shows COLUMN1.. like COPY does.
+            final TableColumn field = new TableColumn("COLUMN" + i, fieldType, true, null, false, false, false);
+            columns.add(starless ? field.starHiddenCopy() : field);
+        }
+        StagedFileMetadata.addColumns(columns);
+        return columns;
+    }
+
+    private static Table stageQueryTable(final String alias, final List<TableColumn> columns,
+                                         final StagePositions positions) {
+        final Table virtualTable = new Table(alias != null ? alias : "STAGE_QUERY", columns, false);
+        virtualTable.setStagePositions(positions);
+        return virtualTable;
+    }
+
+    /** What tells the files a scan reads from the same files changed. */
+    private static String filesAsTheyAre(final List<Path> files) {
+        final StringBuilder all = new StringBuilder();
+        for (final Path file : files) {
+            all.append(file).append('|');
+            try {
+                all.append(Files.size(file)).append('|').append(Files.getLastModifiedTime(file).toInstant());
+            } catch (final IOException gone) {
+                all.append(gone);
+            }
+            all.append('\n');
+        }
+        return all.toString();
+    }
+
+    /**
+     * Records a scan's rows with the statement for the write-ahead log. A scan of the same files made before in the
+     * statement is noted again without its rows.
+     *
+     * @return whether the statement's record holds them
+     */
+    private boolean recorded(final String kind, final String asTheyAre, final boolean csv, final boolean tableStage,
+                             final int width, final int positions, final List<Row> rows) {
+        final RecordedReads reads = executor.recordedReads();
+        final String before = RecordedReads.scanned(kind, asTheyAre);
+        if (before != null) {
+            reads.noteAgain(kind, before);
+            return true;
+        }
+        for (final Row row : rows) {
+            for (final Object value : row.getValues()) {
+                if (value instanceof DeferredFault) {
+                    // A field that could not be read refuses the query that reads it, by the file's own bytes.
+                    reads.noteUnread(kind);
+                    return false;
+                }
+            }
+        }
+        final ArrayList<Object> head = new ArrayList<Object>();
+        head.add(Boolean.valueOf(csv));
+        head.add(Boolean.valueOf(tableStage));
+        head.add(Integer.valueOf(width));
+        head.add(Integer.valueOf(positions));
+        final String value = reads.recorded(kind, head, rows);
+        if (value != null) {
+            RecordedReads.keepScan(kind, asTheyAre, value);
+        }
+        return value != null;
+    }
+
+    /** The source a replayed statement read when it first ran, whatever its stage holds by now. */
+    private static TableData replayed(final RecordedRead recorded, final String alias) {
+        final List<?> head = recorded.head();
+        final boolean csv = ((Boolean) head.get(0)).booleanValue();
+        final boolean tableStage = ((Boolean) head.get(1)).booleanValue();
+        final int width = ((Integer) head.get(2)).intValue();
+        final StagePositions positions = new StagePositions(width, ((Integer) head.get(3)).intValue(),
+            fieldType(csv, tableStage), csv && !tableStage);
+        return new TableData(stageQueryTable(alias, stageColumns(csv, tableStage, width), positions), recorded.rows(),
+            alias);
     }
 
     /**
@@ -311,7 +414,7 @@ final class StageQueryExecutor {
      * listing stores the texts as VARCHAR(16777216)).
      */
     TableData directoryTable(final FrostlakeParser.StageRefContext stageRef, final String alias) {
-        DirectoryStageReference.refuse(stageRef, executor.getCatalog());
+        DirectoryStageReference.refuse(stageRef, executor);
         final List<TableColumn> columns = directoryColumns();
         final List<Row> rows = registeredFiles(StageReferenceShape.namedStage(stageRef, executor.getCatalog()),
             executor.stageRefToLocation(stageRef));

@@ -98,7 +98,8 @@ public final class NumericOutputFormat {
         if (model.isEmpty()) {
             return "";
         }
-        final NumericFormatAlternative scanned = NumericFormatModel.output(model);
+        final NumericFormatAlternative scanned = NumericFormatModel.output(model,
+            number instanceof Double || number instanceof Float);
         if (scanned.textMinimal()) {
             return textMinimal(number, scanned);
         }
@@ -376,11 +377,24 @@ public final class NumericOutputFormat {
         final String sign = negative && !explicitSign ? "-" : "";
         final BigDecimal magnitude = value.abs();
         final NumericOutputLine line = new NumericOutputLine();
+        // A sign written before literals floats past them to the digits, as a positional model's does (live-verified).
+        final int signAt = kinds.indexOf(NumericFormatElement.SIGN);
+        int digitsAt = signAt + 1;
+        while (signAt >= 0 && digitsAt < kinds.size() && kinds.get(digitsAt) == NumericFormatElement.LITERAL) {
+            digitsAt++;
+        }
+        final boolean floatsSign = signAt >= 0 && digitsAt > signAt + 1 && digitsAt < kinds.size()
+            && isTextMinimal(kinds.get(digitsAt));
         for (int i = 0; i < kinds.size(); i++) {
             final NumericFormatElement kind = kinds.get(i);
             final String spelling = spellings.get(i);
-            final boolean textMinimal = kind == NumericFormatElement.TEXT_MINIMAL_POSITIONAL
-                || kind == NumericFormatElement.TEXT_MINIMAL_SCIENTIFIC || kind == NumericFormatElement.TEXT_MINIMAL;
+            if (floatsSign && i == signAt) {
+                continue;
+            }
+            if (floatsSign && i == digitsAt) {
+                line.add(negative ? "-" : "+");
+            }
+            final boolean textMinimal = isTextMinimal(kind);
             if (textMinimal && nonFinite != null) {
                 line.add(sign + (Character.isLowerCase(spelling.charAt(0))
                     ? nonFinite.toLowerCase(Locale.ROOT)
@@ -398,6 +412,11 @@ public final class NumericOutputFormat {
             }
         }
         return line.text(false);
+    }
+
+    private static boolean isTextMinimal(final NumericFormatElement kind) {
+        return kind == NumericFormatElement.TEXT_MINIMAL_POSITIONAL || kind == NumericFormatElement.TEXT_MINIMAL_SCIENTIFIC
+            || kind == NumericFormatElement.TEXT_MINIMAL;
     }
 
     /**

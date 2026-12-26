@@ -261,16 +261,20 @@ public class DateFunctionCatalogTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "00:00|TIME(9)[SB8]",
             "SELECT TIME_FROM_PARTS(0, 0, 86400), SYSTEM$TYPEOF(TIME_FROM_PARTS(0, 0, 86400))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 3, 15, 10, 20, 30), SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 3, 15,"
                 + " 10, 20, 30))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30.500|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_NTZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 500000000), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_NTZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 500000000))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMPNTZFROMPARTS(2024, 3, 15, 10, 20, 30), SYSTEM$TYPEOF(TIMESTAMPNTZFROMPARTS(2024, 3, "
                 + "15, 10, 20, 30))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS('2024-03-15'::DATE, '10:20:30'::TIME), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS('2024-03-15'::DATE, '10:20:30'::TIME))");
         assertAnswer(
@@ -287,7 +291,8 @@ public class DateFunctionCatalogTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "TIMESTAMP_LTZ(9)[SB16]",
             "SELECT SYSTEM$TYPEOF(TIMESTAMPLTZFROMPARTS(2024, 3, 15, 10, 20, 30))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30-04:00|TIMESTAMP_TZ(9)[SB16]",
             "SELECT TIMESTAMP_TZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 0, 'America/New_York'), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_TZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 0, 'America/New_York'))");
         assertAnswer(
@@ -332,20 +337,24 @@ public class DateFunctionCatalogTest extends MeasuredCellsTestSupport {
             "2024-03-15T11:01|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 3, 15, 10, 61, 0), SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 3, 15, "
                 + "10, 61, 0))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:21:01|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 3, 15, 10, 20, 61), SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 3, 15,"
                 + " 10, 20, 61))");
         assertAnswer(
             "2024-03-14T23:00|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 3, 15, -1, 0, 0), SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 3, 15, "
                 + "-1, 0, 0))");
-        answer(
+        assertEngineAnswer(
+            "2025-03-05T02:02:01|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 14, 32, 25, 61, 61), SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 14, "
                 + "32, 25, 61, 61))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:31.500|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 3, 15, 10, 20, 30, 1500000000), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 3, 15, 10, 20, 30, 1500000000))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:29.999999999|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 3, 15, 10, 20, 30, -1), SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 3,"
                 + " 15, 10, 20, 30, -1))");
         assertAnswer(
@@ -364,16 +373,20 @@ public class DateFunctionCatalogTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aDateWithATimeAndShortCalls() {
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30.500|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS('2024-03-15'::DATE, '10:20:30.5'::TIME), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS('2024-03-15'::DATE, '10:20:30.5'::TIME))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30.500|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_NTZ_FROM_PARTS('2024-03-15'::DATE, '10:20:30.5'::TIME), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_NTZ_FROM_PARTS('2024-03-15'::DATE, '10:20:30.5'::TIME))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30.500|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMPFROMPARTS('2024-03-15'::DATE, '10:20:30.5'::TIME), "
                 + "SYSTEM$TYPEOF(TIMESTAMPFROMPARTS('2024-03-15'::DATE, '10:20:30.5'::TIME))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30.500|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMPNTZFROMPARTS('2024-03-15'::DATE, '10:20:30.5'::TIME), "
                 + "SYSTEM$TYPEOF(TIMESTAMPNTZFROMPARTS('2024-03-15'::DATE, '10:20:30.5'::TIME))");
         assertAnswer(
@@ -410,10 +423,12 @@ public class DateFunctionCatalogTest extends MeasuredCellsTestSupport {
                 + "[TIMESTAMP_NTZ_FROM_PARTS(2024, 3, 15, 10, 20)], expected 6, got 5",
             "SELECT TIMESTAMP_FROM_PARTS(2024, 3, 15, 10, 20), SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS(2024, 3, 15, 10,"
                 + " 20))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS('2024-03-15', '10:20:30'), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS('2024-03-15', '10:20:30'))");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15T10:20:30.500|TIMESTAMP_NTZ(9)[SB16]",
             "SELECT TIMESTAMP_FROM_PARTS('2024-03-15 08:00:00'::TIMESTAMP_NTZ, '10:20:30.5'::TIME), "
                 + "SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS('2024-03-15 08:00:00'::TIMESTAMP_NTZ, '10:20:30.5'::TIME))");
         assertAnswer(
@@ -505,19 +520,24 @@ public class DateFunctionCatalogTest extends MeasuredCellsTestSupport {
             "10:20:30|VARCHAR[LOB]",
             "SELECT TIME_FROM_PARTS(10, 20, 30, 500000000)::VARCHAR, SYSTEM$TYPEOF(TIME_FROM_PARTS(10, 20, 30, "
                 + "500000000)::VARCHAR)");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15 10:20:30.000 Z|VARCHAR[LOB]",
             "SELECT TIMESTAMPTZFROMPARTS(2024, 3, 15, 10, 20, 30, 0, 'UTC')::VARCHAR, "
                 + "SYSTEM$TYPEOF(TIMESTAMPTZFROMPARTS(2024, 3, 15, 10, 20, 30, 0, 'UTC')::VARCHAR)");
-        answer(
+        assertEngineListing(
+            "<TIME>|VARCHAR[LOB]",
             "SELECT TIMESTAMP_TZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 0, 'America/Los_Angeles')::VARCHAR, "
                 + "SYSTEM$TYPEOF(TIMESTAMP_TZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 0, 'America/Los_Angeles')::VARCHAR)");
-        answer(
+        assertEngineListing(
+            "<TIME>|VARCHAR[LOB]",
             "SELECT TIMESTAMP_TZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 0, 'Europe/Warsaw')::VARCHAR, "
                 + "SYSTEM$TYPEOF(TIMESTAMP_TZ_FROM_PARTS(2024, 3, 15, 10, 20, 30, 0, 'Europe/Warsaw')::VARCHAR)");
-        answer(
+        assertEngineAnswer(
+            "2024-03-15 10:20:30.500|VARCHAR[LOB]",
             "SELECT TIMESTAMP_FROM_PARTS('2024-03-15'::DATE, '10:20:30.5'::TIME)::VARCHAR, "
                 + "SYSTEM$TYPEOF(TIMESTAMP_FROM_PARTS('2024-03-15'::DATE, '10:20:30.5'::TIME)::VARCHAR)");
-        answer(
+        assertEngineAnswer(
+            "2024-03-16 00:00:00.000|VARCHAR[LOB]",
             "SELECT DATEADD(day, 1, '2024-03-15')::VARCHAR, SYSTEM$TYPEOF(DATEADD(day, 1, '2024-03-15')::VARCHAR)");
         assertAnswer(
             "2024-03-15|VARCHAR[LOB]",

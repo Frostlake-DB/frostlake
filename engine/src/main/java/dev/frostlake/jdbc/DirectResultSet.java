@@ -245,11 +245,12 @@ public class DirectResultSet extends AbstractFrostlakeResultSet {
         engine.execute(sql);
     }
 
+    /** Refuses a write through a result set built without a table to write to, as a read-only one refuses it. */
     private void checkUpdatable() throws SQLException {
-        checkClosed();
         if (engine == null || tableName == null) {
-            throw new SQLException("ResultSet is not updatable");
+            throw readOnly();
         }
+        checkClosed();
     }
 
     private String getColumnName(final int columnIndex) throws SQLException {
@@ -326,6 +327,30 @@ public class DirectResultSet extends AbstractFrostlakeResultSet {
 
     @Override
     public void updateString(final int columnIndex, final String x) throws SQLException {
+        checkUpdatable();
+        put(getColumnName(columnIndex), x);
+    }
+
+    @Override
+    public void updateBytes(final int columnIndex, final byte[] x) throws SQLException {
+        checkUpdatable();
+        put(getColumnName(columnIndex), x);
+    }
+
+    @Override
+    public void updateDate(final int columnIndex, final Date x) throws SQLException {
+        checkUpdatable();
+        put(getColumnName(columnIndex), x);
+    }
+
+    @Override
+    public void updateTime(final int columnIndex, final Time x) throws SQLException {
+        checkUpdatable();
+        put(getColumnName(columnIndex), x);
+    }
+
+    @Override
+    public void updateTimestamp(final int columnIndex, final Timestamp x) throws SQLException {
         checkUpdatable();
         put(getColumnName(columnIndex), x);
     }

@@ -19,13 +19,10 @@ package dev.frostlake.persistence;
 import dev.frostlake.metastore.CounterDraw;
 import dev.frostlake.transaction.WalStatementContext;
 
-import org.junit.jupiter.api.AfterEach;
-import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
-import java.io.File;
 import java.io.IOException;
-import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
 import java.util.Arrays;
@@ -40,23 +37,8 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
  */
 public class WalCompactionTest {
 
-    private Path dir;
-
-    @BeforeEach
-    public void setUp() throws IOException {
-        dir = Files.createTempDirectory("wal_compaction_");
-    }
-
-    @AfterEach
-    public void tearDown() throws IOException {
-        final File[] files = dir.toFile().listFiles();
-        if (files != null) {
-            for (final File file : files) {
-                Files.deleteIfExists(file.toPath());
-            }
-        }
-        Files.deleteIfExists(dir);
-    }
+    @TempDir
+    Path dir;
 
     @Test
     public void aRecordAfterTheCheckpointSurvivesCompaction() throws IOException {

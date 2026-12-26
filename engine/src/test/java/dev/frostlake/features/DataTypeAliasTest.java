@@ -246,35 +246,35 @@ public class DataTypeAliasTest extends BaseDatabaseTest {
     public void varyingOnlyFollowsTheFixedLengthSpellings() {
         // Live: `VARCHAR VARYING`, `NVARCHAR VARYING` and `NVARCHAR2 VARYING` are all syntax errors,
         // while CHAR / CHARACTER / NCHAR VARYING are accepted.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 38 unexpected 'VARYING'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE t_bad_varying (a VARCHAR VARYING)");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 40 unexpected 'VARYING'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE t_bad_varying2 (a NVARCHAR VARYING)");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void anUnknownTypeNameIsRejected() {
         // Live: "SQL compilation error:\nUnsupported data type 'FOOBAR'." A type name nobody recognizes
         // must never become a silent VARCHAR column.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nUnsupported data type 'FOOBAR'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE t_bad_type (a FOOBAR)");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nUnsupported data type 'MEDIUMINT'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT CAST(1 AS MEDIUMINT)");
             }
-        });
+        }).getMessage());
     }
 }

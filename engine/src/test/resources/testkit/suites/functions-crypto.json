@@ -64,13 +64,14 @@
        "expect": {"value": "5"}}
     ]},
     {"name": "decrypting-with-the-wrong-key-fails", "steps": [
-      {"sql": "CREATE TABLE enc_test (c VARCHAR)"},
-      {"sql": "INSERT INTO enc_test SELECT TO_VARCHAR(ENCRYPT('secret', 'rightkey'))"},
-      {"sql": "SELECT DECRYPT(c, 'wrongkey') FROM enc_test", "expect": {"error": {}}}
+      {"sql": "CREATE TABLE enc_test (c BINARY)"},
+      {"sql": "INSERT INTO enc_test SELECT ENCRYPT('secret', 'rightkey')"},
+      {"sql": "SELECT DECRYPT(c, 'wrongkey') FROM enc_test", "expect": {"error": {"messageContains": "Decryption failed. Check encrypted data, key, AAD, or AEAD tag.", "code": "100311", "sqlState": "22023"}}},
+      {"sql": "SELECT TO_VARCHAR(DECRYPT(c, 'rightkey'), 'UTF-8') FROM enc_test", "expect": {"value": "secret"}}
     ]},
     {"name": "hmac-is-not-a-snowflake-function", "steps": [
-      {"sql": "SELECT HMAC('msg', 'key')", "expect": {"error": {}}},
-      {"sql": "SELECT HMAC_HEX('msg', 'key')", "expect": {"error": {}}}
+      {"sql": "SELECT HMAC('msg', 'key')", "expect": {"error": {"messageContains": "Unknown function HMAC"}}},
+      {"sql": "SELECT HMAC_HEX('msg', 'key')", "expect": {"error": {"messageContains": "Unknown function HMAC_HEX"}}}
     ]}
   ]
 }

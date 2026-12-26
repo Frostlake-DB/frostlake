@@ -53,12 +53,12 @@ public class CtasSelfReplaceTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE keepme (id INTEGER)");
         engine.execute("INSERT INTO keepme VALUES (42)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nObject 'NO_SUCH_SOURCE' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE OR REPLACE TABLE keepme AS SELECT id FROM no_such_source");
             }
-        });
+        }).getMessage());
 
         final ResultSet rs = engine.executeQuery("SELECT id FROM keepme");
         assertEquals(42, ((Number) rs.getRows().get(0).getValue(0)).intValue());

@@ -102,7 +102,7 @@ public final class BlockFlowChains {
             before++;
         }
         for (final FrostlakeParser.TableSourceContext source : sourcesOf(statement)) {
-            final int back = Integer.parseInt(source.POSITIONAL_PARAMETER().getText().substring(1));
+            final int back = SqlIdentifiers.positionOf(source.POSITIONAL_PARAMETER().getText());
             if (back >= 1 && (!chained || back > before + 1)) {
                 throw new RuntimeException(SqlCompilationError.at(0, -1,
                     "invalid identifier 'SQL_PIPE_" + back + "'"));

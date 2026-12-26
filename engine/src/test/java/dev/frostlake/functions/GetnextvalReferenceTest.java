@@ -263,4 +263,16 @@ public class GetnextvalReferenceTest extends MeasuredCellsTestSupport {
     private static String described(final String nameAndType, final String nullable) {
         return nameAndType + "|COLUMN|" + nullable + "|null|N|N|null|null|null|null|null|null";
     }
+
+    @Test
+    public void everyOtherNameIsLookedAtBeforeASequence() {
+        engine.execute("CREATE OR REPLACE SEQUENCE s");
+        assertCells(new String[][] {
+            {"SELECT s, zz",
+                "REFUSED SQL compilation error: error line 1 at position 10 | invalid identifier 'ZZ'"},
+            {"SELECT * FROM VALUES (s)",
+                "REFUSED SQL compilation error: | Invalid reference to sequence object without "
+                + "nextval: S."},
+        });
+    }
 }

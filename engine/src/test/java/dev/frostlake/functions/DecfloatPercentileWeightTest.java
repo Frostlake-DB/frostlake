@@ -140,10 +140,14 @@ public class DecfloatPercentileWeightTest extends MeasuredCellsTestSupport {
         assertAnswer("0.0999999999999999778x",
             "SELECT PERCENTILE_CONT(0.1) WITHIN GROUP (ORDER BY x)::VARCHAR || 'x' FROM (SELECT DECFLOAT '0' x UNION "
                 + "ALL SELECT NULL UNION ALL SELECT DECFLOAT '1')");
-        answer("SELECT PERCENTILE_CONT(0.1::FLOAT) WITHIN GROUP (ORDER BY x)::VARCHAR || 'x' FROM (SELECT DECFLOAT "
-            + "'0' x UNION ALL SELECT DECFLOAT '1')");
-        answer("SELECT PERCENTILE_CONT(DECFLOAT '0.1') WITHIN GROUP (ORDER BY x)::VARCHAR || 'x' FROM (SELECT "
-            + "DECFLOAT '0' x UNION ALL SELECT DECFLOAT '1')");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 0 to function PERCENTILE_CONT needs to be "
+                + "constant, found 'CAST(CAST(0.1 AS FLOAT) AS NUMBER(18,0))'",
+            "SELECT PERCENTILE_CONT(0.1::FLOAT) WITHIN GROUP (ORDER BY x)::VARCHAR || 'x' FROM (SELECT DECFLOAT "
+                + "'0' x UNION ALL SELECT DECFLOAT '1')");
+        assertEngineAnswer("REFUSED SQL compilation error: | argument 0 to function PERCENTILE_CONT needs to be "
+                + "constant, found 'CAST(decfloat '0.1' AS NUMBER(18,0))'",
+            "SELECT PERCENTILE_CONT(DECFLOAT '0.1') WITHIN GROUP (ORDER BY x)::VARCHAR || 'x' FROM (SELECT "
+                + "DECFLOAT '0' x UNION ALL SELECT DECFLOAT '1')");
         assertAnswer("0.1x",
             "SELECT PERCENTILE_CONT(0.1) WITHIN GROUP (ORDER BY x)::VARCHAR || 'x' FROM (SELECT 0::FLOAT x UNION ALL "
                 + "SELECT 1::FLOAT)");

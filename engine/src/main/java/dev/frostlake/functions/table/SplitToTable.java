@@ -16,7 +16,10 @@
 
 package dev.frostlake.functions.table;
 
+import dev.frostlake.executor.QueryMemory;
+import dev.frostlake.executor.StatementCancellation;
 import dev.frostlake.functions.TableFunction;
+import dev.frostlake.functions.scalar.SharedFunctionHelpers;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
@@ -25,9 +28,9 @@ import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 
 import java.util.ArrayList;
+import java.util.Collections;
 import java.util.List;
 import java.util.Map;
-import java.util.regex.Pattern;
 
 /**
  * SPLIT_TO_TABLE — splits a string into one row per part, as SEQ, INDEX and VALUE.
@@ -83,24 +86,23 @@ public class SplitToTable extends TableFunction {
 
         final String input = stringValue.toString();
         final String delimiter = delimiterValue.toString();
-        final List<String> parts = new ArrayList<>();
+        final List<String> parts;
         if (delimiter.isEmpty()) {
-            // An empty delimiter splits nowhere: live answers a single row holding the whole string.
-            parts.add(input);
+            // An empty delimiter splits nowhere: the answer is a single row holding the whole string.
+            parts = Collections.singletonList(input);
         } else {
-            // -1 keeps trailing empty parts, which live also keeps.
-            for (final String part : input.split(Pattern.quote(delimiter), -1)) {
-                parts.add(part);
-            }
+            QueryMemory.requireRoomForParts(input, delimiter);
+            parts = SharedFunctionHelpers.splitAt(input, delimiter);
         }
 
         final long inputSequence = InputRecordSequence.current();
         for (int i = 0; i < parts.size(); i++) {
+            StatementCancellation.tick();
             final List<Object> values = new ArrayList<>();
             values.add(inputSequence);
             values.add((long) (i + 1));
             values.add(parts.get(i));
-            rows.add(new Row(values));
+            rows.add(QueryMemory.charge(new Row(values), null));
         }
         return new ResultSet(columns, rows);
     }

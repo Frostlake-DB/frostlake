@@ -18,6 +18,7 @@ package dev.frostlake.http;
 
 import dev.frostlake.ExecutionResult;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.functions.scalar.file.PresignedUrls;
 import org.junit.jupiter.api.AfterAll;
 import org.junit.jupiter.api.BeforeAll;
 import org.junit.jupiter.api.Test;
@@ -25,11 +26,15 @@ import org.junit.jupiter.api.Test;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.net.URI;
+import java.net.URLEncoder;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.time.Instant;
+import java.util.Base64;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -158,5 +163,36 @@ public class StageFileUrlHandlerTest {
         final HttpResponse<String> posted = client.send(HttpRequest.newBuilder().uri(URI.create(url))
             .POST(HttpRequest.BodyPublishers.ofString("x")).build(), HttpResponse.BodyHandlers.ofString());
         assertEquals(405, posted.statusCode());
+    }
+
+    /** Both kinds of signed URL serve the file up to the second they expire at, and answer 403 after it. */
+    @Test
+    public void aSignedUrlIsRefusedOnceItHasExpired() throws Exception {
+        put("st", "expiring.csv", "e\n");
+        final long[] expiry = new long[1];
+        final String presigned = value("SELECT GET_PRESIGNED_URL(@st, 'expiring.csv')");
+        final String token = presigned.substring(presigned.indexOf(PresignedUrls.CONTEXT)
+            + PresignedUrls.CONTEXT.length(), presigned.lastIndexOf('/'));
+        final Path file = PresignedUrls.verify(token, expiry);
+        final String scoped = value("SELECT BUILD_SCOPED_FILE_URL(@st, 'expiring.csv')");
+        final long now = Instant.now().getEpochSecond();
+        for (final long expiresAt : new long[] {now + 3600, now - 60}) {
+            final String signed = PresignedUrls.sign(file, expiresAt);
+            final String sealed = Base64.getEncoder().encodeToString(
+                ("0123456789abcdef" + signed).getBytes(StandardCharsets.UTF_8));
+            for (final String url : new String[] {
+                baseUrl + PresignedUrls.CONTEXT + signed + "/expiring.csv",
+                scoped.substring(0, scoped.lastIndexOf('/') + 1) + URLEncoder.encode(sealed, StandardCharsets.UTF_8),
+            }) {
+                final HttpResponse<String> answer = fetch(url);
+                if (expiresAt > now) {
+                    assertEquals(200, answer.statusCode(), url + " -> " + answer.body());
+                    assertEquals("e\n", answer.body());
+                } else {
+                    assertEquals(403, answer.statusCode(), url + " -> " + answer.body());
+                    assertTrue(answer.body().contains("<Message>Request has expired</Message>"), answer.body());
+                }
+            }
+        }
     }
 }

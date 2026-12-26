@@ -119,9 +119,11 @@ public final class JdbcBackend implements Backend {
         final ResultSetMetaData meta = rs.getMetaData();
         final int width = meta.getColumnCount();
         final List<String> names = new ArrayList<>();
+        final List<CellKind> kinds = new ArrayList<>();
         final boolean[] semiStructured = new boolean[width];
         for (int i = 1; i <= width; i++) {
             names.add(meta.getColumnLabel(i));
+            kinds.add(CellKind.of(meta.getColumnTypeName(i)));
             semiStructured[i - 1] = SemiStructuredCells.isSemiStructured(meta.getColumnTypeName(i));
         }
         final List<List<String>> grid = new ArrayList<>();
@@ -134,6 +136,7 @@ public final class JdbcBackend implements Backend {
             grid.add(cells);
         }
         out.setColumns(names);
+        out.setKinds(kinds);
         out.setRows(grid);
     }
 
@@ -146,11 +149,11 @@ public final class JdbcBackend implements Backend {
         // none at all. Both are restored to what the session opened with, BEFORE the reset statements
         // that need them.
         if (openingRole != null) {
-            statement.execute("USE ROLE " + openingRole);
+            statement.execute(Backend.useRole(openingRole));
         }
         // A case may take its secondary roles to read through them; the next one starts with none again, the
         // setting the session opened with.
-        statement.execute("USE SECONDARY ROLES NONE");
+        statement.execute(NO_SECONDARY_ROLES);
         if (openingWarehouse != null) {
             statement.execute("USE WAREHOUSE " + openingWarehouse);
         }

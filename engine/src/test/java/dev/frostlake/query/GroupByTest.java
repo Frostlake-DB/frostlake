@@ -109,10 +109,10 @@ public class GroupByTest extends BaseDatabaseTest {
     @Test
     public void testGroupByWithMinMax() {
         final ResultSet result = engine.executeQuery(
-            "SELECT department, MIN(age), MAX(age) FROM employees GROUP BY department"
+            "SELECT department, MIN(age), MAX(age) FROM employees GROUP BY department ORDER BY department"
         );
 
-        assertEquals(3, result.getRowCount());
+        assertEquals("Engineering,28,30|HR,40,40|Sales,32,35", rows(result));
     }
 
     @Test
@@ -123,6 +123,8 @@ public class GroupByTest extends BaseDatabaseTest {
 
         assertEquals(3, result.getRowCount());
         assertEquals(4, result.getColumnCount());
+        assertEquals("Engineering|3|90000.000000|95000 ;; HR|1|65000.000000|65000 ;; Sales|2|72500.000000|75000",
+            rowsInAnyOrder(result));
     }
 
     @Test
@@ -141,9 +143,25 @@ public class GroupByTest extends BaseDatabaseTest {
     @Test
     public void testGroupByWithWhere() {
         final ResultSet result = engine.executeQuery(
-            "SELECT department, COUNT(*) FROM employees WHERE salary > 70000 GROUP BY department"
+            "SELECT department, COUNT(*) FROM employees WHERE salary > 70000 GROUP BY department ORDER BY department"
         );
 
-        assertTrue(result.getRowCount() >= 1);
+        assertEquals("Engineering,3|Sales,1", rows(result));
+    }
+
+    private String rows(final ResultSet result) {
+        final StringBuilder joined = new StringBuilder();
+        for (final Row row : result.getRows()) {
+            if (joined.length() > 0) {
+                joined.append('|');
+            }
+            for (int i = 0; i < row.size(); i++) {
+                if (i > 0) {
+                    joined.append(',');
+                }
+                joined.append(row.getValue(i));
+            }
+        }
+        return joined.toString();
     }
 }

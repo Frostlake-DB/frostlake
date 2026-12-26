@@ -25,6 +25,7 @@ import dev.frostlake.values.BinaryValue;
  * survives as {@link #isFixed}, which one metadata cell reads: SHOW COLUMNS' {@code fixed} flag.
  */
 public class BinaryType extends DataType {
+    private static final long serialVersionUID = 1313615925785899942L;
 
     private final int maxLength;
 

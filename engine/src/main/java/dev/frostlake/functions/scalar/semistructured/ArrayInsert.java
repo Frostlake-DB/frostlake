@@ -108,9 +108,9 @@ public class ArrayInsert extends BuiltInFunction {
         }
         final List<JsonNode> inserted = Collections.singletonList(element);
         // Past the end the element follows the holes; before the first element it leads them.
-        return new ArrayNode(ArrayFunctionHelper.MAPPER.getNodeFactory(), pos >= 0
+        return new ComputedArrayNode(ArrayFunctionHelper.MAPPER.getNodeFactory(), pos >= 0
             ? new PaddedArrayElements(elements, (int) holes, inserted)
-            : new PaddedArrayElements(inserted, (int) holes, elements));
+            : new PaddedArrayElements(inserted, (int) holes, elements), n + 1);
     }
 
     @Override

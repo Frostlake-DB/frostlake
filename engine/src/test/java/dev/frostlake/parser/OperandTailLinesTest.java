@@ -33,17 +33,17 @@ public class OperandTailLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatFollowsAnOverOrABang() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE pg (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO pg VALUES (1, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE po (x INT)");
-        answer(
+        engine.execute(
             "INSERT INTO po VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE pq (x INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO pq VALUES (1, TRUE)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 10 unexpected '!'. | syntax error "
@@ -129,17 +129,17 @@ public class OperandTailLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWindowedValueIsToldAsParsed() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE pg (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO pg VALUES (1, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE po (x INT)");
-        answer(
+        engine.execute(
             "INSERT INTO po VALUES (1), (2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE pq (x INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO pq VALUES (1, TRUE)");
         assertAnswer(
             "REFUSED SQL compilation error: | Invalid query block: (.",

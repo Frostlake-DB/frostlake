@@ -59,6 +59,16 @@ public final class UdfRuntimes {
     }
 
     /**
+     * Tells every discovered runtime that a block on this thread is between two of its statements (see
+     * {@link UdfLanguageRuntime#betweenStatements}).
+     */
+    public static void betweenStatements() {
+        for (final UdfLanguageRuntime runtime : RUNTIMES.values()) {
+            runtime.betweenStatements();
+        }
+    }
+
+    /**
      * The runtime for {@code language}, or null when no module provides it. Unlike {@link #require},
      * this is for callers that carry on without one — a CREATE-time body check can only judge a body
      * whose language is installed, and accepts it otherwise.

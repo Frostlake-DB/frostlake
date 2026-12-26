@@ -38,7 +38,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * tolerant of the parameter suffixes the engines spell differently.
  */
 public class AlterColumnTest extends BaseDatabaseTest {
+
     private static final Logger logger = LoggerFactory.getLogger(AlterColumnTest.class);
+
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     /** The DESCRIBE TABLE type cell for one column. */
     private String columnType(final String table, final String column) {
@@ -169,12 +175,12 @@ public class AlterColumnTest extends BaseDatabaseTest {
 
         engine.execute("CREATE TABLE test_table (id INTEGER)");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 1 at position 36\ninvalid identifier 'NON_EXISTENT'", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE test_table ALTER COLUMN non_existent SET DATA TYPE VARCHAR");
             }
-        });
+        }).getMessage());
 
         logger.info("ALTER COLUMN on non-existent column correctly throws exception");
     }
@@ -183,12 +189,12 @@ public class AlterColumnTest extends BaseDatabaseTest {
     public void testAlterColumnNonExistentTable() {
         logger.info("Testing ALTER COLUMN on non-existent table");
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals(hinted("SQL compilation error:\nTable 'TEST_DB.TEST_SCHEMA.NON_EXISTENT' does not exist or not authorized."), assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("ALTER TABLE non_existent ALTER COLUMN col SET DATA TYPE VARCHAR");
             }
-        });
+        }).getMessage());
 
         logger.info("ALTER COLUMN on non-existent table correctly throws exception");
     }
@@ -197,7 +203,8 @@ public class AlterColumnTest extends BaseDatabaseTest {
     public void testAlterColumnWithIfExists() {
         logger.info("Testing ALTER COLUMN with IF EXISTS on non-existent table");
 
-        engine.execute("ALTER TABLE IF EXISTS non_existent ALTER COLUMN col SET DATA TYPE VARCHAR");
+        assertEquals("Statement executed successfully.",
+            answerOf("ALTER TABLE IF EXISTS non_existent ALTER COLUMN col SET DATA TYPE VARCHAR"));
 
         logger.info("ALTER COLUMN with IF EXISTS succeeds without error");
     }

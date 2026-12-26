@@ -16,10 +16,12 @@
 
 package dev.frostlake.metastore.model;
 
+import dev.frostlake.executor.SqlAccessControlError;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.metastore.CloneReferences;
 import dev.frostlake.metastore.NameKeys;
+import dev.frostlake.metastore.NameMap;
 import dev.frostlake.metastore.PolicyReferences;
 import dev.frostlake.metastore.SqlObject;
 import dev.frostlake.metastore.SystemDatabase;
@@ -27,10 +29,10 @@ import dev.frostlake.metastore.SystemDatabaseSight;
 import dev.frostlake.metastore.TagAssignments;
 
 import java.util.ArrayList;
+import java.util.HashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
-import java.util.concurrent.ConcurrentHashMap;
 
 public class Database extends SqlObject {
 
@@ -55,6 +57,21 @@ public class Database extends SqlObject {
     private boolean readOnly = false;
     /** The primary a secondary database was declared a replica of, {@code ORG.ACCOUNT.DATABASE}; null otherwise. */
     private String replicaOf;
+    /** The share the database was made from, or null for a database of this account. */
+    private String sharedFrom;
+    /**
+     * The identities a secondary database's tables and tags took in this account, by the identities they have in
+     * the primary's: what a refresh brings again is the object it was here.
+     */
+    private Map<String, String> replicaIdentities = new HashMap<String, String>();
+    /** Set once a database of this process is made a secondary (see {@link #anySecondaryDeclared}). */
+    private static volatile boolean secondaryDeclared;
+    /** Whether replication or failover was enabled for the database, which makes it a primary. */
+    private boolean replicationPrimary;
+    /** The accounts replication is enabled to, in the order they were named. */
+    private final List<String> replicationAccounts = new ArrayList<>();
+    /** The accounts failover is enabled to, in the order they were named. */
+    private final List<String> failoverAccounts = new ArrayList<>();
 
     /** TRANSIENT, as written on the CREATE; every schema inside inherits it. */
     private boolean transientObject;
@@ -77,7 +94,7 @@ public class Database extends SqlObject {
 
     public Database(final String name) {
         super(name);
-        this.schemas = new ConcurrentHashMap<>();
+        this.schemas = new NameMap<>();
 
         // Create default PUBLIC schema
         registerSchema("PUBLIC", new Schema("PUBLIC"));
@@ -98,6 +115,26 @@ public class Database extends SqlObject {
         InformationSchemaViews.seed(infoSchema);
     }
 
+    /**
+     * This database as SHOW DATABASES HISTORY lists a version that was purged: its own name, owner, comment,
+     * options, retention and times, and nothing of what it held - a purged version's schemas and their objects
+     * are gone, and kept with it they stayed in memory for as long as the engine ran.
+     *
+     * @return the listing's database
+     */
+    public Database listedOnly() {
+        final Database listed = new Database(getName());
+        listed.schemas.clear();
+        listed.setOwner(getOwner());
+        listed.setComment(getComment());
+        listed.restoreCreatedTime(getCreatedTime());
+        listed.restoreLastDdlTime(getLastDdlTime());
+        listed.getParameters().copyFrom(parameters);
+        listed.setDataRetentionTimeInDays(dataRetentionTimeInDays);
+        listed.setTransientObject(transientObject);
+        return listed;
+    }
+
     /** A renamed database re-stamps its schemas, which spell their members' full names under it. */
     @Override
     public void rename(final String newName) {
@@ -114,14 +151,22 @@ public class Database extends SqlObject {
     }
 
     public void addSchema(final Schema schema) {
-        final String name = schema.getName();
+        requireSchemaNameFree(schema.getName());
+        registerSchema(schema.getName(), schema);
+    }
+
+    /**
+     * Refuses a new schema's name when a schema of this database has it.
+     *
+     * @param name the schema's canonical name
+     */
+    public void requireSchemaNameFree(final String name) {
         if (schemas.containsKey(name)) {
             // Live names no KIND here — every object that finds its name taken gets the same sentence, with
             // the name quoted only where it has to be.
             throw new RuntimeException(SqlCompilationError.of(
                 "Object '" + SqlIdentifiers.spellCanonical(name) + "' already exists."));
         }
-        registerSchema(name, schema);
     }
 
     /**
@@ -146,7 +191,7 @@ public class Database extends SqlObject {
     public void dropSchema(final String name, final boolean cascade) {
         final String key = NameKeys.keyFor(schemas, name);
         if ("INFORMATION_SCHEMA".equals(key)) {
-            throw new RuntimeException("Cannot drop INFORMATION_SCHEMA schema");
+            throw new RuntimeException(SqlAccessControlError.insufficientPrivileges("schema", key));
         }
         if (!schemas.containsKey(key)) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Schema", getName() + "." + name));
@@ -286,6 +331,8 @@ public class Database extends SqlObject {
                 // cloned database without PUBLIC's functions, procedures, sequences, streams, tasks,
                 // stages, file formats and policies, and its tables without their policies.
                 final Schema clonedSchema = schema.clone(content);
+                // A schema of a cloned database keeps its owner, as every child of a cloned container does.
+                clonedSchema.setOwner(schema.getOwner());
                 clonedDb.registerSchema(schemaName, clonedSchema);
                 clonedFrom.add(schema);
                 clonedTo.add(clonedSchema);
@@ -310,26 +357,18 @@ public class Database extends SqlObject {
     }
 
     /**
-     * Clone a schema within this database
+     * A clone of a schema, named for its place in this database and not put there yet: a clone that replaces a schema,
+     * its own source among them, is made while that one stands.
+     *
+     * @param sourceSchema the schema cloned
+     * @param targetName   the clone's name
+     * @param content      what the clause asks for (see CloneContent)
+     * @return the clone, for {@link #addSchema}
      */
-    public Schema cloneSchema(final String sourceName, final String targetName, final CloneContent content) {
-        final Schema sourceSchema = schemaExact(sourceName);
+    public Schema clonedSchema(final Schema sourceSchema, final String targetName, final CloneContent content) {
         final Schema clonedSchema = sourceSchema.clone(content);
         clonedSchema.rename(targetName);
-        addSchema(clonedSchema);
-        repointClonedAttachments(sourceSchema, clonedSchema);
-        return clonedSchema;
-    }
-
-    /**
-     * Clone a schema from this database to another database
-     */
-    public Schema cloneSchemaTo(final String sourceName, final Database targetDb, final String targetName,
-                                final CloneContent content) {
-        final Schema sourceSchema = schemaExact(sourceName);
-        final Schema clonedSchema = sourceSchema.clone(content);
-        clonedSchema.rename(targetName);
-        targetDb.addSchema(clonedSchema);
+        clonedSchema.setDatabaseName(getName());
         repointClonedAttachments(sourceSchema, clonedSchema);
         return clonedSchema;
     }
@@ -353,9 +392,83 @@ public class Database extends SqlObject {
         return replicaOf;
     }
 
+    /**
+     * The identities a secondary database's tables and tags took in this account, by the identities they have in
+     * the primary's.
+     *
+     * @return a copy of them; empty for a database no refresh has filled
+     */
+    public synchronized Map<String, String> getReplicaIdentities() {
+        return new HashMap<String, String>(replicaIdentities);
+    }
+
+    /**
+     * Keeps the identities a refresh gave what it brought, or a snapshot saved.
+     *
+     * @param identities the identities, by the primary's; null for none
+     */
+    public synchronized void setReplicaIdentities(final Map<String, String> identities) {
+        this.replicaIdentities = identities == null ? new HashMap<String, String>()
+            : new HashMap<String, String>(identities);
+    }
+
+    /** The share this database was made from, with its account, or null for a database that was not. */
+    public String getSharedFrom() {
+        return sharedFrom;
+    }
+
+    /** Makes the database one imported from that share of another account: read-only, like a secondary database. */
+    public void setSharedFrom(final String sharedFrom) {
+        this.sharedFrom = sharedFrom;
+        if (sharedFrom != null) {
+            secondaryDeclared = true;
+        }
+    }
+
+    /** Whether another account fills the database, a primary's or a share's, and nothing here writes it. */
+    public boolean isFilledElsewhere() {
+        return replicaOf != null || sharedFrom != null;
+    }
+
     /** Makes the database a secondary of that primary. */
     public void setReplicaOf(final String replicaOf) {
         this.replicaOf = replicaOf;
+        if (replicaOf != null) {
+            secondaryDeclared = true;
+        }
+    }
+
+    /**
+     * Whether any database of this process was ever made a secondary: until one is, no statement need look whether
+     * what it changes is a secondary database's.
+     *
+     * @return whether one was
+     */
+    public static boolean anySecondaryDeclared() {
+        return secondaryDeclared;
+    }
+
+    /**
+     * Whether the database is a primary: replication or failover was enabled for it once. It stays one when both
+     * are disabled again, for every account.
+     */
+    public boolean isReplicationPrimary() {
+        return replicationPrimary;
+    }
+
+    /** Makes the database a primary, or an ordinary database again. */
+    public void setReplicationPrimary(final boolean replicationPrimary) {
+        this.replicationPrimary = replicationPrimary;
+    }
+
+    /** The accounts a replica of this primary may be created and refreshed in, {@code ORG.ACCOUNT}, as enabled. */
+    public List<String> getReplicationAccounts() {
+        return replicationAccounts;
+    }
+
+    /** The accounts a replica of this primary may be promoted in, {@code ORG.ACCOUNT}, as enabled. */
+    public List<String> getFailoverAccounts() {
+        return failoverAccounts;
     }
 
     public boolean isReadOnly() {

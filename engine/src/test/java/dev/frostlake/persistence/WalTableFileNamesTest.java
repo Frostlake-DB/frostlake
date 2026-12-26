@@ -105,18 +105,25 @@ public class WalTableFileNamesTest {
         engine.execute("INSERT INTO Q.S.\"a/b\" VALUES (40)");
     }
 
-    /** The one checkpoint snapshot written, its catalog file there. */
+    /** The one checkpoint snapshot written, its state file there. */
     private Path writtenCheckpoint() throws IOException {
         Path found = null;
         try (DirectoryStream<Path> snapshots = Files.newDirectoryStream(dir.resolve("wal-checkpoints"), "cp-*")) {
             for (final Path snapshot : snapshots) {
-                if (Files.isRegularFile(snapshot.resolve("catalog.dat"))) {
+                if (Files.isRegularFile(snapshot.resolve("state"))) {
                     found = snapshot;
                 }
             }
         }
         assertNotNull(found, "the checkpoint must write its snapshot");
         return found;
+    }
+
+    /** Writes a checkpoint again as the versions before the files of rows did: a file for each table. */
+    private Path inTheFormerForm(final DatabaseEngine engine, final Path checkpoint) throws IOException {
+        Files.move(checkpoint.resolve("state"), dir.resolve("state"));
+        engine.checkpointStateTo(checkpoint);
+        return checkpoint;
     }
 
     /** What the engine recovering from the log answers for each table, with no replay failing. */
@@ -153,7 +160,7 @@ public class WalTableFileNamesTest {
         engine.execute("CREATE TABLE D.PUBLIC.t2 (s STRING)");
         engine.execute("INSERT INTO D.PUBLIC.t2 VALUES ('two')");
         engine.checkpoint();
-        final Path tables = writtenCheckpoint().resolve("tables");
+        final Path tables = inTheFormerForm(engine, writtenCheckpoint()).resolve("tables");
         // As a snapshot written before the digest names kept them.
         toFormerName(tables, "D", "PUBLIC", "T1", tables);
         toFormerName(tables, "D", "PUBLIC", "T2", tables);
@@ -179,7 +186,7 @@ public class WalTableFileNamesTest {
         engine.execute("CREATE TABLE A.B_C.T (y STRING)");
         engine.execute("INSERT INTO A.B_C.T VALUES ('only-one')");
         engine.checkpoint();
-        final Path tables = writtenCheckpoint().resolve("tables");
+        final Path tables = inTheFormerForm(engine, writtenCheckpoint()).resolve("tables");
         // A snapshot written before the digest names kept both tables in one file, the last one written winning.
         toFormerName(tables, "A", "B_C", "T", tables);
         Files.move(tables.resolve(DiskTableDataStore.fileName("A_B", "C", "T")),

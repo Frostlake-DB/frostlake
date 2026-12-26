@@ -142,6 +142,21 @@ public class AccountAndUserPrivilegesTest {
     }
 
     @Test
+    public void usersChangeNothingElseOfTheirOwn() {
+        asUser("r1");
+        for (final String change : new String[] {"LOGIN_NAME = 'zz'", "PASSWORD = 'Right-Passw0rd-123'",
+            "DISABLED = TRUE", "EMAIL = 'a@b.pl'", "DEFAULT_SECONDARY_ROLES = ('ALL')", "MUST_CHANGE_PASSWORD = TRUE",
+            "DEFAULT_ROLE = r1 LOGIN_NAME = 'zz'"}) {
+            assertEquals("SQL access control error:\nInsufficient privileges to operate on user 'U'. Your primary role"
+                + " R1 must have MODIFY granted on USER U.", refusal("ALTER USER u SET " + change), change);
+        }
+        asSystem();
+        engine.execute("GRANT OWNERSHIP ON USER u TO ROLE r1");
+        asUser("r1");
+        engine.execute("ALTER USER u SET LOGIN_NAME = 'zz'");
+    }
+
+    @Test
     public void theRoleThatOwnsAUserAltersIt() {
         asSystem();
         engine.execute("GRANT ROLE USERADMIN TO USER u");

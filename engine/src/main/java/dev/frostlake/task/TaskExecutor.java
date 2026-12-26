@@ -17,6 +17,11 @@
 package dev.frostlake.task;
 
 import dev.frostlake.metastore.QueryHistory;
+import dev.frostlake.metastore.model.Alert;
+import dev.frostlake.metastore.model.AlertExecution;
+import dev.frostlake.metastore.model.NewDataWatch;
+import dev.frostlake.metastore.model.Task;
+import dev.frostlake.metastore.model.TaskExecution;
 import dev.frostlake.storage.ResultSet;
 import java.util.List;
 import java.util.Map;
@@ -110,12 +115,93 @@ public interface TaskExecutor {
     /**
      * Run what the scheduler starts on a thread of its own - a task's scheduled run, an alert's scheduled evaluation,
      * a dynamic table's scheduled refresh - holding the engine as a session's statement holds it, so that no
-     * statement of a session runs meanwhile and the run's own checkpoint sees no session's work half done. This
-     * default just runs it.
+     * statement of a session runs meanwhile and the run's own checkpoint sees no session's work half done. A
+     * statement of the run that meets a table or a stream another session's open transaction holds waits for it as
+     * a session's statement does, the engine given up for that long. This default just runs it.
      *
      * @param work what the scheduler runs
      */
     default void runScheduled(final Runnable work) {
         work.run();
+    }
+
+    /**
+     * {@link #runScheduled} for the dynamic tables' scheduled refreshes, which may let the engine go while one of
+     * them computes and take it again to publish what it computed: the work holds the engine as a session's
+     * statement that runs alone holds it, and nothing beside it that it could not let go. Where the engine cannot be
+     * let go so - there is nobody it runs beside, or what is held must be kept - the work runs as any scheduled
+     * run does. This default does that.
+     *
+     * @param work the refreshes of one hold of the sweep
+     */
+    default void runRefreshing(final Runnable work) {
+        runScheduled(work);
+    }
+
+    /**
+     * Start watching the table or the view an alert on new data reads, in the session's current schema. This default
+     * watches nothing.
+     *
+     * @param alertName the alert's name
+     * @param condition the alert's condition
+     * @param replaced  whether the source took the place of the one watched before, whose every row is then new
+     * @return the watch, or null when there is nothing to watch
+     */
+    default NewDataWatch watchNewData(final String alertName, final String condition, final boolean replaced) {
+        return null;
+    }
+
+    /**
+     * Run a look the scheduler takes on a thread of its own to see whether anything is due - it reads the catalog
+     * and changes nothing - sharing the engine as a query does, so that no session's statement waits for it. This
+     * default just runs it.
+     *
+     * @param look what the scheduler looks at
+     */
+    default void runLooking(final Runnable look) {
+        look.run();
+    }
+
+    /**
+     * A task's run is in its history, or a root's count of failed graph runs has changed: told once the task holds it,
+     * for what keeps it across a restart. This default keeps nothing.
+     *
+     * @param key       the scheduler key the catalog holds the task under
+     * @param task      the task
+     * @param run       the run, or null where only the task's state changed
+     * @param suspended whether the task's last run is the one that suspended it
+     */
+    default void taskRan(final String key, final Task task, final TaskExecution run, final boolean suspended) {
+    }
+
+    /**
+     * {@link #taskRan} for an alert's evaluation.
+     *
+     * @param database  the alert's database
+     * @param schema    its schema
+     * @param alert     the alert
+     * @param execution the evaluation
+     */
+    default void alertEvaluated(final String database, final String schema, final Alert alert,
+                                final AlertExecution execution) {
+    }
+
+    /**
+     * Whether the calling thread replays a statement whose runs the write-ahead log has replayed already: it starts
+     * none. This default never does.
+     *
+     * @return true during such a replay
+     */
+    default boolean ranAlready() {
+        return false;
+    }
+
+    /**
+     * Lets the statements that wait for the engine run before what the scheduler runs next: called between two
+     * {@link #runScheduled} of one round - the dynamic tables' sweep refreshes one due table after the other - on
+     * the scheduler's thread, which holds nothing of the engine then. It comes back once every statement that waited
+     * for the engine when it was called has been given it. This default comes back at once.
+     */
+    default void standBehindWaiting() {
     }
 }

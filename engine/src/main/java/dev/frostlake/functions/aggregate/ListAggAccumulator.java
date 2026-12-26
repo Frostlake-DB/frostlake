@@ -69,14 +69,4 @@ public class ListAggAccumulator implements AggregateFunction.Accumulator, Decflo
         }
         return String.join(delimiter, values);
     }
-
-    @Override
-    public void reset() {
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        values.addAll(((ListAggAccumulator) other).values);
-    }
 }

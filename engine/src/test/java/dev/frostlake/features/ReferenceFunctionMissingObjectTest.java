@@ -59,7 +59,7 @@ public class ReferenceFunctionMissingObjectTest extends MeasuredCellsTestSupport
 
     @Test
     public void policyReferencesReadsADomainAsTheReferenceFunctionsDo() {
-        answer("CREATE OR REPLACE TABLE pr1449 (a INT)");
+        engine.execute("CREATE OR REPLACE TABLE pr1449 (a INT)");
         final String invalid = "REFUSED SQL compilation error: Invalid value '%s' for argument 'ref_entity_domain' for "
             + "function 'information_schema.policy_references'";
         final String entity = PR + "REF_ENTITY_NAME => 'pr1449', REF_ENTITY_DOMAIN => '%s'))";
@@ -98,7 +98,7 @@ public class ReferenceFunctionMissingObjectTest extends MeasuredCellsTestSupport
             {"SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES('\"anything\"', 'CORTEX AGENT'))",
                 any("Agent", "TEST_DB.TEST_SCHEMA.\"anything\"", "AGENT")},
         });
-        answer("CREATE OR REPLACE TAG tg1449");
+        engine.execute("CREATE OR REPLACE TAG tg1449");
         assertCells(new String[][] {
             {"SELECT SYSTEM$GET_TAG('tg1449', 'nosuch', 'CORTEX SEARCH SERVICE')", any("Cortex Search Service",
                 "NOSUCH", "CORTEX SEARCH SERVICE")},

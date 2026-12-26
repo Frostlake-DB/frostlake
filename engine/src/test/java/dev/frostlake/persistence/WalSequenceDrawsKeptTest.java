@@ -31,6 +31,7 @@ import java.nio.file.Files;
 import java.nio.file.Path;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -82,11 +83,12 @@ public class WalSequenceDrawsKeptTest {
         }
     }
 
-    /** Runs the statements in one session and answers the last one's answer. */
+    /** Runs the statements in one session, none refused before the last, and answers the last one's answer. */
     private static String run(final ConcurrentDatabaseEngine engine, final String... statements) {
         final SessionContext session = engine.createSession();
         String last = null;
         for (final String statement : statements) {
+            assertFalse(String.valueOf(last).startsWith("REFUSED"), statement + " follows " + last);
             last = answer(engine, session, statement);
         }
         return last;
@@ -111,8 +113,9 @@ public class WalSequenceDrawsKeptTest {
         final long viaView;
         final long viaFunction;
         try {
-            run(engine, "CREATE DATABASE d", "USE SCHEMA d.PUBLIC", "CREATE SEQUENCE s",
-                "CREATE VIEW v AS SELECT s.NEXTVAL AS n", "CREATE FUNCTION f() RETURNS INT AS 's.NEXTVAL'");
+            assertEquals("Function F successfully created.", run(engine, "CREATE DATABASE d", "USE SCHEMA d.PUBLIC",
+                "CREATE SEQUENCE s", "CREATE VIEW v AS SELECT s.NEXTVAL AS n",
+                "CREATE FUNCTION f() RETURNS INT AS 's.NEXTVAL'"));
             final long first = Long.parseLong(run(engine, "SELECT d.PUBLIC.s.NEXTVAL"));
             viaView = Long.parseLong(run(engine, "SELECT * FROM d.PUBLIC.v"));
             assertEquals(first + 1, viaView);
@@ -130,7 +133,7 @@ public class WalSequenceDrawsKeptTest {
         try {
             assertEquals("2", run(engine, "CREATE DATABASE d", "USE SCHEMA d.PUBLIC", "CREATE SEQUENCE s",
                 "SELECT s.NEXTVAL", "BEGIN", "SELECT s.NEXTVAL"));
-            run(engine, "ROLLBACK");
+            assertEquals("Statement executed successfully.", run(engine, "ROLLBACK"));
         } finally {
             engine.shutdown();
         }
@@ -141,11 +144,27 @@ public class WalSequenceDrawsKeptTest {
     public void aValueDrawnByAStatementThatFailedStaysDrawn() {
         final ConcurrentDatabaseEngine engine = new ConcurrentDatabaseEngine(walConfig());
         try {
-            run(engine, "CREATE DATABASE d", "USE SCHEMA d.PUBLIC", "CREATE SEQUENCE s", "CREATE TABLE t (a INT)");
+            assertEquals("Table T successfully created.", run(engine, "CREATE DATABASE d", "USE SCHEMA d.PUBLIC",
+                "CREATE SEQUENCE s", "CREATE TABLE t (a INT)"));
             assertTrue(run(engine, "USE SCHEMA d.PUBLIC", "INSERT INTO t SELECT s.NEXTVAL / 0").startsWith("REFUSED"));
         } finally {
             engine.shutdown();
         }
         assertEquals("2", nextAfterRestart());
+    }
+
+    @Test
+    public void aSequenceThatCountsDownGoesOnDownwardsAfterARestart() {
+        final ConcurrentDatabaseEngine engine = new ConcurrentDatabaseEngine(walConfig());
+        try {
+            assertEquals("View V successfully created.", run(engine, "CREATE DATABASE d", "USE SCHEMA d.PUBLIC",
+                "CREATE SEQUENCE s START = 10 INCREMENT = -2", "CREATE VIEW v AS SELECT s.NEXTVAL AS n"));
+            assertEquals("10", run(engine, "SELECT d.PUBLIC.s.NEXTVAL"));
+            assertEquals("8", run(engine, "SELECT * FROM d.PUBLIC.v"));
+            assertEquals("6", run(engine, "SELECT * FROM d.PUBLIC.v"));
+        } finally {
+            engine.shutdown();
+        }
+        assertEquals("4", nextAfterRestart());
     }
 }

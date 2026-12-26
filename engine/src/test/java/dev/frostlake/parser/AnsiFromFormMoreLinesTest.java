@@ -28,7 +28,7 @@ public class AnsiFromFormMoreLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCastAroundTheCall() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected 'FROM'. | syntax "
@@ -69,7 +69,9 @@ public class AnsiFromFormMoreLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected 'FROM'. | syntax "
                 + "error line 1 at position 40 unexpected 'AS'. | syntax error line 1 at position 46 unexpected ')'.",
             "SELECT UPPER(CAST(TRIM(BOTH ' ' FROM b) AS INT)) FROM t");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'PLACING'. | syntax error "
+                + "line 1 at position 36 unexpected ''x''. | syntax error line 1 at position 45 unexpected '2'.",
             "SELECT UPPER(CAST(OVERLAY(b PLACING 'x' FROM 2) AS INT)) FROM t");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 44 unexpected 'FROM'. | syntax "
@@ -143,7 +145,7 @@ public class AnsiFromFormMoreLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void groupsAndBlocks() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'FROM'. | syntax "
@@ -185,7 +187,7 @@ public class AnsiFromFormMoreLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aClausesOperandIsReadOnFrom() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 36 unexpected 'FROM'. | syntax "

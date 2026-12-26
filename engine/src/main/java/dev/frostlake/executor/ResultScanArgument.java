@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.expressions.ExpressionSource;
+import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.functions.scalar.context.LastQueryId;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.types.DecimalText;
@@ -126,7 +128,8 @@ final class ResultScanArgument {
         }
         if (argument instanceof FrostlakeParser.QualifiedNameExprContext) {
             final Token name = argument.getStart();
-            throw new RuntimeException(SqlCompilationError.at(name.getLine(), name.getCharPositionInLine(),
+            final SourcePosition place = ExpressionSource.place(name.getLine(), name.getCharPositionInLine());
+            throw new RuntimeException(SqlCompilationError.at(place.getLine(), place.getCharPositionInLine(),
                 "Invalid result query ID, found '" + name.getText() + "'"));
         }
         if (argument instanceof FrostlakeParser.JsonArrayExprContext

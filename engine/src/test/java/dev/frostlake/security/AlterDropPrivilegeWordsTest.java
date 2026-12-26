@@ -104,13 +104,13 @@ public class AlterDropPrivilegeWordsTest extends BaseDatabaseTest {
         engine.execute("CREATE MATERIALIZED VIEW aw_mv AS SELECT a FROM aw_base");
         giveAway("DYNAMIC TABLE aw_dt");
         giveAway("MATERIALIZED VIEW aw_mv");
-        final String dynamicOwnership = refused("dynamic_table", "AW_DT", "OWNERSHIP", "DYNAMIC TABLE",
+        final String dynamicOwnership = refused("dynamic table", "AW_DT", "OWNERSHIP", "TABLE",
             inSchema("AW_DT"));
         assertEquals(dynamicOwnership, refusal("DROP DYNAMIC TABLE aw_dt"));
         assertEquals(dynamicOwnership, refusal("ALTER DYNAMIC TABLE aw_dt RENAME TO aw_dt2"));
-        assertEquals(refused("dynamic_table", "AW_DT", "MODIFY", "DYNAMIC TABLE", inSchema("AW_DT")),
+        assertEquals(refused("dynamic table", "AW_DT", "MODIFY", "TABLE", inSchema("AW_DT")),
             refusal("ALTER DYNAMIC TABLE aw_dt SET COMMENT = 'x'"));
-        assertEquals(refused("dynamic_table", "AW_DT", "OPERATE", "DYNAMIC TABLE", inSchema("AW_DT")),
+        assertEquals(refused("dynamic table", "AW_DT", "OPERATE", "TABLE", inSchema("AW_DT")),
             refusal("ALTER DYNAMIC TABLE aw_dt SUSPEND"));
         final String viewOwnership = refused("materialized_view", "AW_MV", "OWNERSHIP", "TABLE", inSchema("AW_MV"));
         assertEquals(viewOwnership, refusal("DROP MATERIALIZED VIEW aw_mv"));

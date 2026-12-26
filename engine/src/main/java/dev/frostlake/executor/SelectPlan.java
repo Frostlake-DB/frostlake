@@ -93,6 +93,16 @@ final class SelectPlan {
         pending.add(new PipelineStage(operator, null));
     }
 
+    /**
+     * Whether the plan so far is its source stage and nothing else: the stage planned next reads the source's
+     * rows as the source hands them over.
+     *
+     * @return whether nothing stands between the source and the next stage
+     */
+    boolean isSourceAlone() {
+        return sourceOperator != null && pending.size() == 1;
+    }
+
     /** Plans a stage that runs under the pipeline's own context. */
     void add(final Operator operator) {
         add(new PipelineStage(operator, null));

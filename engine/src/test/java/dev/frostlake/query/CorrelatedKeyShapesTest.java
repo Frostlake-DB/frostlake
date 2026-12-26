@@ -16,16 +16,20 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * Correlated subqueries the engine answers from inner rows computed once and keyed by the correlating equality, as
- * the subquery run for each outer row answers them (live-verified): an IN, a NOT IN and a scalar aggregate beside a
- * residual condition, keys compared under a column's collation, an explicit COLLATE and two incompatible collations,
- * a VARIANT key against a number, and a text key against a number. A residual's column computed over the inner rows
- * raises its fault under EXISTS, IN and a select item, whatever the row's key, unless the outer WHERE bounds the key
- * with constants; under NOT EXISTS it is computed over the keys the outer table holds and the fault is never met.
+ * Correlated subqueries the engine answers from inner rows computed once and keyed by the correlating equality, as the
+ * subquery run for each outer row answers them: an IN, a NOT IN and a scalar aggregate beside a residual condition,
+ * keys compared under a column's collation, an explicit COLLATE and two incompatible collations, a VARIANT key against
+ * a number, and a text key against a number. A residual's column computed over the inner rows raises its fault under
+ * EXISTS, IN and a select item, whatever the row's key, unless the outer WHERE bounds the key with constants; under NOT
+ * EXISTS it is computed over the keys the outer table holds and the fault is never met. One cell is asserted as the
+ * engine's own answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedKeyShapesTest extends MeasuredCellsTestSupport {
 
     private void tables() {
@@ -131,7 +135,7 @@ public class CorrelatedKeyShapesTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Division by zero",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kz2 b WHERE b.k = a.id AND b.j / b.z > a.v) ORDER "
                 + "BY 1");
-        assertAnswer(unsupportedAt(28),
+        assertEngineAnswer("REFUSED Division by zero",
             "SELECT a.id FROM ka a WHERE EXISTS (SELECT 1 FROM kz2 b WHERE b.k = a.id AND b.j > a.v + 10 / b.z) "
                 + "ORDER BY 1");
         assertAnswer("REFUSED Division by zero",

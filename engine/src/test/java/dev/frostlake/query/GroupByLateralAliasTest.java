@@ -302,18 +302,23 @@ public class GroupByLateralAliasTest extends BaseDatabaseTest {
         // A ROLLUP / CUBE / GROUPING SETS row aggregates some dimensions away by design; a select
         // item is legal when its column appears in ANY of the grouping sets (the union), which
         // every item here does.
-        assertEquals(3, q("SELECT city, COUNT(1) AS n FROM orders GROUP BY ROLLUP(city)").getRowCount());
-        assertEquals(5, q("SELECT city, qty, COUNT(1) AS n FROM orders "
-            + "GROUP BY GROUPING SETS ((city), (qty))").getRowCount());
-        assertEquals(9, q("SELECT city, qty, COUNT(1) AS n FROM orders "
-            + "GROUP BY CUBE(city, qty)").getRowCount());   // 3 detail + 2 city + 3 qty + 1 total
+        assertEquals("Berlin|2 ;; Oslo|1 ;; null|3",
+            rowsInAnyOrder(q("SELECT city, COUNT(1) AS n FROM orders GROUP BY ROLLUP(city)")));
+        assertEquals("Berlin|null|2 ;; Oslo|null|1 ;; null|1|1 ;; null|2|1 ;; null|5|1",
+            rowsInAnyOrder(q("SELECT city, qty, COUNT(1) AS n FROM orders "
+            + "GROUP BY GROUPING SETS ((city), (qty))")));
+        assertEquals("Berlin|1|1 ;; Berlin|2|1 ;; Berlin|null|2 ;; Oslo|5|1 ;; Oslo|null|1 ;; null|1|1 ;; null|2|1 ;;"
+            + " null|5|1 ;; null|null|3",
+            rowsInAnyOrder(q("SELECT city, qty, COUNT(1) AS n FROM orders "
+            + "GROUP BY CUBE(city, qty)")));   // 3 detail + 2 city + 3 qty + 1 total
     }
 
     @Test
     public void aFullyGroupedStarIsAccepted() {
         // The star expands to (city, qty) — both grouped — so the query is legal, exactly as live
         // accepts it. A star covering an UNGROUPED column is refused; see GroupedStarProjectionTest.
-        assertEquals(3, q("SELECT *, COUNT(1) OVER () AS n FROM orders GROUP BY city, qty").getRowCount());
+        assertEquals("Berlin|1|3 ;; Berlin|2|3 ;; Oslo|5|3",
+            rowsInAnyOrder(q("SELECT *, COUNT(1) OVER () AS n FROM orders GROUP BY city, qty")));
     }
 
     @Test

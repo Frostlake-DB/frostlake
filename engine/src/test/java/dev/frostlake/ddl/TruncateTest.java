@@ -23,7 +23,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import java.util.Locale;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -32,6 +31,11 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Tests for TRUNCATE TABLE functionality
  */
 public class TruncateTest extends BaseDatabaseTest {
+
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
 
     /**
      * Snowflake does not ENFORCE primary keys at all — a PK is metadata there, so nothing is refused
@@ -149,16 +153,8 @@ public class TruncateTest extends BaseDatabaseTest {
 
     @Test
     public void testTruncateIfExistsNonExistent() {
-        // Test TRUNCATE TABLE IF EXISTS on non-existent table (should not error)
-
-        // This should not throw an exception
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("TRUNCATE TABLE IF EXISTS non_existent_table");
-                
-            }
-        });
+        // IF EXISTS forgives a table that is not there.
+        assertEquals("Statement executed successfully.", answerOf("TRUNCATE TABLE IF EXISTS non_existent_table"));
     }
 
     @Test

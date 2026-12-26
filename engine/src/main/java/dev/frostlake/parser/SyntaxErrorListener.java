@@ -18,6 +18,7 @@ package dev.frostlake.parser;
 
 import dev.frostlake.executor.LeadingCommentOffset;
 import dev.frostlake.executor.SqlCompilationError;
+import dev.frostlake.metastore.LoggedStatementText;
 import dev.frostlake.metastore.SecretLiteralMask;
 import org.antlr.v4.runtime.BaseErrorListener;
 import org.antlr.v4.runtime.BufferedTokenStream;
@@ -92,9 +93,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
 
     /** Per line, whether it names a token run in after a complete statement. */
     private final List<Boolean> runIns;
-
-    /** Per line, the end of the statement live refuses straight after the line's own token, or null. */
-    private final List<Token> followingEnds;
     /** The token index of the last line's token that was not such a tail, or -1. */
     private int lastRefusedIndex = -1;
     private final String sql;
@@ -163,6 +161,8 @@ public class SyntaxErrorListener extends BaseErrorListener {
     private boolean blockReadsOn;
     /** The lines of a START or a FOR read as a query's own clause at the first fault (QueryTailWordLines); or null. */
     private List<String> queryTailLines;
+    // The lines of a MERGE refused after its source's alias (see MergeSourceAliasLines).
+    private List<String> mergeAliasLines;
     /** The lines {@link #reportedLines} worked out from the faults collected so far; null until asked. */
     private List<String> reportedCache;
     /** The line {@link #firstReportedLine} worked out from the faults collected so far, once firstLineKnown. */
@@ -188,7 +188,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
         this.openedStatements = new ArrayList<>();
         this.givenUpRunIns = new ArrayList<>();
         this.runIns = new ArrayList<>();
-        this.followingEnds = new ArrayList<>();
         this.coordinates = new ArrayList<>();
         this.stackedSentences = new ArrayList<>();
         this.stackedEnds = new ArrayList<>();
@@ -281,10 +280,12 @@ public class SyntaxErrorListener extends BaseErrorListener {
         boolean freshStatement = false;
         boolean stackEndsReport = false;
         boolean branchEndsAlone = false;
+        // A table option's fault that stacks nothing and ends its statement's report (see TableTailLines).
+        boolean tailAlone = false;
         boolean literalGivesUp = false;
         boolean runIn = false;
         boolean endsReport = false;
-        Token followingEnd = null;
+        boolean bareWhenAlias = false;
         if (offendingSymbol instanceof Token) {
             Token reported = (Token) offendingSymbol;
             // A no-viable-alternative that ran to end of input names '<EOF>' as its offending token,
@@ -316,6 +317,7 @@ public class SyntaxErrorListener extends BaseErrorListener {
                         && !opensAfterSemicolon(recognizer, startToken)
                         && !UnseparatedStatementOpener.namesNextSessionParameter(recognizer, startToken)
                         && !UnseparatedStatementOpener.namesNextProperty(recognizer, startToken)
+                        && !UnseparatedStatementOpener.prefixesTableProperty(recognizer, startToken)
                         && !isCallNameAfterComma(recognizer, startToken)) {
                     reported = startToken;
                 }
@@ -331,6 +333,26 @@ public class SyntaxErrorListener extends BaseErrorListener {
                     endsReport = true;
                     declareSectionEnd = errors.size() == 1;
                 }
+            }
+            // ★ A TASK'S COMMENT WITHOUT ITS = that follows another property is refused at the COMMENT — see
+            // TaskCommentPlace.
+            final Token taskComment = TaskCommentPlace.refusedAt(recognizer, reported);
+            if (taskComment != null) {
+                reported = taskComment;
+            }
+            final Token twiceTerse = secondTerse(recognizer, reported);
+            if (twiceTerse != null) {
+                reported = twiceTerse;
+            }
+            // ★ A WHEN AFTER A SELECT ITEM'S EXPRESSION is the item's bare alias, so what follows it is the token refused,
+            // and nothing more is reported for the statement: SELECT 1 WHEN 2 names the '2', SELECT 1 WHEN (2) the '('
+            // (live-verified). A CASE there is the alias too: SELECT 1 CASE 2 names the '2'.
+            final Token afterBareWhen = afterBareWhenAlias(recognizer, e, reported);
+            if (afterBareWhen != null) {
+                reported = afterBareWhen;
+                stackDecided = true;
+                openerRefused = true;
+                bareWhenAlias = true;
             }
             // ★ AN EMPTY BODY is refused at the END that closes it, and an END where a label stands at that END — see
             // ConstructEndSyntax.
@@ -481,6 +503,7 @@ public class SyntaxErrorListener extends BaseErrorListener {
             if (alterRefusal != null) {
                 reported = alterRefusal.get(0);
                 stacked = alterRefusal.size() > 1 ? alterRefusal.get(1) : null;
+                stackedAgain = alterRefusal.size() > 2 ? alterRefusal.get(2) : null;
                 stackDecided = true;
                 openerRefused = true;
             } else if (unseparated != null) {
@@ -651,7 +674,8 @@ public class SyntaxErrorListener extends BaseErrorListener {
             if (stacked == null && !stackDecided && errors.size() == 1 && recognizer instanceof Parser) {
                 final List<Token> tail = TableTailLines.stackedAfter((Parser) recognizer, reported);
                 if (tail != null) {
-                    stacked = tail.get(0);
+                    tailAlone = tail.isEmpty();
+                    stacked = tailAlone ? null : tail.get(0);
                     stackedAgain = tail.size() > 1 ? tail.get(1) : null;
                     stackedThird = tail.size() > 2 ? tail.get(2) : null;
                     stackDecided = true;
@@ -750,19 +774,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
                     reported = tableMissing;
                     stacked = null;
                     stackedAgain = null;
-                }
-            }
-            // ★ A SESSION SET'S NAME WITHOUT ITS '=' is refused itself, and the end of the statement straight after it
-            // too — see SetNameSyntax.
-            if (!openerRefused && !stackDecided && recognizer instanceof Parser) {
-                final Token setName = SetNameSyntax.nameBefore(((Parser) recognizer).getInputStream(), reported);
-                if (setName != null) {
-                    followingEnd = SetNameSyntax.endsStatement(reported) ? reported : null;
-                    reported = setName;
-                    stacked = null;
-                    stackedAgain = null;
-                    openerRefused = true;
-                    stackDecided = true;
                 }
             }
             if (reported.getType() == Token.EOF && messageLines.isEmpty() && !inColonCastList) {
@@ -869,6 +880,15 @@ public class SyntaxErrorListener extends BaseErrorListener {
             } else if (branchEndsAlone) {
                 stackedSentences.add(new ArrayList<String>());
                 stackedEnds.add(new int[] {Integer.MAX_VALUE, Integer.MAX_VALUE});
+            } else if (tailAlone && recognizer instanceof Parser) {
+                Token end = (Token) offendingSymbol;
+                while (end != null && end.getType() != FrostlakeLexer.SEMI && end.getType() != Token.EOF) {
+                    end = nextSpoken(((Parser) recognizer).getInputStream(), end.getTokenIndex());
+                }
+                stackedSentences.add(new ArrayList<String>());
+                stackedEnds.add(end == null || end.getType() == Token.EOF
+                    ? new int[] {Integer.MAX_VALUE, Integer.MAX_VALUE}
+                    : LeadingCommentOffset.rebase(end.getLine(), end.getCharPositionInLine()));
             } else {
                 stackedSentences.add(null);
                 stackedEnds.add(null);
@@ -879,7 +899,7 @@ public class SyntaxErrorListener extends BaseErrorListener {
             // error distinguishes those two here — one line is the answer that matches the commoner
             // of the pair.
             atEndOfInput.add(Boolean.valueOf(offendingSymbol instanceof Token
-                && ((Token) offendingSymbol).getType() == Token.EOF && followingEnd == null));
+                && ((Token) offendingSymbol).getType() == Token.EOF));
             // A dead end that begins AND ends on the same token is a single-token rejection of one
             // alternative; the parser routinely goes on to consume that very token through another
             // one (`SELECT case …` rejects CASE as a select item, then reads it as a CASE
@@ -902,7 +922,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
                 || refusedRunIn));
             givenUpRunIns.add(Boolean.valueOf(literalGivesUp));
             runIns.add(Boolean.valueOf(runIn || firstFaultRunIn));
-            followingEnds.add(followingEnd);
             if (!groupTail && named != null && named.getType() != Token.EOF) {
                 lastRefusedIndex = named.getTokenIndex();
             }
@@ -954,8 +973,16 @@ public class SyntaxErrorListener extends BaseErrorListener {
                 suppressUntilTokenIndex = Integer.MAX_VALUE;
             }
         }
+        // ★ A MERGE REFUSED AFTER ITS SOURCE'S ALIAS reads on from its ON — see MergeSourceAliasLines.
+        final List<String> mergeLines = !endsReport && errors.size() == 1 && statementParse && named != null
+            && recognizer instanceof Parser ? MergeSourceAliasLines.lines((Parser) recognizer, e, named, sql) : null;
         if (endsReport) {
             suppressUntilTokenIndex = Integer.MAX_VALUE;
+        } else if (mergeLines != null) {
+            mergeAliasLines = mergeLines;
+            suppressUntilTokenIndex = Integer.MAX_VALUE;
+        } else if (bareWhenAlias && named != null) {
+            suppressUntilTokenIndex = Math.max(suppressUntilTokenIndex, statementEndIndex(recognizer, named));
         } else if (named != null && recognizer instanceof Parser && refusesAnUpdateSetItem((Parser) recognizer,
             named)) {
             // ★ A COMMA WHERE AN UPDATE'S SET ITEM BELONGS is the statement's one line: UPDATE t SET , WHERE a = 1 and
@@ -1785,6 +1812,77 @@ public class SyntaxErrorListener extends BaseErrorListener {
     }
 
     /** The default-channel token before token index {@code before}, or null at the start. */
+    /**
+     * The token after a WHEN or a CASE that a select item's expression is followed by, where the parse could read the
+     * word as neither the item's alias nor anything else; null for any other fault. The word is the alias there, as
+     * it is where nothing follows it, so the token after it is the one refused.
+     */
+    private static Token afterBareWhenAlias(final Recognizer<?, ?> recognizer, final RecognitionException e,
+                                            final Token reported) {
+        if (!(recognizer instanceof Parser)) {
+            return null;
+        }
+        final ParserRuleContext reader = ((Parser) recognizer).getContext();
+        final TokenStream stream = ((Parser) recognizer).getInputStream();
+        final Token word = reader instanceof FrostlakeParser.CaseStatementContext
+            && followsSelectItem(stream, reader.getStart()) ? reader.getStart()
+            : e instanceof NoViableAltException && reported.getType() == FrostlakeLexer.WHEN
+                && reader instanceof FrostlakeParser.SelectItemContext ? reported : null;
+        if (word == null) {
+            return null;
+        }
+        final Token before = previousSpoken(stream, word.getTokenIndex());
+        if (before == null || before.getType() == FrostlakeLexer.SELECT || before.getType() == FrostlakeLexer.COMMA
+                || before.getType() == FrostlakeLexer.DISTINCT || before.getType() == FrostlakeLexer.ALL) {
+            return null;
+        }
+        final Token after = nextSpoken(stream, word.getTokenIndex());
+        return after == null || after.getType() == Token.EOF || after.getType() == FrostlakeLexer.SEMI ? null : after;
+    }
+
+    /** Whether a word stands straight after a literal, a name or a ')' ending an item of a select list. */
+    private static boolean followsSelectItem(final TokenStream stream, final Token word) {
+        final Token last = previousSpoken(stream, word.getTokenIndex());
+        if (last == null || last.getType() != FrostlakeLexer.INTEGER_LITERAL
+                && last.getType() != FrostlakeLexer.FLOAT_LITERAL && last.getType() != FrostlakeLexer.STRING_LITERAL
+                && last.getType() != FrostlakeLexer.IDENTIFIER && last.getType() != FrostlakeLexer.QUOTED_IDENTIFIER
+                && last.getType() != FrostlakeLexer.RPAREN) {
+            return false;
+        }
+        int depth = 0;
+        for (Token at = last; at != null; at = previousSpoken(stream, at.getTokenIndex())) {
+            if (at.getType() == FrostlakeLexer.RPAREN) {
+                depth++;
+            } else if (at.getType() == FrostlakeLexer.LPAREN) {
+                depth--;
+            }
+            if (depth < 0 || depth == 0 && (at.getType() == FrostlakeLexer.FROM || at.getType() == FrostlakeLexer.SEMI)) {
+                return false;
+            }
+            if (depth == 0 && at.getType() == FrostlakeLexer.SELECT) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * The second TERSE of a SHOW TERSE TERSE where the word after it is refused, or null: the listing reads one
+     * TERSE, so the second is what is refused (live-verified).
+     */
+    private static Token secondTerse(final Recognizer<?, ?> recognizer, final Token reported) {
+        if (!(recognizer instanceof Parser) || reported.getType() == Token.EOF) {
+            return null;
+        }
+        final TokenStream stream = ((Parser) recognizer).getInputStream();
+        final Token second = previousSpoken(stream, reported.getTokenIndex());
+        final Token first = second == null || second.getType() != FrostlakeLexer.TERSE ? null
+            : previousSpoken(stream, second.getTokenIndex());
+        final Token show = first == null || first.getType() != FrostlakeLexer.TERSE ? null
+            : previousSpoken(stream, first.getTokenIndex());
+        return show != null && show.getType() == FrostlakeLexer.SHOW ? second : null;
+    }
+
     private static Token previousSpoken(final TokenStream stream, final int before) {
         for (int i = before - 1; i >= 0; i--) {
             if (stream.get(i).getChannel() == Token.DEFAULT_CHANNEL) {
@@ -2310,6 +2408,10 @@ public class SyntaxErrorListener extends BaseErrorListener {
         if (queryTailLines != null) {
             return firstOnly ? queryTailLines.subList(0, 1) : queryTailLines;
         }
+        // ★ A MERGE REFUSED AFTER ITS SOURCE'S ALIAS — see MergeSourceAliasLines.
+        if (mergeAliasLines != null) {
+            return firstOnly ? mergeAliasLines.subList(0, 1) : mergeAliasLines;
+        }
         // ★ A KEYWORD RUN ON WHERE A PROPERTY'S NAME IS READ is that name — see
         // UnseparatedStatementOpener.propertyNameOpener.
         final List<String> asPropertyName = propertyNameOpener == null || !statementParse || sql == null ? null
@@ -2809,6 +2911,11 @@ public class SyntaxErrorListener extends BaseErrorListener {
         if (numberDot != null) {
             return numberDot;
         }
+        final List<String> bracketedListing = spokenTokens == null || offendingIndexes.isEmpty() || !statementParse
+            ? null : BracketedListingLines.lines(spokenTokens, offendingIndexes.get(0).intValue());
+        if (bracketedListing != null) {
+            return bracketedListing;
+        }
         final List<String> statementWord = spokenTokens == null || offendingIndexes.isEmpty() || !statementParse
             ? null : StatementWordInFromLines.lines(spokenTokens, offendingIndexes.get(0).intValue());
         if (statementWord != null) {
@@ -2881,7 +2988,8 @@ public class SyntaxErrorListener extends BaseErrorListener {
         if (returnColumn != null) {
             return returnColumn;
         }
-        final List<String> exitWhen = spokenTokens == null || offendingIndexes.isEmpty() || !statementParse
+        final List<String> exitWhen = spokenTokens == null || offendingIndexes.isEmpty()
+                || !statementParse && !blockReadsOn
             ? null : ExitWhenLines.lines(spokenTokens, offendingIndexes.get(0).intValue());
         if (exitWhen != null) {
             return exitWhen;
@@ -3022,11 +3130,6 @@ public class SyntaxErrorListener extends BaseErrorListener {
             }
             reported.add(messageLines.get(i));
             kept.add(Integer.valueOf(i));
-            if (followingEnds.get(i) != null) {
-                // The end of a statement refused together with the name before it — see SetNameSyntax.
-                reported.add(sentence(followingEnds.get(i)));
-                kept.add(Integer.valueOf(i));
-            }
             if (i < surplusEnds.size() && Boolean.TRUE.equals(surplusEnds.get(i))) {
                 // After a surplus END live reports nothing more: the statement list is over.
                 break;
@@ -4855,7 +4958,8 @@ public class SyntaxErrorListener extends BaseErrorListener {
             if (quiet) {
                 logger.debug("=> Failed speculative parse:\n{}", SecretLiteralMask.of(sql));
             } else {
-                logger.error("=> Failed to parse SQL query:\n{}", SecretLiteralMask.of(sql));
+                logger.error("=> Failed to parse SQL query: {}", LoggedStatementText.brief(sql));
+                LoggedStatementText.wholeAtDebug(logger, sql);
             }
             // An Iceberg table's unknown type is refused under the prefix its other type refusals carry.
             final SqlSyntaxException refusal = new SqlSyntaxException(icebergTypeRefusal

@@ -31,6 +31,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ToDateTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String date(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0).toString();
     }
@@ -51,18 +62,10 @@ public class ToDateTest extends BaseDatabaseTest {
         // both fail "invalid type [TO_DATE(1631711999)] for parameter 'TO_DATE'", while the DATE() alias
         // of the very same function reads the epoch and answers 2021-09-15 — and a numeric STRING is
         // fine either way.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                date("SELECT TO_DATE(1631711999)");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                date("SELECT TRY_TO_DATE(1631711999)");
-            }
-        });
+        assertEquals("SQL compilation error:\ninvalid type [TO_DATE(1631711999)] for parameter 'TO_DATE'",
+            refusal("SELECT TO_DATE(1631711999)"));
+        assertEquals("SQL compilation error:\ninvalid type [TRY_TO_DATE(1631711999)] for parameter 'TO_DATE'",
+            refusal("SELECT TRY_TO_DATE(1631711999)"));
         assertEquals("2021-09-15", date("SELECT DATE(1631711999)"));
         assertEquals("2021-09-15", date("SELECT TO_DATE('1631711999')"));
     }
@@ -75,5 +78,17 @@ public class ToDateTest extends BaseDatabaseTest {
     @Test
     public void tryToDateInvalidReturnsNull() {
         assertNull(engine.executeQuery("SELECT TRY_TO_DATE('not-a-date', 'MM/DD/YYYY') AS r").getRows().get(0).getValue(0));
+    }
+
+    /** A NULL value answers NULL, as a NULL text for the format does; a NULL of no type is no format. */
+    @Test
+    public void aNullValueOrFormatAnswersNull() {
+        assertEquals(
+            "[null, null, null, null, null, null]",
+            StatementAnswers.firstRowOf(engine, "SELECT TO_DATE(NULL), TO_DATE(NULL::VARCHAR), TO_DATE(NULL::TIMESTAMP), TO_DATE(NULL::VARIANT), TO_DATE(NULL::VARCHAR, 'YYYY-MM-DD'), TO_DATE('2024-01-01', NULL::VARCHAR)").toString());
+        assertEquals(
+            "SQL compilation error:\n"
+                + "Format argument for function 'TO_DATE' needs to be a string",
+            StatementAnswers.refusalOf(engine, "SELECT TO_DATE('2024-01-01', NULL)"));
     }
 }

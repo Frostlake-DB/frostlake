@@ -50,4 +50,24 @@ public class Div0Test extends BaseDatabaseTest {
     public void testNullDividendReturnsNull() {
         assertNull(q("SELECT DIV0(NULL, 5)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [DIV0(1)], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT DIV0(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [DIV0(1, 2, 3)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT DIV0(1, 2, 3)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'DIV0': (BOOLEAN, NUMBER(1,0))",
+            StatementAnswers.refusalOf(engine, "SELECT DIV0(TRUE, 1)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT DIV0('a', 1)"));
+    }
 }

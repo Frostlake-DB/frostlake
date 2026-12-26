@@ -28,12 +28,12 @@ public class WindowFunctionCatalogTest extends MeasuredCellsTestSupport {
 
     @Test
     public void rowNumbersAndNeighbours() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (g INT, x NUMBER(10,2), y NUMBER(10,2), s VARCHAR, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ta VALUES (1, 1.0, 2.0, 'a', 12), (1, 2.0, 4.5, 'b', 10), (2, 3.0, 5.0, NULL, 6), (2, "
                 + "NULL, 7.0, 'c', NULL), (2, 5.0, NULL, 'a', 3)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE te (x NUMBER(10,2), y NUMBER(10,2), b INT)");
         assertAnswer(
             "1|1.00|1 ;; 1|2.00|2 ;; 2|3.00|1 ;; 2|5.00|2 ;; 2|null|3",
@@ -85,12 +85,12 @@ public class WindowFunctionCatalogTest extends MeasuredCellsTestSupport {
 
     @Test
     public void valuesOfTheFrame() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ta (g INT, x NUMBER(10,2), y NUMBER(10,2), s VARCHAR, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO ta VALUES (1, 1.0, 2.0, 'a', 12), (1, 2.0, 4.5, 'b', 10), (2, 3.0, 5.0, NULL, 6), (2, "
                 + "NULL, 7.0, 'c', NULL), (2, 5.0, NULL, 'a', 3)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE te (x NUMBER(10,2), y NUMBER(10,2), b INT)");
         assertAnswer(
             "1|1.00|1.00 ;; 1|2.00|1.00 ;; 2|3.00|3.00 ;; 2|5.00|3.00 ;; 2|null|3.00",

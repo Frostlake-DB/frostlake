@@ -22,6 +22,7 @@
     ]},
     {"name": "a-procedure-returning-varchar-with-a-length", "steps": [
       {"sql": "CREATE PROCEDURE get_message()\nRETURNS VARCHAR(50)\nLANGUAGE JAVA\nPACKAGES = ('com.snowflake:snowpark:latest')\nHANDLER = 'MessageGetter.getMessage'\nAS $$\nimport com.snowflake.snowpark_java.Session;\nclass MessageGetter {\n  public static String getMessage(Session session) {\n    return \"Hello from procedure\";\n  }\n}\n$$"},
+      {"sql": "CALL get_message()", "expect": {"value": "Hello from procedure"}},
       {"sql": "DROP PROCEDURE get_message()"}
     ]},
     {"name": "a-procedure-returning-decimal-with-precision-and-scale", "steps": [

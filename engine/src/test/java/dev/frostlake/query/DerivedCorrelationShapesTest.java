@@ -16,16 +16,20 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A correlated subquery over a derived relation of a shape of its own is refused before any row whatever shape its
- * correlation takes - two conditions, a non-equality, an OR - whether it stands in the select list, the HAVING or
- * the ORDER BY, and whatever join brings the relation in, an outer one included; a relation over a table function
- * is refused even under the statement's WHERE 1 = 0. A WHERE's subquery is answered, as is one in a lateral table
- * function's argument under the statement's WHERE 1 = 0, and MIN or MAX of an outer VARIANT inside a subquery is
- * refused (all live-verified).
+ * A correlated subquery over a derived relation of a shape of its own is computed for each of the relation's rows
+ * whatever shape its correlation takes - two conditions, a non-equality, an OR - whether it stands in the select list,
+ * the HAVING, the ORDER BY or the WHERE, and whatever join brings the relation in, an outer one or a table function
+ * included; under the statement's WHERE 1 = 0 it answers no row, in a lateral table function's argument too. MIN or MAX
+ * of an outer VARIANT inside a subquery, an aggregate over the outer row alone, stays refused, and over an outer ARRAY
+ * or OBJECT it is refused for its argument's type. The cells asserted as the engine's answer are its own; every other
+ * cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class DerivedCorrelationShapesTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -41,49 +45,38 @@ public class DerivedCorrelationShapesTest extends MeasuredCellsTestSupport {
         engine.execute("INSERT INTO vz SELECT 5, PARSE_JSON('{\"a\":1}'), ARRAY_CONSTRUCT(1, 2), "
             + "OBJECT_CONSTRUCT('k', 1)");
         engine.execute("INSERT INTO vz SELECT 7, PARSE_JSON('[1,2]'), ARRAY_CONSTRUCT(3), OBJECT_CONSTRUCT('k', 2)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id AND g.v > fz.id) AS x FROM (SELECT id + 0 AS id FROM fz "
                 + "WHERE 1 = 0) fz");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id > fz.id) AS x FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id > fz.id) AS x FROM fz WHERE 1 = 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("",
             "SELECT id, (SELECT v FROM g WHERE g.id = fz.id OR g.v = fz.id) AS x FROM (SELECT id + 0 AS id FROM fz "
                 + "WHERE 1 = 0) fz");
         assertAnswer("",
             "SELECT id FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz WHERE (SELECT v FROM g WHERE g.id = fz.id) "
                 + "> 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 80",
+        assertEngineAnswer("",
             "SELECT id FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz GROUP BY id HAVING (SELECT v FROM g WHERE "
                 + "g.id = fz.id) > 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 70",
+        assertEngineAnswer("",
             "SELECT id FROM (SELECT id + 0 AS id FROM fz WHERE 1 = 0) fz ORDER BY (SELECT v FROM g WHERE g.id = "
                 + "fz.id)");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d LEFT JOIN one o "
                 + "ON TRUE");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("null|null",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM one o LEFT JOIN (SELECT * FROM fz WHERE 1 = 0) d "
                 + "ON TRUE");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("null|null",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT * FROM fz WHERE 1 = 0) d FULL JOIN one o "
                 + "ON TRUE");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT value::INT AS id FROM TABLE(FLATTEN(INPUT "
                 + "=> PARSE_JSON('[5,7]'))) WHERE 1 = 0) d");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 14",
+        assertEngineAnswer("",
             "SELECT d.id, (SELECT v FROM g WHERE g.id = d.id) FROM (SELECT value::INT AS id FROM TABLE(FLATTEN(INPUT "
                 + "=> PARSE_JSON('[5,7]')))) d WHERE 1 = 0");
         assertAnswer("",

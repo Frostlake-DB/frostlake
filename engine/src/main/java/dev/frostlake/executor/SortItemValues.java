@@ -27,17 +27,18 @@ import dev.frostlake.storage.Row;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.HashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * The values of the select items an ORDER BY key reads ahead of the projection, computed once a row and kept for the
  * projection to show (see WhereAliasValues): a volatile item — a sequence's NEXTVAL, RANDOM() — that a key names by
  * its alias or by its position is drawn once a row, over a join too, and the rows come out in the order of the values
  * shown; an item that reads such an item's alias reads the value kept for it rather than drawing it again
- * (live-verified). An item computed alike each time, or one that reads the row's place, is left to the key's own
- * reading.
+ * (live-verified). An item computed alike each time is left to the key's own reading.
  */
 final class SortItemValues {
 
@@ -91,7 +92,7 @@ final class SortItemValues {
             }
             final List<Integer> itemReads = parsed == null ? Collections.<Integer>emptyList()
                 : earlierAliasesRead(parsed);
-            boolean draws = parsed != null && VolatileCalls.writes(parsed) && !VolatileCalls.readsRowPlace(parsed);
+            boolean draws = parsed != null && VolatileCalls.writes(parsed);
             for (final Integer earlier : itemReads) {
                 draws = draws || drawn.get(earlier.intValue()).booleanValue();
             }
@@ -149,6 +150,43 @@ final class SortItemValues {
         return item >= 0 && item < drawn.size() && drawn.get(item).booleanValue();
     }
 
+    /** The places in the select list of the items kept here (see {@link #keeps}). */
+    Set<Integer> keptItems() {
+        final Set<Integer> items = new LinkedHashSet<>();
+        for (int item = 0; item < drawn.size(); item++) {
+            if (drawn.get(item).booleanValue() && aliases.get(item) != null) {
+                items.add(Integer.valueOf(item));
+            }
+        }
+        return items;
+    }
+
+    /**
+     * The value of a key written over kept items: it reads each by its alias, as the value the projection shows.
+     *
+     * @param key       the key's text, the items' aliases standing in it as names
+     * @param items     the items it reads, by their places in the select list
+     * @param row       the row
+     * @param evaluator the evaluator that reads the key, kept from row to row
+     * @return the value
+     */
+    Object keyOver(final String key, final Set<Integer> items, final Row row, final ExpressionEvaluator evaluator) {
+        final Map<String, Object> values = new HashMap<>();
+        for (final Integer item : items) {
+            values.put(aliases.get(item.intValue()), valueOf(row, item.intValue()));
+        }
+        evaluator.setOuterLateralContext(values);
+        return evaluator.evaluate(key, row);
+    }
+
+    /** An evaluator over the rows sorted, for {@link #keyOver}. */
+    ExpressionEvaluator evaluator() {
+        final ExpressionEvaluator evaluator =
+            new ExpressionEvaluator(table, executor.getFunctionRegistry(), executor.getCatalog(), executor);
+        evaluator.setMultiTableContext(aliasToTable, allTables);
+        return evaluator;
+    }
+
     /**
      * An item's value for a row: the value kept for it, or computed now — the earlier aliases it reads bound to their
      * own values — and kept, under its alias and its place, for the projection to show.
@@ -168,8 +206,7 @@ final class SortItemValues {
         ExpressionEvaluator evaluator = evaluators.get(Integer.valueOf(item));
         Map<String, Object> bound = bindings.get(Integer.valueOf(item));
         if (evaluator == null) {
-            evaluator = new ExpressionEvaluator(table, executor.getFunctionRegistry(), executor.getCatalog(), executor);
-            evaluator.setMultiTableContext(aliasToTable, allTables);
+            evaluator = evaluator();
             bound = new HashMap<>();
             evaluator.setOuterLateralContext(bound);
             evaluators.put(Integer.valueOf(item), evaluator);

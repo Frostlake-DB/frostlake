@@ -44,7 +44,8 @@ import org.antlr.v4.runtime.tree.TerminalNode;
  */
 public final class ShapedExpressionParser {
 
-    private static final BoundedParseCache<ShapedTree> SHAPES = new BoundedParseCache<>(512, 4096);
+    /** The shapes kept: 512 of up to 4,096 characters, and longer ones up to 512K characters together. */
+    private static final BoundedParseCache<ShapedTree> SHAPES = new BoundedParseCache<>(512, 4096, 1L << 19);
 
     private static final char LITERAL_MARK = '\u0000';
 
@@ -96,6 +97,24 @@ public final class ShapedExpressionParser {
         }
         SHAPES.put(shape, shaped);
         return built;
+    }
+
+    /**
+     * Whether a text's expression is a function of its shape and its literals alone, so that a tree read of one text
+     * serves another of its shape.
+     *
+     * @param expression the expression text, trimmed
+     * @return whether it holds no query and no literal spanning lines
+     */
+    static boolean isShareable(final String expression) {
+        if (expression.length() > 4096 || expression.indexOf(LITERAL_MARK) >= 0) {
+            return false;
+        }
+        try {
+            return shapeOf(expression, tokensOf(expression)) != null;
+        } catch (final RuntimeException unreadable) {
+            return false;
+        }
     }
 
     /** Every token of a text, its end of input last. */

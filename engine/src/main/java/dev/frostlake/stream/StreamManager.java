@@ -16,11 +16,15 @@
 
 package dev.frostlake.stream;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StreamSources;
+import dev.frostlake.metastore.model.Alert;
 import dev.frostlake.metastore.model.ChangeType;
 import dev.frostlake.metastore.model.Database;
+import dev.frostlake.metastore.model.DynamicTableRefresh;
+import dev.frostlake.metastore.model.NewDataWatch;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.StreamRecord;
@@ -32,6 +36,7 @@ import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.storage.TableStorage;
 import dev.frostlake.transaction.ImmediateStatementChanges;
 import dev.frostlake.transaction.Transaction;
+import dev.frostlake.transaction.TransactionManager;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -54,9 +59,23 @@ public class StreamManager {
     private static final Logger logger = LoggerFactory.getLogger(StreamManager.class);
 
     private final Catalog catalog;
+    /** See {@link #refreshRowsCompared}. */
+    private static final AtomicLong REFRESH_ROWS_COMPARED = new AtomicLong();
+
     private final ConcurrentHashMap<String, AtomicLong> rowIdCounters;
-    /** The versions the running statement writes where DML applies at once (the name-based track calls). */
-    private final ImmediateStatementChanges immediateChanges = new ImmediateStatementChanges();
+    /** The engine's transactions, or null where none are wired (see {@link #setTransactions}). */
+    private TransactionManager transactions;
+    /**
+     * The versions the running statement writes where DML applies at once (the name-based track calls): each
+     * thread's statement its own, since statements of different sessions apply their changes at once.
+     */
+    private final ThreadLocal<ImmediateStatementChanges> immediateChanges =
+        new EngineThreadLocal<ImmediateStatementChanges>() {
+            @Override
+            protected ImmediateStatementChanges initialValue() {
+                return new ImmediateStatementChanges();
+            }
+        };
 
     public StreamManager(final Catalog catalog) {
         this.catalog = catalog;
@@ -78,9 +97,9 @@ public class StreamManager {
                                        final Transaction lasting) {
         final List<Stream> streams = capturingStreams(qualifiedTableName);
         if (!streams.isEmpty()) {
-            immediateChanges.noteKind(qualifiedTableName, streams, kind, lasting == null, rewritten);
+            immediateChanges.get().noteKind(qualifiedTableName, streams, kind, lasting == null, rewritten);
         }
-        immediateChanges.writeVersions(storage, lasting);
+        immediateChanges.get().writeVersions(storage, lasting);
     }
 
     /**
@@ -90,7 +109,32 @@ public class StreamManager {
      * @param lasting the transaction that outlives the statement, or null where it commits alone
      */
     public void endImmediateStatement(final StorageEngine storage, final Transaction lasting) {
-        immediateChanges.writeVersions(storage, lasting);
+        immediateChanges.get().writeVersions(storage, lasting);
+    }
+
+    /** Forget what the running statement counted towards the versions it writes: it is undone. */
+    public void dropImmediateStatement() {
+        immediateChanges.get().drop();
+    }
+
+    /**
+     * Wire the engine's transactions: a record a stream captures of a statement applied at once is noted in the
+     * statement's transaction, which takes it out of the stream again when the statement or the transaction is
+     * undone.
+     *
+     * @param transactions the engine's transactions
+     */
+    public void setTransactions(final TransactionManager transactions) {
+        this.transactions = transactions;
+    }
+
+    /** A stream captures a record of a statement applied at once (see {@link #setTransactions}). */
+    private void capture(final Stream stream, final StreamRecord record) {
+        stream.addRecord(record);
+        final Transaction writing = transactions == null ? null : transactions.getCurrentTransaction();
+        if (writing != null) {
+            writing.noteCaptured(stream, record);
+        }
     }
 
     /**
@@ -105,10 +149,14 @@ public class StreamManager {
             return;
         }
         final int rows = emptied.getRowCount();
+        final String tableName = QualifiedName.parse(qualifiedTableName).last().toUpperCase(Locale.ROOT);
         for (int i = 0; i < rows; i++) {
-            trackDelete(streams, qualifiedTableName, emptied.getRow(i).copy(), emptied.getRowId(i));
+            for (final Stream stream : streams) {
+                capture(stream, new StreamRecord(emptied.getRow(i).copy().getValues(), ChangeType.DELETE, false,
+                    emptied.getRowId(i), tableName));
+            }
         }
-        immediateChanges.addTruncated(qualifiedTableName, streams, rows);
+        immediateChanges.get().addTruncated(qualifiedTableName, streams, rows);
     }
 
     /**
@@ -139,11 +187,11 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(record);
+                capture(stream, record);
                 logger.debug("Tracked INSERT to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {
-                immediateChanges.addInserted(qualifiedTableName, streams);
+                immediateChanges.get().addInserted(qualifiedTableName, streams);
             }
         } catch (final Exception e) {
             logger.warn("Failed to track INSERT for streams: {}", e.getMessage());
@@ -244,6 +292,14 @@ public class StreamManager {
                         out.add(stream);
                     }
                 }
+                for (final Alert alert : schema.getAlerts()) {
+                    final NewDataWatch watch = alert.getNewDataWatch();
+                    if (watch != null && (watch.getView() != null
+                            ? StreamSources.capturesThroughView(catalog, watch.getArrivals(), changed)
+                            : StreamSources.captures(catalog, schema, watch.getArrivals(), changed))) {
+                        out.add(watch.getArrivals());
+                    }
+                }
             }
         }
         return out;
@@ -277,7 +333,7 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(deleteRecord);
+                capture(stream, deleteRecord);
 
                 final StreamRecord insertRecord = new StreamRecord(
                     newRow.getValues(),
@@ -286,12 +342,12 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(insertRecord);
+                capture(stream, insertRecord);
 
                 logger.debug("Tracked UPDATE to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {
-                immediateChanges.addUpdated(qualifiedTableName, streams);
+                immediateChanges.get().addUpdated(qualifiedTableName, streams);
             }
         } catch (final Exception e) {
             logger.warn("Failed to track UPDATE for streams: {}", e.getMessage());
@@ -324,11 +380,11 @@ public class StreamManager {
                     rowId,
                     tableName.toUpperCase(Locale.ROOT)
                 );
-                stream.addRecord(record);
+                capture(stream, record);
                 logger.debug("Tracked DELETE to stream: {}", stream.getName());
             }
             if (!streams.isEmpty()) {
-                immediateChanges.addDeleted(qualifiedTableName, streams);
+                immediateChanges.get().addDeleted(qualifiedTableName, streams);
             }
         } catch (final Exception e) {
             logger.warn("Failed to track DELETE for streams: {}", e.getMessage());
@@ -337,24 +393,23 @@ public class StreamManager {
 
     /**
      * Record the changes a source that is not written by DML reports at once — a stage's directory table at a
-     * refresh, a dynamic table at a refresh — into every stream of that kind over it in the database: first the
+     * refresh, a dynamic table at a refresh — into every stream of that kind over it: first the
      * rows that left, then the rows that arrived.
      *
-     * @param databaseName the source's database
-     * @param kind         the kind of source
-     * @param sourceName   the source's qualified name, DB.SCHEMA.NAME
-     * @param removed      the rows that left
-     * @param added        the rows that arrived
+     * @param kind       the kind of source
+     * @param sourceName the source's qualified name, DB.SCHEMA.NAME
+     * @param removed    the rows that left
+     * @param added      the rows that arrived
      */
-    public void trackRefresh(final String databaseName, final StreamSourceType kind, final String sourceName,
+    public void trackRefresh(final StreamSourceType kind, final String sourceName,
                              final List<List<Object>> removed, final List<List<Object>> added) {
-        for (final Stream stream : streamsOver(databaseName, kind, sourceName)) {
+        for (final Stream stream : streamsOver(kind, sourceName)) {
             final String rowIdKey = sourceName.toUpperCase(Locale.ROOT) + "#" + stream.getName();
             for (final List<Object> values : removed) {
-                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey, stream)));
             }
             for (final List<Object> values : added) {
-                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey, stream)));
             }
         }
     }
@@ -363,30 +418,57 @@ public class StreamManager {
      * Record a dynamic table's refresh into every stream over it: the rows that left and arrived since the
      * image of the table each stream last saw, which becomes the new image.
      *
-     * @param databaseName the dynamic table's database
-     * @param tableName    its qualified name, DB.SCHEMA.NAME
-     * @param rows         its rows as the refresh leaves them
+     * @param tableName its qualified name, DB.SCHEMA.NAME
+     * @param rows      its rows as the refresh leaves them
      */
-    public void trackDynamicTableRefresh(final String databaseName, final String tableName,
+    public void trackDynamicTableRefresh(final String tableName,
                                          final List<List<Object>> rows) {
-        trackDynamicTableRefresh(databaseName, tableName, rows, null);
+        trackDynamicTableRefresh(tableName, rows, null);
     }
 
     /**
-     * {@link #trackDynamicTableRefresh(String, String, List)} with each row's identity: where the stream's image
+     * {@link #trackDynamicTableRefresh(String, List)} with each row's identity: where the stream's image
      * knows its rows' too, a row of one identity whose values changed is an update, a DELETE and an INSERT under one
      * row id with METADATA$ISUPDATE TRUE, and a row deleted and inserted again under another identity is both
      * (live-verified).
      *
-     * @param databaseName the dynamic table's database
-     * @param tableName    its qualified name, DB.SCHEMA.NAME
-     * @param rows         its rows as the refresh leaves them
-     * @param ids          their identities, in their order, or null when not known
+     * @param tableName its qualified name, DB.SCHEMA.NAME
+     * @param rows      its rows as the refresh leaves them
+     * @param ids       their identities, in their order, or null when not known
      */
-    public void trackDynamicTableRefresh(final String databaseName, final String tableName,
+    public void trackDynamicTableRefresh(final String tableName,
                                          final List<List<Object>> rows, final List<String> ids) {
-        for (final Stream stream : streamsOver(databaseName, StreamSourceType.DYNAMIC_TABLE, tableName)) {
+        for (final Stream stream : streamsOver(StreamSourceType.DYNAMIC_TABLE, tableName)) {
             addRefreshChanges(stream, tableName, rows, ids);
+        }
+    }
+
+    /** How many rows of refreshes were compared with the images of streams, in this JVM: a count for tests. */
+    public static long refreshRowsCompared() {
+        return REFRESH_ROWS_COMPARED.get();
+    }
+
+    /**
+     * {@link #trackDynamicTableRefresh(String, List, List)} of a refresh: a stream whose image holds the refresh's very
+     * rows already - the refresh found nothing new - is left as it is, and no row is read for it.
+     *
+     * @param tableName its qualified name, DB.SCHEMA.NAME
+     * @param refresh   the refresh
+     */
+    public void trackDynamicTableRefresh(final String tableName, final DynamicTableRefresh refresh) {
+        List<List<Object>> rows = null;
+        List<String> ids = null;
+        for (final Stream stream : streamsOver(StreamSourceType.DYNAMIC_TABLE, tableName)) {
+            if (stream.imageHoldsRowsOf(refresh)) {
+                continue;
+            }
+            REFRESH_ROWS_COMPARED.addAndGet(refresh.size());
+            if (rows == null) {
+                rows = refresh.getRows();
+                ids = refresh.getRowIds();
+            }
+            addRefreshChanges(stream, tableName, rows, ids);
+            stream.setRefreshImageOf(refresh);
         }
     }
 
@@ -405,10 +487,10 @@ public class StreamManager {
             final List<List<Object>> added = new ArrayList<>();
             diff(before, rows, removed, added);
             for (final List<Object> values : removed) {
-                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.DELETE, false, getNextRowId(rowIdKey, stream)));
             }
             for (final List<Object> values : added) {
-                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey)));
+                stream.addRecord(new StreamRecord(values, ChangeType.INSERT, false, getNextRowId(rowIdKey, stream)));
             }
         }
         stream.setRefreshImage(new ArrayList<>(rows), ids);
@@ -478,7 +560,7 @@ public class StreamManager {
 
     /**
      * {@link #catchUpDynamicTableStream(Stream, String, List)} with the last refresh's row identities, an updated
-     * row paired as {@link #trackDynamicTableRefresh(String, String, List, List)} pairs it.
+     * row paired as {@link #trackDynamicTableRefresh(String, List, List)} pairs it.
      *
      * @param stream    the stream, its image the rows of the refresh it starts from
      * @param tableName the dynamic table's qualified name, DB.SCHEMA.NAME
@@ -521,23 +603,20 @@ public class StreamManager {
     }
 
     /**
-     * The streams of one source kind over one source, across the database's schemas.
+     * The streams of one source kind over one source, in whichever schema of whichever database each lives.
      *
-     * @param databaseName the source's database
-     * @param kind         the kind of source
-     * @param sourceName   the source's qualified name, DB.SCHEMA.NAME
+     * @param kind       the kind of source
+     * @param sourceName the source's qualified name, DB.SCHEMA.NAME
      * @return the streams
      */
-    public List<Stream> streamsOver(final String databaseName, final StreamSourceType kind, final String sourceName) {
+    public List<Stream> streamsOver(final StreamSourceType kind, final String sourceName) {
         final List<Stream> out = new ArrayList<>();
-        final Database database = catalog.getDatabase(databaseName);
-        if (database == null) {
-            return out;
-        }
-        for (final Schema schema : database.getAllSchemas()) {
-            for (final Stream stream : schema.getStreams()) {
-                if (stream.getSourceType() == kind && sourceName.equalsIgnoreCase(stream.getSourceTableName())) {
-                    out.add(stream);
+        for (final Database database : catalog.getAllDatabases()) {
+            for (final Schema schema : database.getAllSchemas()) {
+                for (final Stream stream : schema.getStreams()) {
+                    if (stream.getSourceType() == kind && sourceName.equalsIgnoreCase(stream.getSourceTableName())) {
+                        out.add(stream);
+                    }
                 }
             }
         }
@@ -635,18 +714,27 @@ public class StreamManager {
      * The next row id of a source no DML writes, a stage's directory table or a dynamic table, counted per stream
      * over it. A table's rows carry their own identity instead, which the write paths hand to the track methods.
      */
-    private long getNextRowId(final String sourceAndStream) {
+    private long getNextRowId(final String sourceAndStream, final Stream stream) {
         // putIfAbsent rather than get/put: two threads racing here must end up sharing ONE counter,
         // or the same row id would be handed out twice.
         final String key = sourceAndStream.toUpperCase(Locale.ROOT);
         AtomicLong counter = rowIdCounters.get(key);
         if (counter == null) {
-            counter = new AtomicLong(1);
+            // A stream an engine restored goes on after the numbers it holds.
+            long last = stream.getChangesNumbered();
+            if (last == 0L) {
+                for (final StreamRecord held : stream.getUnconsumedRecords()) {
+                    last = Math.max(last, held.getRowId());
+                }
+            }
+            counter = new AtomicLong(last + 1);
             final AtomicLong raced = rowIdCounters.putIfAbsent(key, counter);
             if (raced != null) {
                 counter = raced;
             }
         }
-        return counter.getAndIncrement();
+        final long number = counter.getAndIncrement();
+        stream.setChangesNumbered(number);
+        return number;
     }
 }

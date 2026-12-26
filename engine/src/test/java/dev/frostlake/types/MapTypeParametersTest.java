@@ -102,17 +102,17 @@ public class MapTypeParametersTest extends BaseDatabaseTest {
 
     @Test
     public void aMapStillRefusesWhatItRefusedBefore() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nUnsupported data type 'FILE'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT NULL::MAP(VARCHAR, FILE)");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 38 unexpected ')'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT CAST(OBJECT_CONSTRUCT() AS MAP())");
             }
-        });
+        }).getMessage());
     }
 }

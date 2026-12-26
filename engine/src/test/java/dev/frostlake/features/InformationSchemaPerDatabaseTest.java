@@ -21,6 +21,7 @@ import java.sql.ResultSet;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -116,12 +117,15 @@ public class InformationSchemaPerDatabaseTest extends BaseJdbcTest {
         statement.execute("USE DATABASE test_drop_db");
 
         // Attempt to drop INFORMATION_SCHEMA should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP SCHEMA INFORMATION_SCHEMA");
             }
         }, "Should not be able to drop INFORMATION_SCHEMA");
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'INFORMATION_SCHEMA'.", refused.getMessage());
+        assertEquals("42501", refused.getSQLState());
+        assertEquals(3001, refused.getErrorCode());
 
         // Verify INFORMATION_SCHEMA still exists
         final ResultSet rs = statement.executeQuery("SHOW SCHEMAS");
@@ -139,19 +143,23 @@ public class InformationSchemaPerDatabaseTest extends BaseJdbcTest {
     @Test
     public void testInformationSchemaIsReadOnly() throws SQLException {
         // Attempt to create a table in INFORMATION_SCHEMA should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CREATE TABLE INFORMATION_SCHEMA.custom_table (id INTEGER)");
             }
         }, "Should not be able to create tables in INFORMATION_SCHEMA");
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'INFORMATION_SCHEMA'.", refused.getMessage());
+        assertEquals(3001, refused.getErrorCode());
 
         // Attempt to drop a system view should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused2 = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP VIEW INFORMATION_SCHEMA.TABLES");
             }
         }, "Should not be able to drop system views");
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on view 'TABLES'.", refused2.getMessage());
+        assertEquals(3001, refused2.getErrorCode());
     }
 }

@@ -17,7 +17,10 @@
 package dev.frostlake.executor.expressions;
 
 import java.util.ArrayList;
+import java.util.Collections;
+import java.util.IdentityHashMap;
 import java.util.List;
+import java.util.Set;
 
 /**
  * Collects the subqueries an expression holds, in the order they are written, without descending into
@@ -27,12 +30,43 @@ import java.util.List;
 final class SubqueryCollectWalk extends AstPrinterVisitor {
 
     private final List<SubqueryExpression> subqueries = new ArrayList<>();
+    private final Set<SubqueryExpression> memberships =
+        Collections.newSetFromMap(new IdentityHashMap<SubqueryExpression, Boolean>());
     private boolean row;
 
     @Override
     public String visitFunctionCall(final FunctionCallExpression expr) {
         row = row || expr instanceof RowExpression;
         return super.visitFunctionCall(expr);
+    }
+
+    @Override
+    public String visitIn(final InExpression expr) {
+        noteMembership(expr.getSubquery());
+        return super.visitIn(expr);
+    }
+
+    @Override
+    public String visitTupleIn(final TupleInExpression expr) {
+        noteMembership(expr.getSubquery());
+        return super.visitTupleIn(expr);
+    }
+
+    @Override
+    public String visitQuantifiedComparison(final QuantifiedComparisonExpression expr) {
+        noteMembership(expr.getSubquery());
+        return super.visitQuantifiedComparison(expr);
+    }
+
+    private void noteMembership(final Expression query) {
+        if (query instanceof SubqueryExpression) {
+            memberships.add((SubqueryExpression) query);
+        }
+    }
+
+    /** Whether a subquery found gives an IN or a quantified comparison its members. */
+    boolean isMembership(final SubqueryExpression subquery) {
+        return memberships.contains(subquery);
     }
 
     @Override

@@ -16,11 +16,13 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.executor.commands.InteractiveWarehouses;
 import dev.frostlake.functions.scalar.context.DefinitionOwnership;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.InstanceFamilies;
 import dev.frostlake.metastore.model.ComputePool;
 import dev.frostlake.metastore.model.ComputePoolState;
+import dev.frostlake.metastore.model.ExternalTableMetadata;
 import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.metastore.model.Stage;
 import dev.frostlake.metastore.model.Warehouse;
@@ -36,6 +38,8 @@ import java.time.OffsetDateTime;
 import java.time.format.DateTimeFormatter;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
+import java.util.HashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -145,9 +149,11 @@ final class ShowInfraExecutor {
                 wh.getScalingPolicy().toString(),
                 ShowResultHelpers.OWNER_ROLE_TYPE,
                 wh.getResourceConstraint(),
-                // A Snowpark-optimized warehouse has no generation.
-                "SNOWPARK-OPTIMIZED".equals(wh.getWarehouseType()) ? null : wh.getGeneration(),
-                null, null, null, null
+                // A Snowpark-optimized warehouse has no generation, nor has an interactive one.
+                "SNOWPARK-OPTIMIZED".equals(wh.getWarehouseType()) || wh.isInteractive() ? null : wh.getGeneration(),
+                null, null, null,
+                // The tables an interactive warehouse keeps warm, fully qualified (documented).
+                InteractiveWarehouses.tablesCell(wh, catalog)
             )));
         }
         return new ResultSet(columns, rows);
@@ -193,7 +199,7 @@ final class ShowInfraExecutor {
             if (!ownership.sees("STAGE", schema.qualifiedName(stage.getName()), stage.getOwner())) {
                 continue;
             }
-            final String url = stage.getUrl() != null ? stage.getUrl() : "";
+            final String url = stage.getUrl() != null ? stage.getShownUrl() : "";
             // An internal stage with server-side encryption alone is INTERNAL NO CSE; a temporary stage says so
             // after its kind; the cloud is named in upper case (live-verified).
             final String cloud = stage.locationCloud();
@@ -427,9 +433,11 @@ final class ShowInfraExecutor {
      *
      * @param written the table's stage file format, as written
      * @param copyOptions the table's stage copy options, as written
+     * @param url the location an external table reads, or null for any other table
      * @return the property rows
      */
-    ResultSet describeTableStage(final Map<String, String> written, final Map<String, String> copyOptions) {
+    ResultSet describeTableStage(final Map<String, String> written, final Map<String, String> copyOptions,
+                                 final String url) {
         final List<Row> rows = new ArrayList<>();
         if (written.get("FORMAT_NAME") != null) {
             addNamedFormatRows(rows, written);
@@ -447,8 +455,29 @@ final class ShowInfraExecutor {
                 spelled(copyOptions.get(property[0]), property[1], property[2]), property[2])));
         }
         addCopyOptionsWhenSet(rows, copyOptions);
-        rows.add(new Row(Arrays.asList("STAGE_LOCATION", "URL", "String", "", "")));
+        rows.add(new Row(Arrays.asList("STAGE_LOCATION", "URL", "String", url == null ? "" : "[" + url + "]", "")));
         return new ResultSet(stagePropertyColumns(), rows);
+    }
+
+    /**
+     * DESCRIBE EXTERNAL TABLE … TYPE = STAGE: the file format the table reads its files by, the location it reads
+     * and its copy options, which skip a row that does not load, ON_ERROR being CONTINUE (live-verified).
+     *
+     * @param external what the table was declared over
+     * @return the property rows
+     */
+    ResultSet describeExternalTableStage(final ExternalTableMetadata external) {
+        final Map<String, String> format = new HashMap<>();
+        if (external.getInlineFormat() != null) {
+            format.putAll(external.getInlineFormat().getOptions());
+        }
+        if (external.getFileFormatName() != null) {
+            format.put("FORMAT_NAME", external.getFileFormatName());
+        }
+        if (external.getFileFormatType() != null) {
+            format.put("TYPE", external.getFileFormatType());
+        }
+        return describeTableStage(format, Collections.singletonMap("ON_ERROR", "CONTINUE"), external.getLocation());
     }
 
     /**
@@ -573,7 +602,13 @@ final class ShowInfraExecutor {
         // An external stage's location is listed as a JSON array of its one URL, ["s3://b/p/"]; an internal stage's
         // is empty (live-verified).
         rows.add(new Row(Arrays.asList("STAGE_LOCATION", "URL", "String",
-            stage.getUrl() != null ? "[\"" + stage.getUrl() + "\"]" : "", "")));
+            stage.getUrl() != null ? "[\"" + stage.getShownUrl() + "\"]" : "", "")));
+        final boolean s3 = stage.getUrl() != null && stage.getUrl().regionMatches(true, 0, "s3://", 0, 5);
+        if (s3 && stage.getStorageIntegration() == null) {
+            // The key an S3 stage signs with, empty where it holds none (live-verified).
+            rows.add(new Row(Arrays.asList("STAGE_CREDENTIALS", "AWS_KEY_ID", "String",
+                stage.getAwsKeyId() == null ? "" : stage.getAwsKeyId(), "")));
+        }
         if (stage.isDirectoryEnabled()) {
             // Told for a directory table that is on alone: empty until its first refresh, then the moment of
             // the last one at the session's offset (live-verified).
@@ -588,6 +623,12 @@ final class ShowInfraExecutor {
         if (stage.getEndpoint() != null && stage.getUrl() != null) {
             // An external stage's endpoint follows its directory rows; an internal stage's is not told (live-verified).
             rows.add(new Row(Arrays.asList("ENDPOINT", "ENDPOINT", "String", stage.getEndpoint(), "")));
+        }
+        if (s3) {
+            // An S3 stage tells whether it reaches its bucket through private connectivity; a stage elsewhere and an
+            // internal one do not (live-verified).
+            rows.add(new Row(Arrays.asList("PRIVATELINK", "USE_PRIVATELINK_ENDPOINT", "Boolean",
+                String.valueOf(stage.isPrivateLink()), "false")));
         }
         return new ResultSet(columns, rows);
     }

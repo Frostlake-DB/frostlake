@@ -73,13 +73,27 @@ public class CteAndStreamReadPrivilegeTest {
         engine.setCurrentUser("SYSTEM");
     }
 
-    private void refused(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
+    /** The refusal of a relation the active role holds no privilege on, which it does not know to be there. */
+    private static String hidden(final String name, final String role) {
+        return "SQL compilation error:\nObject '" + name + "' does not exist or not authorized. Your primary role " + role
+            + " or one of your secondary roles must have at least one privilege granted on TABLE " + name + ".";
+    }
+
+    /** The refusal of a read for which the active role holds no SELECT on {@code securable}. */
+    private static String cannotRead(final String kind, final String name, final String role, final String securable) {
+        return "SQL access control error:\nInsufficient privileges to operate on " + kind + " '" + name
+            + "'. Your primary role " + role + " or one of your secondary roles must have SELECT granted on "
+            + securable + ".";
+    }
+
+    /** Asserts that {@code sql} is refused with exactly {@code expected}. */
+    private void refused(final String expected, final String sql) {
+        assertEquals(expected, assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery(sql);
             }
-        }, sql);
+        }, sql).getMessage(), sql);
     }
 
     @Test
@@ -99,11 +113,11 @@ public class CteAndStreamReadPrivilegeTest {
         asSystem();
         engine.execute("REVOKE SELECT ON STREAM st FROM ROLE reader_role");
         asReader();
-        refused("SELECT * FROM st");
+        refused(hidden("ST", "READER_ROLE"), "SELECT * FROM st");
         asSystem();
         engine.execute("GRANT SELECT ON STREAM st TO ROLE reader_role");
         engine.execute("REVOKE SELECT ON TABLE t FROM ROLE reader_role");
         asReader();
-        refused("SELECT * FROM st");
+        refused(cannotRead("source table", "T", "READER_ROLE", "TABLE DB.PUBLIC.T"), "SELECT * FROM st");
     }
 }

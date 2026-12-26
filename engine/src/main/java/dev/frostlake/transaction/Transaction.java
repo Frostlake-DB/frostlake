@@ -17,9 +17,12 @@
 package dev.frostlake.transaction;
 
 import dev.frostlake.executor.StatementCancellation;
+import dev.frostlake.executor.StatementClock;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.model.Stream;
+import dev.frostlake.metastore.model.StreamRecord;
+import dev.frostlake.metastore.model.StreamSourceType;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
@@ -29,12 +32,16 @@ import java.time.Instant;
 import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.HashMap;
+import java.util.HashSet;
 import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+import java.util.concurrent.ConcurrentHashMap;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -45,6 +52,15 @@ public class Transaction {
     private final long id;
     private TransactionState state;
     private final List<TransactionLog> logs;
+    /** The records streams captured of this transaction's writes where DML applies at once (see StreamCaptures). */
+    private final StreamCaptures captures = new StreamCaptures();
+    /**
+     * The tables this transaction wrote where DML applies at once, whose time-travel snapshot waits for its end: the
+     * rows a statement left are a state of the table only once they are committed.
+     */
+    private final Set<TableStorage> unsnapshotted = new LinkedHashSet<>();
+    /** How many records streams had captured when each named savepoint was made. */
+    private final Map<String, Integer> savepointCaptures = new HashMap<>();
     private final TransactionWriteSet writeSet = new TransactionWriteSet();   // deferred-apply buffer (Phase 1)
     private final List<String> walStatements = new ArrayList<>();   // mutating SQL to log on commit (WAL)
     // The statements run inside this transaction, whose changes become visible when it commits.
@@ -74,6 +90,9 @@ public class Transaction {
     private boolean explicit;   // started by an explicit BEGIN → suspends statement-end autocommit
     /** Whether a statement of an autocommit session began the transaction, to end with that statement. */
     private boolean statementScoped;
+    /** Whether an in-process connection holds the transaction as its session's; see {@link #isHeldByConnection}. */
+    private volatile boolean heldByConnection;
+    private boolean leftByFailure;
     /** The user whose SYSTEM$ABORT_TRANSACTION ended the transaction, or null while nobody has. */
     private volatile String abortedBy;
     private boolean begunInBlock;
@@ -86,6 +105,13 @@ public class Transaction {
      *  tracks the tables it writes in {@link TransactionWriteSet}. One {@code PARTITIONS} lock per
      *  table, released with the transaction (see {@link TableLock}). */
     private final Map<String, TableLock> tableLocks = new LinkedHashMap<>();
+    /** How the statement running in it takes the engine's data alone, where it computes beside other sessions'. */
+    private volatile OptimisticWriteGate computing;
+    /**
+     * The tables this transaction holds against other sessions' writers, for other sessions' threads to read while a
+     * statement of this one computes and its write set moves (see {@link #claim}).
+     */
+    private final Set<String> claims = ConcurrentHashMap.newKeySet();
     /** Whether this transaction's IMMEDIATE-apply INSERTs into a table take its lock, by table upper-cased: decided
      *  at its first INSERT there, by whether the table held rows then. */
     private final Map<String, Boolean> insertLocks = new HashMap<>();
@@ -107,6 +133,9 @@ public class Transaction {
     /** The number of the session that began the transaction — SHOW TRANSACTIONS' and SHOW LOCKS'
      *  session cell — or null for a transaction begun with no session context wired. */
     private volatile Long sessionNumber;
+
+    /** The user whose session began the transaction, or null as the session's number is. */
+    private volatile String user;
 
     public Transaction(final long id, final Catalog catalog, final StorageEngine storageEngine,
                        final StreamManager streamManager) {
@@ -201,6 +230,16 @@ public class Transaction {
         this.sessionNumber = sessionNumber;
     }
 
+    /** The user whose session began this transaction, or null when none was known. */
+    public String getUser() {
+        return user;
+    }
+
+    /** Record the user whose session began this transaction. */
+    public void setUser(final String user) {
+        this.user = user;
+    }
+
     public TransactionState getState() {
         return state;
     }
@@ -260,6 +299,8 @@ public class Transaction {
         final WriteSetSavepoint savepoint = writeSet.beginStatementSavepoint();
         savepoint.noteStreamReads(new LinkedHashMap<>(streamsToConsume));
         savepoint.noteOutcomes(outcomes.size());
+        savepoint.noteLogs(getLogCount());
+        savepoint.noteCaptures(captures.size());
         return savepoint;
     }
 
@@ -290,6 +331,60 @@ public class Transaction {
             if (savepoint.outcomesBefore() >= 0) {
                 undoOutcomesFrom(savepoint.outcomesBefore());
             }
+            if (savepoint.logsBefore() >= 0) {
+                undoLogsFrom(savepoint.logsBefore());
+            }
+            if (savepoint.capturesBefore() >= 0) {
+                undoCapturesFrom(savepoint.capturesBefore());
+            }
+        }
+    }
+
+    /**
+     * Undoes the operations logged from an index on, the latest first, and forgets them: what a statement wrote in
+     * the tables' storage where DML applies at once, the operations logged before it left as they are.
+     */
+    private synchronized void undoLogsFrom(final int first) {
+        for (int i = logs.size() - 1; i >= first; i--) {
+            undoOperation(logs.remove(i));
+        }
+    }
+
+    /**
+     * A stream captured a record of a row this transaction wrote where DML applies at once: undoing the statement
+     * or the transaction takes it out of the stream again.
+     *
+     * @param stream the stream
+     * @param record the record it captured
+     */
+    public void noteCaptured(final Stream stream, final StreamRecord record) {
+        captures.add(stream, record);
+    }
+
+    /**
+     * Takes the records streams captured from an index on out of them, with whatever the running statement counted
+     * towards the version it would have written of the tables they read.
+     */
+    private void undoCapturesFrom(final int first) {
+        if (captures.dropFrom(first) && streamManager != null) {
+            streamManager.dropImmediateStatement();
+        }
+    }
+
+    /**
+     * Keeps tables a statement of this transaction wrote at once from being snapshotted until the transaction ends.
+     *
+     * @param tables the tables the statement wrote
+     */
+    public synchronized void holdSnapshots(final Set<TableStorage> tables) {
+        unsnapshotted.addAll(tables);
+    }
+
+    /** Makes the tables whose snapshot waited due on this thread: the statement ending the transaction takes it. */
+    private synchronized void releaseSnapshots() {
+        if (!unsnapshotted.isEmpty()) {
+            storageEngine.markDirtyAgain(unsnapshotted);
+            unsnapshotted.clear();
         }
     }
 
@@ -310,6 +405,180 @@ public class Transaction {
     }
 
     /**
+     * Whether the statement that began this transaction computes its changes beside other sessions' statements (see
+     * {@link OptimisticWrite}): its thread writes what the transaction holds while those statements run, so none of
+     * them reads it. Once the statement holds the engine's data alone - to commit, or to wait for a lock - it is
+     * read as any other.
+     *
+     * @return whether another session's statement must leave the transaction unread
+     */
+    public boolean isComputedBeside() {
+        final OptimisticWriteGate gate = computing;
+        return gate != null && !gate.isExclusive();
+    }
+
+    void setComputing(final OptimisticWriteGate gate) {
+        this.computing = gate;
+    }
+
+    /**
+     * Whether ending this transaction touches nothing but tables' rows: it holds buffered changes and no more - no
+     * stream to consume but a table's, nothing a statement left to do at its end (a load's files, a TRUNCATE's history), no
+     * operation applied at once. Such a transaction commits holding the engine's data alone, beside the statements
+     * other sessions compute; any other is ended by a request that holds the engine alone.
+     *
+     * @return whether a COMMIT or a ROLLBACK only applies or drops rows
+     */
+    public synchronized boolean holdsRowsOnly() {
+        return outcomes.isEmpty() && consumesTableStreamsOnly() && logs.isEmpty() && outer == null;
+    }
+
+    /**
+     * Whether ending this transaction touches nothing but rows of the tables it changed, the streams over tables it
+     * read, and at most one piece of work that belongs to one of those tables (see {@link RowsHeldOutcome}): such a
+     * transaction is ended by a request that holds those tables' rows and streams and no more of the data.
+     *
+     * @return whether a COMMIT or a ROLLBACK reaches nothing but what the transaction changed
+     */
+    public synchronized boolean endsHoldingRows() {
+        if (outcomes.size() > 1 || outcomes.size() == 1 && !(outcomes.get(0) instanceof RowsHeldOutcome)) {
+            return false;
+        }
+        return consumesTableStreamsOnly() && logs.isEmpty() && outer == null;
+    }
+
+    /**
+     * Whether ending this transaction touches nothing but tables' rows and streams' records: it holds buffered
+     * changes, streams to consume - over a table or not - versions to write into streams and a table's load
+     * history to forget (see {@link DataHeldOutcome}), and no more. A
+     * statement that reads a stream's records or its place either holds the engine's data or looks afterwards
+     * whether they moved, so such a transaction is ended holding the data alone on an engine that keeps no
+     * write-ahead log; a load's files, a TRUNCATE's history and an operation applied at once still take the engine.
+     *
+     * @return whether a COMMIT or a ROLLBACK only applies or drops rows and streams' records
+     */
+    public synchronized boolean endsOverRowsAndStreams() {
+        for (final TransactionOutcome outcome : outcomes) {
+            if (!(outcome instanceof DataHeldOutcome)) {
+                return false;
+            }
+        }
+        return logs.isEmpty() && outer == null;
+    }
+
+    /**
+     * Whether every stream the transaction's COMMIT moves on is one over a table: its offset moves in one step, with
+     * its count of changes, so a statement reading the stream beside the COMMIT finds it changed and runs again.
+     */
+    private boolean consumesTableStreamsOnly() {
+        for (final Stream stream : streamsToConsume.keySet()) {
+            if (stream.getSourceType() != StreamSourceType.TABLE) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Whether another session's statement finds a table held by this transaction, read from a thread that does not
+     * hold the engine alone. While a statement of this transaction computes beside other sessions' its write set is
+     * its own thread's, so only what it has claimed counts: every table an earlier statement wrote (see
+     * {@link #claimWritten}) and every table a statement claimed once it held the engine's data (see {@link #claim}).
+     * Otherwise what it has written counts too, read while the caller holds the rows of the table alone: no
+     * statement of this transaction begins to compute meanwhile (see {@link #claimWritten}), and none that changed
+     * the table ends the transaction. A transaction that never noted the table is not read at all.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @param settled            whether the caller holds the engine's data alone
+     * @return whether the transaction holds the table
+     */
+    public boolean holds(final String fullyQualifiedName, final boolean settled) {
+        if (claims.contains(fullyQualifiedName.toUpperCase(Locale.ROOT))) {
+            return true;
+        }
+        if (!settled || !writeSet.concerns(fullyQualifiedName)) {
+            return false;
+        }
+        synchronized (this) {
+            return !isComputedBeside() && hasWritten(fullyQualifiedName);
+        }
+    }
+
+    /**
+     * The streams this transaction's COMMIT moves on: the ones its DML statements read.
+     *
+     * @return the streams, read by the transaction's own thread
+     */
+    public Set<Stream> streamsToConsume() {
+        return streamsToConsume.keySet();
+    }
+
+    /**
+     * Claims every table the transaction has written so far, as a statement of it begins to compute beside other
+     * sessions': from here on those sessions read the claims, not the write set. Called by the transaction's own
+     * thread while it shares the engine's data, so at no moment another statement settles.
+     *
+     * @param gate how the statement takes the engine's data alone
+     */
+    public synchronized void claimWritten(final OptimisticWriteGate gate) {
+        // Under the transaction's monitor: a statement of another session that reads the write set (see holds)
+        // has read it by the time this one's begins to change it.
+        for (final String written : writeSet.changedTables()) {
+            claims.add(written.toUpperCase(Locale.ROOT));
+        }
+        computing = gate;
+    }
+
+    /**
+     * Claims a table a statement of this transaction has changed, once the statement holds the engine's data alone
+     * and has found the table held by no other transaction.
+     *
+     * @param fullyQualifiedName the table's storage name
+     */
+    public void claim(final String fullyQualifiedName) {
+        writeSet.concern(fullyQualifiedName);
+        claims.add(fullyQualifiedName.toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Moves the claims on tables whose storage moved to another key, as the write set's changes move (see
+     * {@link TransactionManager#tablesMoved}): the transaction holds the table it wrote, never one that took its
+     * name since. Called by a request that holds the engine alone.
+     *
+     * @param moved the old storage name of each moved table, mapped to its new one
+     */
+    void retargetClaims(final Map<String, String> moved) {
+        for (final Map.Entry<String, String> entry : moved.entrySet()) {
+            if (claims.remove(entry.getKey().toUpperCase(Locale.ROOT))) {
+                claims.add(entry.getValue().toUpperCase(Locale.ROOT));
+            }
+        }
+    }
+
+    /**
+     * Lets go of the claim on a table whose buffered changes the transaction dropped with the table itself.
+     *
+     * @param fullyQualifiedName the table's storage name
+     */
+    void dropClaim(final String fullyQualifiedName) {
+        claims.remove(fullyQualifiedName.toUpperCase(Locale.ROOT));
+    }
+
+    /**
+     * Lets go of the tables the transaction no longer holds a change for, in its write set and in its claims: a
+     * statement that found one of them held by another session, or computed over rows that moved, was undone and
+     * runs again. Called by the transaction's own thread.
+     */
+    public void dropUnwrittenClaims() {
+        writeSet.forgetEmptyTables();
+        final Set<String> written = new HashSet<String>();
+        for (final String table : writeSet.changedTables()) {
+            written.add(table.toUpperCase(Locale.ROOT));
+        }
+        claims.retainAll(written);
+    }
+
+    /**
      * Whether the transaction outlives the statement that began it: one an explicit BEGIN opened, or the implicit one a
      * session with AUTOCOMMIT off holds open until its COMMIT or ROLLBACK. Such a transaction holds the locks it takes.
      *
@@ -317,6 +586,21 @@ public class Transaction {
      */
     public boolean isLasting() {
         return explicit || !statementScoped;
+    }
+
+    /** Marks the transaction as the empty one a statement that failed over its rows left open. */
+    void setLeftByFailure(final boolean leftByFailure) {
+        this.leftByFailure = leftByFailure;
+    }
+
+    /** Notes that the statement that left this transaction open has ended: what fails from here on is another. */
+    public void endFailure() {
+        leftByFailure = false;
+    }
+
+    /** Whether a failed statement left this transaction open, holding nothing of the statement's. */
+    public boolean isLeftByFailure() {
+        return leftByFailure;
     }
 
     /**
@@ -329,6 +613,22 @@ public class Transaction {
 
     public void setStatementScoped(final boolean statementScoped) {
         this.statementScoped = statementScoped;
+    }
+
+    /**
+     * Whether an in-process connection holds the transaction as its session's: the connection binds it to whichever
+     * thread runs its next statement, so a thread it was left bound to does not go on with it for anyone else. It
+     * stays so once the transaction has ended, a thread may still be bound to it then.
+     *
+     * @return whether a connection holds it, or held it
+     */
+    public boolean isHeldByConnection() {
+        return heldByConnection;
+    }
+
+    /** Notes that an in-process connection holds the transaction as its session's. */
+    public void setHeldByConnection() {
+        this.heldByConnection = true;
     }
 
     /** The user whose SYSTEM$ABORT_TRANSACTION ended the transaction, or null while nobody has. */
@@ -377,8 +677,10 @@ public class Transaction {
         this.outer = outer;
     }
 
-    public void logInsert(final String tableName, final int rowIndex, final Row row) {
-        logs.add(new InsertLog(tableName, rowIndex, row));
+    public synchronized void logInsert(final String tableName, final int rowIndex, final long rowId,
+                                       final Row row) {
+        writeSet.concern(tableName);
+        logs.add(new InsertLog(tableName, rowIndex, rowId, row));
         // An INSERT takes the table's lock where the table holds rows, and none on an empty one (live-verified).
         final String key = tableName.toUpperCase(Locale.ROOT);
         Boolean locks = insertLocks.get(key);
@@ -391,13 +693,17 @@ public class Transaction {
         }
     }
 
-    public void logUpdate(final String tableName, final int rowIndex, final Row oldRow, final Row newRow) {
-        logs.add(new UpdateLog(tableName, rowIndex, oldRow, newRow));
+    public synchronized void logUpdate(final String tableName, final int rowIndex, final long rowId,
+                                       final Row oldRow, final Row newRow) {
+        writeSet.concern(tableName);
+        logs.add(new UpdateLog(tableName, rowIndex, rowId, oldRow, newRow));
         recordTableWrite(tableName);
     }
 
-    public void logDelete(final String tableName, final int rowIndex, final Row row) {
-        logs.add(new DeleteLog(tableName, rowIndex, row));
+    public synchronized void logDelete(final String tableName, final int rowIndex, final long rowId,
+                                       final Row row) {
+        writeSet.concern(tableName);
+        logs.add(new DeleteLog(tableName, rowIndex, rowId, row));
         recordTableWrite(tableName);
     }
 
@@ -420,7 +726,19 @@ public class Transaction {
      * @param fullyQualifiedName the table's storage name
      * @return whether the transaction has written the table
      */
-    public boolean hasWritten(final String fullyQualifiedName) {
+    /**
+     * Whether the transaction has noted anything for a table: a change, a lock, a claim. Safe to ask from another
+     * session's thread, which looks at nothing else of a transaction that answers false - that transaction may be
+     * writing its own changes at that moment.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @return false when the transaction holds nothing of the table
+     */
+    public boolean concerns(final String fullyQualifiedName) {
+        return writeSet.concerns(fullyQualifiedName);
+    }
+
+    public synchronized boolean hasWritten(final String fullyQualifiedName) {
         for (final String changed : writeSet.changedTables()) {
             if (changed.equalsIgnoreCase(fullyQualifiedName)) {
                 return true;
@@ -559,7 +877,8 @@ public class Transaction {
      *
      * @param tableName the table's storage name
      */
-    public void recordTableTouch(final String tableName) {
+    public synchronized void recordTableTouch(final String tableName) {
+        writeSet.concern(tableName);
         final String key = tableName.toUpperCase(Locale.ROOT);
         if (!tableLocks.containsKey(key)) {
             tableLocks.put(key, new TableLock(System.currentTimeMillis(), runningStatementId()));
@@ -570,7 +889,8 @@ public class Transaction {
      * Register the lock an immediate-apply write of a row takes on a table: acquired at the table's first touch, and
      * named by the latest statement that changed a row of it.
      */
-    private void recordTableWrite(final String tableName) {
+    private synchronized void recordTableWrite(final String tableName) {
+        writeSet.concern(tableName);
         final String key = tableName.toUpperCase(Locale.ROOT);
         final TableLock held = tableLocks.get(key);
         final String writer = StatementCancellation.runningQueryId();
@@ -594,7 +914,7 @@ public class Transaction {
      *
      * @param moved the old storage name of each moved table, mapped to its new one
      */
-    void retargetTableLocks(final Map<String, String> moved) {
+    synchronized void retargetTableLocks(final Map<String, String> moved) {
         final Map<String, String> upper = MovedTables.upperCased(moved);
         MovedTables.rekey(tableLocks, upper);
         MovedTables.rekey(insertLocks, upper);
@@ -608,7 +928,7 @@ public class Transaction {
      *
      * @param moved the old storage name of each moved table, mapped to its new one
      */
-    void retargetLogs(final Map<String, String> moved) {
+    synchronized void retargetLogs(final Map<String, String> moved) {
         for (final TransactionLog log : logs) {
             for (final Map.Entry<String, String> entry : moved.entrySet()) {
                 if (entry.getKey().equalsIgnoreCase(log.getTableName())) {
@@ -623,9 +943,9 @@ public class Transaction {
      * Every table lock this transaction holds, whichever apply path recorded it: a lock both recorded is acquired
      * at the earlier touch and named by the statement the write set names, the latest that changed a row.
      */
-    public Map<String, TableLock> getAllTableLocks() {
+    public synchronized Map<String, TableLock> getAllTableLocks() {
         if (writeSet.getTableLocks().isEmpty()) {
-            return tableLocks;
+            return new LinkedHashMap<>(tableLocks);
         }
         final Map<String, TableLock> merged = new LinkedHashMap<>(tableLocks);
         for (final Map.Entry<String, TableLock> written : writeSet.getTableLocks().entrySet()) {
@@ -637,56 +957,163 @@ public class Transaction {
         return merged;
     }
 
+    /**
+     * Refuses the COMMIT where a table cannot take a change buffered for it (see
+     * {@link TransactionWriteSet#requireApplicable}), or where a hybrid table's row would name a parent row that is
+     * not there (see {@link ForeignKeyCommitCheck}), before the log keeps it and before anything is written. Where
+     * DML applies at once the rows are written already, and the same keys are judged from the operations logged (see
+     * {@link LoggedForeignKeyCommitCheck}): a COMMIT refused there takes them back as a ROLLBACK does.
+     *
+     * @param transactions the engine's transactions, which tell what the other open ones wrote
+     */
+    void requireApplicable(final TransactionManager transactions) {
+        if (!writeSet.isEmpty()) {
+            writeSet.requireApplicable(storageEngine);
+            new ForeignKeyCommitCheck(writeSet, catalog, storageEngine).requireHeld();
+        } else {
+            final List<TransactionLog> logged;
+            synchronized (this) {
+                logged = new ArrayList<>(logs);
+            }
+            if (!logged.isEmpty()) {
+                new LoggedForeignKeyCommitCheck(logged, catalog, storageEngine, transactions).requireHeld();
+            }
+        }
+    }
+
+    /**
+     * Whether this transaction logged a write to a table that applied at once: rows other transactions must not
+     * count as committed.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @return whether an operation on it is logged
+     */
+    synchronized boolean loggedWritesTo(final String fullyQualifiedName) {
+        for (final TransactionLog log : logs) {
+            if (log.getTableName().equals(fullyQualifiedName)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Takes this transaction's logged writes to a table back out of a copy of the table's rows, the latest first:
+     * the rows as they stand without them.
+     *
+     * @param fullyQualifiedName the table's storage name
+     * @param rows               the table's rows by identity, changed in place
+     */
+    synchronized void takeLoggedWritesFrom(final String fullyQualifiedName, final Map<Long, Row> rows) {
+        for (int i = logs.size() - 1; i >= 0; i--) {
+            final TransactionLog log = logs.get(i);
+            if (!log.getTableName().equals(fullyQualifiedName)) {
+                continue;
+            }
+            if (log instanceof InsertLog) {
+                rows.remove(Long.valueOf(((InsertLog) log).getRowId()));
+            } else if (log instanceof UpdateLog) {
+                final Long id = Long.valueOf(((UpdateLog) log).getRowId());
+                if (rows.containsKey(id)) {
+                    rows.put(id, ((UpdateLog) log).getOldRow());
+                }
+            } else if (log instanceof DeleteLog) {
+                rows.put(Long.valueOf(((DeleteLog) log).getRowId()), ((DeleteLog) log).getRow());
+            }
+        }
+    }
+
+    /**
+     * Commits: the buffered writes flush to storage, the streams capture them, the work the statements left for the
+     * end is done, and the streams they read move on. Either all of it happens or, where a step fails, what was
+     * written is taken back and the transaction rolls back; no reader keeps anything it read of the tables meanwhile.
+     */
     public void commit() {
         // Deferred-apply path: flush buffered writes to storage now (atomically), emit stream CDC at
         // apply time, then snapshot for time travel — so committed state (not per-DML state) is what
         // streams and time-travel observe. The immediate path leaves the write set empty (nothing here).
         // A DML statement that changed no row still writes the version a stream's backlog lists.
-        if (!writeSet.isEmpty() || writeSet.notesStatements()) {
+        AppliedWriteSet applied = null;
+        try {
+            if (!writeSet.isEmpty() || writeSet.notesStatements()) {
+                applied = writeSet.apply(storageEngine, streamManager);
+            }
+            while (!outcomes.isEmpty()) {
+                // Off the list once done: a later one that fails leaves the ones still on it to be rolled back.
+                outcomes.get(0).committed();
+                outcomes.remove(0);
+            }
+        } catch (final RuntimeException | Error notApplied) {
             try {
-                writeSet.applyTo(storageEngine, streamManager);
+                if (applied != null) {
+                    applied.undo();
+                }
+                // What the statements left for the transaction's end is taken back as a rollback takes it: a load's
+                // files are not recorded as loaded, and a TRUNCATE keeps the history.
+                rollback();
+            } catch (final RuntimeException notRolledBack) {
+                notApplied.addSuppressed(notRolledBack);
+            } finally {
+                if (applied != null) {
+                    applied.end();
+                }
+            }
+            throw notApplied;
+        }
+        // The transaction is committed from here on: its rows stand, and what is left to do cannot take them back.
+        try {
+            // A stream used as a source in a committed DML advances its offset on commit to the transaction's start:
+            // the changes committed since, the transaction's own among them, stay unconsumed (live-verified).
+            for (final Map.Entry<Stream, StreamReadScope> entry : streamsToConsume.entrySet()) {
+                entry.getKey().consumeTo(entry.getValue().getCut(), entry.getValue().getSequence());
+            }
+            streamsToConsume.clear();
+            releaseSnapshots();
+            if (applied != null) {
                 storageEngine.snapshotDirtyTables();
-            } catch (final RuntimeException notApplied) {
-                // The writes did not apply, so what the statements left for the transaction's end is taken back as a
-                // rollback takes it: a load's files are not recorded as loaded, and a TRUNCATE keeps the history.
-                undoOutcomesFrom(0);
-                throw notApplied;
+            }
+        } catch (final RuntimeException | Error afterwards) {
+            // The tables written stay due their time-travel point, which the next statement's end takes.
+            logger.error("A committed transaction could not be completed", afterwards);
+        } finally {
+            if (applied != null) {
+                applied.end();
             }
         }
-        // A stream used as a source in a committed DML advances its offset on commit to the transaction's start:
-        // the changes committed since, the transaction's own among them, stay unconsumed (live-verified).
-        for (final Map.Entry<Stream, StreamReadScope> entry : streamsToConsume.entrySet()) {
-            entry.getKey().consumeTo(entry.getValue().getCut(), entry.getValue().getSequence());
-        }
-        streamsToConsume.clear();
-        final List<TransactionOutcome> ended = new ArrayList<>(outcomes);
-        outcomes.clear();
-        for (final TransactionOutcome outcome : ended) {
-            outcome.committed();
-        }
+        ended();
+    }
+
+    /** Empties the transaction as it ends, at no moment another session's statement reads it (see holds). */
+    private synchronized void ended() {
         logs.clear();
+        captures.clear();
         writeSet.clear();
         savepoints.clear();
+        savepointCaptures.clear();
+        unsnapshotted.clear();
         tableLocks.clear();
         insertLocks.clear();
     }
 
-    public void rollback() {
+    public synchronized void rollback() {
+        if (!isLasting() && writeSet.notesStatements()) {
+            // A statement's own transaction is rolled back where the statement failed, at its commit too: no DML
+            // statement ran against the tables it wrote, so LAST_ALTERED stays where it was before the statement.
+            writeSet.forgetStatementsRan(storageEngine, StatementClock.commitInstant());
+        }
         if (writeSet.isEmpty()) {
             // Legacy immediate-apply path: undo each logged operation in reverse.
             for (int i = logs.size() - 1; i >= 0; i--) {
                 undoOperation(logs.get(i));
             }
+            undoCapturesFrom(0);
+            releaseSnapshots();
         }
         // Deferred-apply path: nothing was written to storage, so discarding the write set IS the
         // rollback (the clear below). Streams read by this txn's DML are NOT consumed on rollback.
         streamsToConsume.clear();
         undoOutcomesFrom(0);
-        logs.clear();
-        writeSet.clear();
-        savepoints.clear();
-        tableLocks.clear();
-        insertLocks.clear();
+        ended();
     }
 
     public long getStartTime() {
@@ -698,19 +1125,20 @@ public class Transaction {
         return startSequence;
     }
 
-    public int getLogCount() {
+    public synchronized int getLogCount() {
         return logs.size();
     }
 
-    public void createSavepoint(final String name) {
+    public synchronized void createSavepoint(final String name) {
         if (name == null || name.trim().isEmpty()) {
             throw new IllegalArgumentException("Savepoint name cannot be null or empty");
         }
         // Store the current log size as the savepoint
         savepoints.put(name, logs.size());
+        savepointCaptures.put(name, Integer.valueOf(captures.size()));
     }
 
-    public void rollbackToSavepoint(final String name) {
+    public synchronized void rollbackToSavepoint(final String name) {
         final Integer logIndex = savepoints.get(name);
         if (logIndex == null) {
             throw new RuntimeException("Savepoint not found: " + name);
@@ -725,6 +1153,10 @@ public class Transaction {
         // Remove all logs after the savepoint
         while (logs.size() > logIndex) {
             logs.remove(logs.size() - 1);
+        }
+        final Integer captured = savepointCaptures.get(name);
+        if (captured != null) {
+            undoCapturesFrom(captured.intValue());
         }
 
         // Remove savepoints created AFTER this one (not including this one)
@@ -741,15 +1173,13 @@ public class Transaction {
 
     private void undoOperation(final TransactionLog log) {
         if (log instanceof InsertLog) {
-            // Undo INSERT: delete the row at the logged index
+            // Undo INSERT: delete the row, by its identity - another session may have written or deleted rows since,
+            // and the place this one was stored at may be that session's row's.
             final InsertLog insertLog = (InsertLog) log;
             try {
                 final TableStorage storage = storageEngine.getTableStorage(insertLog.getTableName());
-                // The row was inserted at this index, so delete it
-                // Note: if multiple operations occurred, indices may have shifted
-                // For now, we'll delete at the logged index
-                final int rowIndex = insertLog.getRowIndex();
-                if (rowIndex >= 0 && rowIndex < storage.getRowCount()) {
+                final int rowIndex = storage.positionOf(insertLog.getRowId(), insertLog.getRowIndex());
+                if (rowIndex >= 0) {
                     storage.delete(rowIndex);
                 }
             } catch (final Exception e) {
@@ -762,8 +1192,8 @@ public class Transaction {
             final UpdateLog updateLog = (UpdateLog) log;
             try {
                 final TableStorage storage = storageEngine.getTableStorage(updateLog.getTableName());
-                final int rowIndex = updateLog.getRowIndex();
-                if (rowIndex >= 0 && rowIndex < storage.getRowCount()) {
+                final int rowIndex = storage.positionOf(updateLog.getRowId(), updateLog.getRowIndex());
+                if (rowIndex >= 0) {
                     storage.update(rowIndex, updateLog.getOldRow());
                 }
             } catch (final Exception e) {
@@ -772,15 +1202,12 @@ public class Transaction {
                 logger.warn("Error undoing a logged operation during rollback: {}", e.getMessage(), e);
             }
         } else if (log instanceof DeleteLog) {
-            // Undo DELETE: reinsert the row at the original position
+            // Undo DELETE: store the row again under the identity it had, which the changes made to it before the
+            // delete are undone by; it stands last.
             final DeleteLog deleteLog = (DeleteLog) log;
             try {
                 final TableStorage storage = storageEngine.getTableStorage(deleteLog.getTableName());
-                // Need to insert at original position
-                // But TableStorage.insert() doesn't support specifying an index
-                // We'll need to directly access the internal list
-                // For now, just insert at the end
-                storage.insert(deleteLog.getRow());
+                storage.insertRestored(deleteLog.getRow(), deleteLog.getRowId());
             } catch (final Exception e) {
                 // Continue undoing the remaining operations, but log it — a rollback-undo failure can
                 // leave inconsistent state and must not be silently swallowed.

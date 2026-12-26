@@ -29,9 +29,9 @@ public class DecodeDefaultTypeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aTextDecodeWithoutADefaultIsFullWidth() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE iw (v VARCHAR(10), n INT)");
-        answer(
+        engine.execute(
             "INSERT INTO iw VALUES ('a', 1)");
         assertAnswer(
             "VARCHAR(134217728)[LOB]|VARCHAR(134217728)[LOB]|VARCHAR(2)[LOB]",

@@ -67,4 +67,36 @@ public class UntypedNullAggregateTypeTest extends MeasuredCellsTestSupport {
                 "S1|NUMBER(31,0) ;; A2|NUMBER(37,6) ;; M2|VARCHAR(16777216)"},
         });
     }
+
+    @Test
+    public void aValuePickOverAnUntypedNullColumnProjectsVarcharZero() {
+        final String from = " FROM (SELECT NULL AS x)";
+        assertShape("M:VARCHAR(0), MN:VARCHAR(0), AV:VARCHAR(0), MO:VARCHAR(0), MB:VARCHAR(0)",
+            "SELECT MAX(x) AS m, MIN(x) AS mn, ANY_VALUE(x) AS av, MODE(x) AS mo, MAX_BY(x, 1) AS mb" + from);
+        assertShape("M:VARCHAR(0), AV:VARCHAR(0)", "SELECT MAX(x) AS m, ANY_VALUE(x) AS av" + from + " GROUP BY x");
+        assertShape("M:VARCHAR(0), FV:VARCHAR(0), LV:VARCHAR(0), NV:VARCHAR(0), LG:VARCHAR(0), LD:VARCHAR(0)",
+            "SELECT MAX(x) OVER () AS m, FIRST_VALUE(x) OVER (ORDER BY 1) AS fv, LAST_VALUE(x) OVER (ORDER BY 1) AS lv, "
+                + "NTH_VALUE(x, 1) OVER (ORDER BY 1) AS nv, LAG(x) OVER (ORDER BY 1) AS lg, "
+                + "LEAD(x) OVER (ORDER BY 1) AS ld" + from);
+        assertShape("AV:VARCHAR(0), MO:VARCHAR(0), FV:VARCHAR(0), LG:VARCHAR(0)",
+            "SELECT ANY_VALUE(NULL) AS av, MODE(NULL) AS mo, FIRST_VALUE(NULL) OVER (ORDER BY 1) AS fv, "
+                + "LAG(NULL) OVER (ORDER BY 1) AS lg");
+        assertShape("R:VARCHAR(0)", "SELECT r FROM (SELECT MAX(x) AS r" + from + ")");
+        assertShape("R:VARCHAR(0)", "SELECT MAX(column1) AS r FROM (VALUES (NULL), (NULL))");
+        assertShape("LG:VARCHAR(134217728)", "SELECT LAG(x, 1, 'abc') OVER (ORDER BY 1) AS lg" + from);
+        assertShape("C:NUMBER(18,0)", "SELECT COUNT(x) AS c" + from);
+    }
+
+    @Test
+    public void aValuePickOverAnUntypedNullColumnIsReadAsTheBareWord() {
+        final String from = " FROM (SELECT NULL AS x)";
+        assertShape("R:NUMBER(19,0)", "SELECT MAX(x) + 1 AS r" + from);
+        assertShape("R:NUMBER(21,2)", "SELECT ANY_VALUE(x) * 1.25 AS r" + from);
+        assertShape("R:NUMBER(18,0)", "SELECT -MIN(x) AS r" + from);
+        assertShape("R:NUMBER(1,0)", "SELECT COALESCE(MODE(x), 1) AS r" + from);
+        assertShape("R:NUMBER(1,0)", "SELECT COALESCE(LAG(x) OVER (ORDER BY 1), 1) AS r" + from);
+        assertShape("R:VARCHAR(134217728)", "SELECT COALESCE(MAX(x), 'a') AS r" + from);
+        assertShape("R:NUMBER(19,0)", "SELECT MODE(NULL) + 1 AS r");
+        assertShape("R:NUMBER(1,0)", "SELECT COALESCE(MODE(NULL), 1) AS r");
+    }
 }

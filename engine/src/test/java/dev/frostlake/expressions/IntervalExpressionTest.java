@@ -36,6 +36,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class IntervalExpressionTest extends BaseJdbcTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
+            @Override
+            public void execute() throws SQLException {
+                statement.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String one(final String sql) throws SQLException {
         final ResultSet rs = statement.executeQuery(sql);
         assertTrue(rs.next());
@@ -83,12 +94,8 @@ public class IntervalExpressionTest extends BaseJdbcTest {
 
     @Test
     public void unquotedAmountIsASyntaxErrorLikeSnowflake() {
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws SQLException {
-                statement.executeQuery("SELECT CURRENT_DATE + INTERVAL 10 DAY");
-            }
-        });
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 31 unexpected '10'.",
+            refusal("SELECT CURRENT_DATE + INTERVAL 10 DAY"));
     }
 
     @Test
@@ -96,34 +103,16 @@ public class IntervalExpressionTest extends BaseJdbcTest {
         // Live-verified: an INTERVAL literal only exists as an operand of date arithmetic. Projected on
         // its own — with or without an alias — Snowflake answers "interval literal is not supported in
         // this form".
-        final SQLException bare = assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws SQLException {
-                statement.executeQuery("SELECT INTERVAL '1 day'");
-            }
-        });
-        assertTrue(bare.getMessage().contains("interval literal is not supported in this form"),
-            "unexpected: " + bare.getMessage());
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws SQLException {
-                statement.executeQuery("SELECT INTERVAL '1 day' AS d");
-            }
-        });
+        assertEquals("SQL compilation error: error line 0 at position -1\n: interval literal is not supported in this form.",
+            refusal("SELECT INTERVAL '1 day'"));
+        assertEquals("SQL compilation error: error line 0 at position -1\n: interval literal is not supported in this form.",
+            refusal("SELECT INTERVAL '1 day' AS d"));
         // Only the UNIT-LESS literal is "not supported in this form"; the multi-part spelling is the
         // same shape and fails the same way.
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws SQLException {
-                statement.executeQuery("SELECT INTERVAL '2 hours'");
-            }
-        });
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws SQLException {
-                statement.executeQuery("SELECT INTERVAL '1 day, 2 hours'");
-            }
-        });
+        assertEquals("SQL compilation error: error line 0 at position -1\n: interval literal is not supported in this form.",
+            refusal("SELECT INTERVAL '2 hours'"));
+        assertEquals("SQL compilation error: error line 0 at position -1\n: interval literal is not supported in this form.",
+            refusal("SELECT INTERVAL '1 day, 2 hours'"));
     }
 
     @Test

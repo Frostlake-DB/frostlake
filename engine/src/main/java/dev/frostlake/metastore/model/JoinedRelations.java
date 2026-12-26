@@ -165,7 +165,7 @@ public final class JoinedRelations {
         }
         final List<RelationSlot> layout = new ArrayList<>();
         // A staged-file query offers its fields by position, never the METADATA$ columns after them.
-        final int positional = input.getStagePositions() == null ? input.getColumns().size()
+        final int positional = input.getStagePositions() == null ? input.columnCount()
             : input.getStagePositions().fields();
         for (int i = 0; i < positional; i++) {
             layout.add(RelationSlot.column(input, i));
@@ -192,6 +192,24 @@ public final class JoinedRelations {
         for (final Table relation : relations) {
             if (indexOf(candidates, relation) >= 0) {
                 return true;
+            }
+        }
+        return false;
+    }
+
+    /**
+     * Whether a merged join key is its left-most copy in every row: no join extends the relation holding that copy
+     * with NULLs, as a RIGHT or a FULL one does.
+     *
+     * @param keyName the key's exact name
+     * @return whether reading the copy reads the key
+     */
+    public boolean keepsLeftCopy(final String keyName) {
+        for (final Table member : members) {
+            for (final TableColumn column : member.getColumns()) {
+                if (column.getName().equals(keyName)) {
+                    return !isNullExtended(member);
+                }
             }
         }
         return false;

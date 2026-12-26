@@ -17,6 +17,7 @@
 package dev.frostlake.rt.py;
 
 import dev.frostlake.executor.SessionZone;
+import dev.frostlake.executor.udf.StagedFileReader;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DataType;
@@ -293,6 +294,8 @@ final class CPythonCodec {
             payload.set("message", outcome.message() != null ? NODES.textNode(outcome.message()) : NODES.nullNode());
             payload.set("rawMessage",
                 outcome.rawMessage() != null ? NODES.textNode(outcome.rawMessage()) : NODES.nullNode());
+            payload.set("sqlState",
+                outcome.sqlState() != null ? NODES.textNode(outcome.sqlState()) : NODES.nullNode());
             payload.set("result", outcome.refused() ? NODES.nullNode() : encode(outcome.result()));
             final ObjectNode object = NODES.objectNode();
             object.set("$outcome", payload);
@@ -447,6 +450,6 @@ final class CPythonCodec {
 
     /** Whether a value is an engine object the worker reaches by callback rather than by value. */
     static boolean isHostObject(final Object value) {
-        return value instanceof SnowparkSession;
+        return value instanceof SnowparkSession || value instanceof StagedFileReader;
     }
 }

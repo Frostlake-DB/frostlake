@@ -32,8 +32,8 @@
       {"sql": "SELECT id AS minus FROM set1 WHERE id = 1", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "minus-is-refused-as-a-table-and-a-column-name", "steps": [
-      {"sql": "CREATE TABLE minus (i INT)", "expect": {"error": {}}},
-      {"sql": "CREATE TABLE tminus (minus INT)", "expect": {"error": {}}}
+      {"sql": "CREATE TABLE minus (i INT)", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE TABLE tminus (minus INT)", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "a-quoted-minus-works-as-an-identifier", "steps": [
       {"sql": "CREATE TABLE set1 (id INT, value VARCHAR)"},

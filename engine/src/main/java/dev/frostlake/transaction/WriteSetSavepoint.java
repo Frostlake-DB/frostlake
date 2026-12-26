@@ -59,6 +59,12 @@ public final class WriteSetSavepoint {
 
     private int outcomesBefore = -1;
 
+    /** How many operations the transaction had logged, where DML applies at once, when the statement began. */
+    private int logsBefore = -1;
+
+    /** How many records streams had captured of the transaction's writes when the statement began. */
+    private int capturesBefore = -1;
+
     WriteSetSavepoint(final Map<String, TableLock> lockSnapshot, final long ordinal) {
         this.locksBefore = lockSnapshot;
         this.ordinal = ordinal;
@@ -117,6 +123,44 @@ public final class WriteSetSavepoint {
      */
     int outcomesBefore() {
         return outcomesBefore;
+    }
+
+    /**
+     * Notes how many operations the transaction had logged when the statement began, where DML applies at once:
+     * a failure of the statement undoes the ones logged since.
+     *
+     * @param count the operations logged
+     */
+    void noteLogs(final int count) {
+        this.logsBefore = count;
+    }
+
+    /**
+     * The operations logged when the statement began (see {@link #noteLogs}).
+     *
+     * @return their count, or -1 when none was noted
+     */
+    int logsBefore() {
+        return logsBefore;
+    }
+
+    /**
+     * Notes how many records streams had captured of the transaction's writes when the statement began, where DML
+     * applies at once: a failure of the statement takes the ones captured since out of the streams.
+     *
+     * @param count the records captured
+     */
+    void noteCaptures(final int count) {
+        this.capturesBefore = count;
+    }
+
+    /**
+     * The records captured when the statement began (see {@link #noteCaptures}).
+     *
+     * @return their count, or -1 when none was noted
+     */
+    int capturesBefore() {
+        return capturesBefore;
     }
 
     /** How many rows and row ids the pre-images hold: what keeping this savepoint costs. */

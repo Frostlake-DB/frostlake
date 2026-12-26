@@ -16,6 +16,8 @@
 
 package dev.frostlake.executor.commands;
 
+import dev.frostlake.executor.AggregationPolicyViolation;
+import dev.frostlake.executor.CatalogReadings;
 import dev.frostlake.executor.ChangeTrackedQuery;
 import dev.frostlake.executor.ClusteringKeySpelling;
 import dev.frostlake.executor.ConditionalDdlOutcome;
@@ -38,8 +40,10 @@ import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.StatementClock;
 import dev.frostlake.executor.UnreadRowItems;
 import dev.frostlake.executor.WarehouseReference;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.executor.expressions.ExpressionSource;
 import dev.frostlake.executor.expressions.SourcePosition;
+import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
 import dev.frostlake.executor.udf.TemporaryObjectStatements;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
@@ -64,6 +68,7 @@ import dev.frostlake.metastore.model.View;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.SqlSyntaxException;
 import dev.frostlake.storage.Row;
+import dev.frostlake.transaction.ScriptedRequest;
 import dev.frostlake.types.RowAnyType;
 
 import org.antlr.v4.runtime.CharStream;
@@ -322,6 +327,18 @@ public class CreateRelationalHandler implements CommandHandler {
         return null;
     }
 
+    /** Refuses to materialize the rows of a table under an aggregation policy. */
+    private void rejectPolicedSource(final String[] source) {
+        if (source == null) {
+            return;
+        }
+        final Table table = catalog.resolveTable(QualifiedName.of(source));
+        if (queryExecutor.constrainsAggregation(table)) {
+            throw new RuntimeException(SqlCompilationError.inline("Cannot perform operation because table '"
+                + table.getName() + "' has aggregation policy attached."));
+        }
+    }
+
     /**
      * The owner and future grants of a new view or materialized view. With COPY GRANTS the view inherits none of the
      * future grants of its schema or database: the creating role owns it and holds only the privileges copied onto
@@ -359,6 +376,9 @@ public class CreateRelationalHandler implements CommandHandler {
         // A row pattern definition reading a column it may not is refused while the view is created.
         RowPatternDefinitionReferences.reject(ctx.selectStatement(), queryExecutor.getFunctionRegistry());
         rejectSourcelessCopyGrants(ctx);
+        // Where the statement shares the engine until it stores its view (see ScriptedStep#PUBLISHES), the body
+        // is compiled here, the catalog held still, and the view's database taken alone after it.
+        final List<TableColumn> shapeAhead = shapeAhead(ctx, parts);
 
         // The replaced view's privileges, set aside while its replacement is made: OR ALTER keeps them all, COPY
         // GRANTS all but OWNERSHIP, a plain OR REPLACE none; a replacement that fails leaves them where they were.
@@ -382,7 +402,7 @@ public class CreateRelationalHandler implements CommandHandler {
             schema.rejectNameHeldByOtherKind(viewName, RelationKind.VIEW, temporaryView);
             // Replacing a view needs OWNERSHIP of it, asked ahead of the privilege to create one.
             if (orReplace && !temporaryView) {
-                queryExecutor.requireOwnership("VIEW", parts, null);
+                queryExecutor.requireOwnershipToReplace("VIEW", parts);
             }
             // A temporary view needs no privilege on its schema, and a plain CREATE of a name a view already
             // holds is refused for the name ahead of the privilege (live-verified, both).
@@ -535,14 +555,22 @@ public class CreateRelationalHandler implements CommandHandler {
             // The columns come from the body's SHAPE, no row read: a value-time fault in the body —
             // a narrowing cast, 1/0, a date that does not parse — is the reader's, not the creator's,
             // and the view is created with its columns known (live-verified).
+            // A view is not replaced by a body reading the view itself: the view there stands as it was. A RECURSIVE
+            // view's body names the view to recurse on it.
+            if (orReplace && ctx.RECURSIVE() == null && schema.hasViewExact(viewName)
+                    && ChangeTrackedQuery.namesView(catalog, schemaDatabaseName(parts), schema, viewName,
+                        ctx.selectStatement())) {
+                throw new RuntimeException(SqlCompilationError.PREFIX + " \nView definition refers to view being "
+                    + "defined: " + viewName);
+            }
             final SourcePosition displacedBody = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
             // A ROW the body selects or holds stands unread as the view is created; a read of the view refuses it.
             final Boolean outerViewBody = UnreadRowItems.beginViewBody();
             try {
                 // The body compiles where the view will live, whatever the session's context.
-                view.setResolvedColumns(rowItemsTyped(ctx.selectStatement(), queryExecutor.resolveViewShapeInScope(
-                    schemaDatabaseName(parts), schema.getName(), selectQuery, view.getColumnNames(),
-                    selectQuery.equals(writtenQuery) ? null : viewName)));
+                view.setResolvedColumns(rowItemsTyped(ctx.selectStatement(), shapeAhead != null ? shapeAhead
+                    : queryExecutor.resolveViewShapeInScope(schemaDatabaseName(parts), schema.getName(),
+                        selectQuery, view.getColumnNames(), selectQuery.equals(writtenQuery) ? null : viewName)));
             } catch (final RowSelectItemException rowItem) {
                 // A ROW the body selects is named before it is judged: an unnamed one is Missing column
                 // specification (live-verified).
@@ -609,6 +637,50 @@ public class CreateRelationalHandler implements CommandHandler {
             }
         }
         return null;
+    }
+
+    /**
+     * The columns of a view's body, compiled before the statement takes what it stores the view under: the
+     * statement reads as a query does until then, so other sessions' statements wait for it only while the view is
+     * stored. The columns stand where no request was given the catalog to change between the compiling and the
+     * taking; where one was, or the body does not compile, the statement compiles it where it always did, holding
+     * its database, and answers from there.
+     *
+     * @param ctx   the statement
+     * @param parts the view's name
+     * @return the body's columns, or null where the statement is to compile them holding its database
+     */
+    private List<TableColumn> shapeAhead(final FrostlakeParser.CreateStatementContext ctx, final String[] parts) {
+        if (!ScriptedRequest.publishes()) {
+            return null;
+        }
+        final long before = CatalogReadings.changesSeen();
+        List<TableColumn> shape = null;
+        if (ctx.RECURSIVE() == null && before >= 0) {
+            final SourcePosition displacedBody = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
+            final Boolean outerViewBody = UnreadRowItems.beginViewBody();
+            try {
+                final Schema schema = catalog.requireOwningSchema(QualifiedName.of(parts));
+                final List<String> columnNames = new ArrayList<>();
+                if (ctx.viewColumnList() != null) {
+                    for (final FrostlakeParser.ViewColumnDefContext col : ctx.viewColumnList().viewColumnDef()) {
+                        columnNames.add(getText(col.identifier()));
+                    }
+                }
+                shape = queryExecutor.resolveViewShapeInScope(schemaDatabaseName(parts), schema.getName(),
+                    ddl.getOriginalText(ctx.selectStatement()), ctx.viewColumnList() != null ? columnNames : null,
+                    null);
+            } catch (final RuntimeException refused) {
+                // The statement answers for it where it compiles the body itself.
+                shape = null;
+            } finally {
+                UnreadRowItems.endViewBody(outerViewBody);
+                ExpressionSource.end(displacedBody);
+            }
+        }
+        ScriptedRequest.publish(false, schemaDatabaseName(parts));
+        // Taking the database gave the catalog to this request once: any other count is another request's.
+        return CatalogReadings.changesSeen() == before + 1 ? shape : null;
     }
 
     /**
@@ -732,11 +804,21 @@ public class CreateRelationalHandler implements CommandHandler {
      * is initialized ON_SCHEDULE, run as its first refresh. A value that faults there refuses in the
      * refresh's own sentence, which carries the refresh's data timestamp (live-verified).
      */
-    private void initialRefresh(final FrostlakeParser.CreateStatementContext ctx, final DynamicTable dt,
+    void initialRefresh(final FrostlakeParser.CreateStatementContext ctx, final DynamicTable dt,
                                 final Schema schema, final String query, final Initialize initialize) {
         final SourcePosition displaced = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
         try {
             queryExecutor.resolveRelationShape(query, null);
+        } catch (final UnsupportedSubqueryException unsupported) {
+            // What an INCREMENTAL refresh does not follow is refused ahead of a subquery no query evaluates: a LATERAL
+            // query with a LIMIT inside is refused as a LATERAL join (live-verified).
+            final String refusal = dt.getRefreshMode() != RefreshMode.INCREMENTAL ? null
+                : DynamicTableRefreshReason.incrementalRefusal(catalog, queryExecutor.getFunctionRegistry(),
+                    catalog.getCurrentDatabase(), catalog.getCurrentSchema(), ctx.selectStatement());
+            if (refusal != null) {
+                throw new RuntimeException(refusal);
+            }
+            throw unsupported;
         } finally {
             ExpressionSource.end(displaced);
         }
@@ -744,6 +826,9 @@ public class CreateRelationalHandler implements CommandHandler {
         // refused (live-verified).
         if (!ChangeTrackedQuery.readsBaseTable(ctx.selectStatement())) {
             throw new RuntimeException(SqlCompilationError.inline("Dynamic Tables must have at least one base table."));
+        }
+        if (!dt.isInteractive()) {
+            InteractiveTables.refuseAsSource("CREATE DYNAMIC TABLE", catalog, ctx.selectStatement());
         }
         // An INCREMENTAL table is refused a query its incremental refresh does not follow, and an AUTO one settles on
         // FULL for it, before its first refresh runs (live-verified).
@@ -762,6 +847,9 @@ public class CreateRelationalHandler implements CommandHandler {
         // columns are kept as they resolved, for the listings that tell them.
         dt.setResolvedColumns(queryExecutor.dynamicTableColumns(schema, dt));
         DynamicTableColumnClauses.apply(ctx.dynamicTableColumns(), dt.getResolvedColumns(), catalog, queryExecutor);
+        if (dt.isInteractive()) {
+            InteractiveDynamicTables.requireKey(ctx, dt);
+        }
         if (initialize == Initialize.ON_SCHEDULE) {
             return;
         }
@@ -772,7 +860,7 @@ public class CreateRelationalHandler implements CommandHandler {
         final boolean outer = queryExecutor.beginDynamicTableRefresh();
         try {
             queryExecutor.refreshUpstreamOf(schema, dt);
-            final Instant start = Instant.now();
+            final Instant start = queryExecutor.getCatalog().getDynamicTableRefreshHistory().startOfNext(Instant.now());
             List<Row> rows;
             try {
                 rows = queryExecutor.executeSelectFromContext(ctx.selectStatement()).getRows();
@@ -940,7 +1028,26 @@ public class CreateRelationalHandler implements CommandHandler {
             // (CREATE MATERIALIZED VIEW tmv AS SELECT 1 AS c).
             rejectFromLessMaterializedView(ctx.selectStatement());
             // What a materialized view's definition may not hold is refused before the body compiles.
-            new MaterializedViewDefinition(catalog, queryExecutor.getFunctionRegistry(), ctx).validate();
+            // The body's bare names are read in the view's own schema, as a view's are, whatever the session's.
+            final DynamicTable refreshingSource;
+            final String[] source;
+            final MaterializedViewDefinition definition =
+                new MaterializedViewDefinition(catalog, queryExecutor.getFunctionRegistry(), ctx);
+            final String sessionDatabase = catalog.heldDatabaseName();
+            final String sessionSchema = catalog.heldSchemaName();
+            catalog.restoreContext(schemaDatabaseName(parts), schema.getName());
+            try {
+                definition.validate();
+                if (ctx.INTERACTIVE() == null) {
+                    InteractiveTables.refuseAsSource("CREATE MATERIALIZED VIEW", catalog, ctx.selectStatement());
+                } else {
+                    InteractiveTables.requireInteractiveSource(catalog, ctx.selectStatement());
+                }
+                refreshingSource = InteractiveTables.refreshingSource(catalog, ctx.selectStatement());
+                source = refreshingSource != null ? null : sourceRelation(ctx.selectStatement());
+            } finally {
+                catalog.restoreContext(sessionDatabase, sessionSchema);
+            }
 
             final String selectQuery = ddl.getOriginalText(ctx.selectStatement());
 
@@ -960,12 +1067,15 @@ public class CreateRelationalHandler implements CommandHandler {
             }
 
             if (ctx.SECURE() != null) mv.setSecure(true);
+            mv.setInteractive(ctx.INTERACTIVE() != null);
             mv.setListedText(listedText(ctx));
-            final String[] source = sourceRelation(ctx.selectStatement());
             if (source != null) {
                 mv.setSource(source[0], source[1], source[2]);
                 mv.bindBaseTable(MaterializedViewValidity.tableNamed(catalog, mv));
                 mv.setMaterializedAsOf(MaterializedViewRefresh.lastWrite(catalog, source[0], source[1], source[2]));
+            } else if (refreshingSource != null) {
+                // A view over an interactive table that refreshes itself is of that table's last refresh.
+                mv.setMaterializedAsOf(refreshingSource.getLastRefreshedTime());
             }
 
             if (ctx.commentClause().size() > 1) {
@@ -981,20 +1091,40 @@ public class CreateRelationalHandler implements CommandHandler {
             final CreationGrants grantsOfNew = grantsOfNew("MATERIALIZED_VIEW", schema, mvName, ctx);
             mv.setOwner(grantsOfNew.owner());
             mv.setLastDdlBy(catalog.currentUserForDdl());
+            if (ctx.tagList() != null) {
+                InlineTags.apply(mv, ctx.tagList(), queryExecutor);
+            }
             // Live POPULATES a materialized view at CREATE, as a CTAS fills its table. The body compiles,
             // its columns must be named, and then its rows are produced, so a value that faults refuses the
             // CREATE inside the write envelope. An existing view that is not being replaced is never rebuilt.
             final boolean creates = orReplace || !schema.hasMaterializedView(mvName);
+            if (definition.selectsHiddenColumn()) {
+                definition.refuseHiddenColumn(declaredColumns == null ? -1 : declaredColumns.viewColumnDef().size(),
+                    branchWidths(ctx.selectStatement(), schemaDatabaseName(parts), schema.getName()));
+            }
             final SourcePosition displacedMvBody = ExpressionSource.beginNested(originOf(ctx.selectStatement()));
             try {
-                mv.setResolvedColumns(queryExecutor.resolveRelationShape(selectQuery, mv.getColumnNames()));
+                try {
+                    // The body compiles as a definition, as a view's does, so a table it misses is named in full.
+                    mv.setResolvedColumns(queryExecutor.resolveViewShapeInScope(schemaDatabaseName(parts),
+                        schema.getName(), selectQuery, mv.getColumnNames()));
+                } catch (final AggregationPolicyViolation refused) {
+                    rejectPolicedSource(source);
+                    throw refused;
+                }
+                rejectPolicedSource(source);
                 if (declaredColumns == null) {
                     rejectUnnamedColumns(ctx.selectStatement());
                 }
                 DuplicateColumnNames.rejectAmong(mv.getResolvedColumns());
                 if (creates) {
                     // What it materialized is what a listing counts.
-                    mv.setMaterializedRows(populate(ctx, schema, mvName, parts.length == 3));
+                    catalog.restoreContext(schemaDatabaseName(parts), schema.getName());
+                    try {
+                        mv.setMaterializedRows(populate(ctx, schema, mvName, parts.length == 3));
+                    } finally {
+                        catalog.restoreContext(sessionDatabase, sessionSchema);
+                    }
                 }
             } catch (final RuntimeException bodyRefused) {
                 if (creates) {
@@ -1056,6 +1186,31 @@ public class CreateRelationalHandler implements CommandHandler {
     }
 
     /**
+     * How many columns each branch of a view's query answers, compiled where the view will live. A query of one
+     * branch, or one whose common table expressions its branches read, is compiled whole.
+     */
+    private List<Integer> branchWidths(final FrostlakeParser.SelectStatementContext query, final String database,
+                                       final String schema) {
+        final List<ParserRuleContext> branches = new ArrayList<>();
+        if (query.withClause() != null) {
+            branches.add(query);
+        } else {
+            branches.addAll(query.selectOperand());
+        }
+        final List<Integer> widths = new ArrayList<>();
+        for (final ParserRuleContext branch : branches) {
+            final SourcePosition displaced = ExpressionSource.beginNested(originOf(branch));
+            try {
+                widths.add(queryExecutor.resolveViewShapeInScope(database, schema, ddl.getOriginalText(branch), null)
+                    .size());
+            } finally {
+                ExpressionSource.end(displaced);
+            }
+        }
+        return widths;
+    }
+
+    /**
      * Keep a dynamic table's CREATE as SHOW DYNAMIC TABLES re-prints it (live-verified): the words through
      * the name as written (TRANSIENT included), a column list, the CLUSTER BY keys and the COMMENT written with
      * it, and the AS with the query exactly as written, whitespace and case included. The options between are
@@ -1112,6 +1267,11 @@ public class CreateRelationalHandler implements CommandHandler {
             // A name another kind holds is refused before the warehouse, the body or the base table is weighed
             // (live-verified), whatever OR REPLACE and IF NOT EXISTS say.
             schema.rejectNameHeldByOtherKind(dtName, RelationKind.DYNAMIC_TABLE, false);
+            if (InteractiveDynamicTables.holds(schema, dtName)) {
+                // An interactive table that refreshes itself is none a dynamic table replaces.
+                throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(dtName)
+                    + "' already exists as INTERACTIVE_TABLE"));
+            }
 
             // Parse options
             String targetLag = "1 minute";
@@ -1132,14 +1292,14 @@ public class CreateRelationalHandler implements CommandHandler {
                         }
                     } else if (opt.WAREHOUSE() != null && opt.identifier() != null) {
                         warehouse = getText(opt.identifier());
-                        WarehouseReference.require(catalog, warehouse);
+                        WarehouseReference.requireForDynamicTable(catalog, warehouse);
                     } else if (opt.REFRESH_MODE() != null) {
                         if (opt.FULL() != null) refreshMode = RefreshMode.FULL;
                         else if (opt.INCREMENTAL() != null) refreshMode = RefreshMode.INCREMENTAL;
                     } else if (opt.INITIALIZE() != null) {
                         if (opt.ON_SCHEDULE() != null) initialize = Initialize.ON_SCHEDULE;
                     } else if (opt.DATA_RETENTION_TIME_IN_DAYS() != null && opt.INTEGER_LITERAL() != null) {
-                        retentionDays = Integer.valueOf(opt.INTEGER_LITERAL().getText());
+                        retentionDays = WrittenInteger.ofParameter(opt.INTEGER_LITERAL().getText(), "DATA_RETENTION_TIME_IN_DAYS");
                     } else if (opt.COMMENT() != null && opt.STRING_LITERAL() != null) {
                         // COMMENT is one of the pre-AS options; the trailing position is a syntax
                         // error on a real account.
@@ -1156,7 +1316,7 @@ public class CreateRelationalHandler implements CommandHandler {
                         final String own = CreatedObjectProperties.ownValue(opt, key);
                         if (own != null && "WAREHOUSE".equals(key)) {
                             warehouse = own;
-                            WarehouseReference.require(catalog, warehouse);
+                            WarehouseReference.requireForDynamicTable(catalog, warehouse);
                         } else if (own != null && "REFRESH_MODE".equals(key)) {
                             refreshMode = RefreshMode.valueOf(own.toUpperCase(Locale.ROOT));
                         } else if (own != null && "INITIALIZE".equals(key)) {
@@ -1261,6 +1421,9 @@ public class CreateRelationalHandler implements CommandHandler {
             throw new RuntimeException(SqlCompilationError.of(
                 "Invalid operation Cannot clone a dynamic table from a table."));
         }
+        if (InteractiveDynamicTables.holds(sourceSchema, sourceName)) {
+            throw new RuntimeException(SqlCompilationError.objectOfOtherType("INTERACTIVE_TABLE", "DYNAMIC_TABLE"));
+        }
         if (!sourceSchema.hasDynamicTable(sourceName)) {
             // A missing source is named as an object: bare when it was written bare, else by its full path.
             throw new RuntimeException(SqlCompilationError.doesNotExist("Object", sourceParts.length == 1
@@ -1270,6 +1433,10 @@ public class CreateRelationalHandler implements CommandHandler {
         final DynamicTable source = sourceSchema.getDynamicTable(sourceName);
         final Schema schema = dynamicTableSchema(parts);
         final String dtName = parts[parts.length - 1];
+        if (InteractiveDynamicTables.holds(schema, dtName)) {
+            throw new RuntimeException(SqlCompilationError.of("Object '" + SqlIdentifiers.spellCanonical(dtName)
+                + "' already exists as INTERACTIVE_TABLE"));
+        }
         ddl.checkCreatePrivilege(Privilege.CREATE_DYNAMIC_TABLE, schema);
         if (schema.hasDynamicTable(dtName) && ctx.or_replace() == null) {
             if (ifNotExists) {
@@ -1292,7 +1459,7 @@ public class CreateRelationalHandler implements CommandHandler {
                     : TargetLag.canonicalize(ddl.extractStringLiteral(option.STRING_LITERAL())));
             } else if (option.WAREHOUSE() != null) {
                 final String warehouse = getText(option.identifier());
-                WarehouseReference.require(catalog, warehouse);
+                WarehouseReference.requireForDynamicTable(catalog, warehouse);
                 clone.setWarehouse(warehouse);
             }
         }

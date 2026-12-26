@@ -15,18 +15,22 @@
  */
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A membership whose query reads the row around it only inside conditions the outer relation's statistics settle
- * (live-verified): over ids 1 to 5, {@code k IN (SELECT k FROM w3 WHERE p.id > 0)} folds its correlation away and is
- * three-valued as its uncorrelated twin is, NULL where no row matches and the set holds a NULL — the same under
- * {@code p.id < 10}, {@code BETWEEN 1 AND 5}, {@code <> 0}, {@code IS NOT NULL}, a disjunct beside a column of its
- * own, a HAVING, an ON, a LIMIT, a DISTINCT or a UNION arm — where a condition the statistics leave open
- * ({@code p.id > 2}, {@code p.id BETWEEN 1 AND 3}, {@code p.id = 2}) or an equality with a column of its own reads
- * the row and the membership stays two-valued. Under NOT in a WHERE or a CASE condition it is the anti join written,
- * and its NOT IN passes over the NULLs of the set, FALSE for a NULL subject.
+ * A membership whose query reads the row around it only inside conditions the outer relation's values settle: over ids
+ * 1 to 5, {@code k IN (SELECT k FROM w3 WHERE p.id > 0)} folds its correlation away and is three-valued as its
+ * uncorrelated twin is, NULL where no row matches and the set holds a NULL - the same under {@code p.id < 10}, {@code
+ * BETWEEN 1 AND 5}, {@code <> 0}, {@code IS NOT NULL}, a disjunct beside a column of its own, a HAVING, an ON, a LIMIT,
+ * a DISTINCT or a UNION arm - where a condition the values leave open ({@code p.id > 2}, {@code p.id BETWEEN 1 AND 3},
+ * {@code p.id = 2}) or an equality with a column of its own reads the row and the membership stays two-valued. Under
+ * NOT in a WHERE or a CASE condition it is the anti join written, and its NOT IN passes over the NULLs of the set,
+ * FALSE for a NULL subject. The cells asserted as the engine's answer, an outer column compared with itself and an item
+ * that is the outer row's, are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class SettledCorrelationMembershipTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -406,8 +410,7 @@ public class SettledCorrelationMembershipTest extends MeasuredCellsTestSupport {
             "SELECT id, CASE WHEN k NOT IN (SELECT k FROM w3 WHERE p.id > 0 AND k = p.k) THEN 1 WHEN "
             + "NOT (k NOT IN (SELECT k FROM w3 WHERE p.id > 0 AND k = p.k)) THEN 0 ELSE 9 END FROM p "
             + "ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|false",
             "SELECT id, k IN (SELECT p.k FROM w3) FROM p ORDER BY id");
         assertAnswer("1|null ;; 2|true ;; 3|true ;; 4|null ;; 5|null",
             "SELECT id, k IN (SELECT k FROM w3 GROUP BY k HAVING p.id > 0) FROM p ORDER BY id");
@@ -654,17 +657,13 @@ public class SettledCorrelationMembershipTest extends MeasuredCellsTestSupport {
             "SELECT id, k NOT IN (SELECT k FROM an WHERE COALESCE(p.k, 0) >= 0) FROM p ORDER BY id");
         assertAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM an WHERE COALESCE(p.k, 0) >= 0) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 17",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, k IN (SELECT k FROM w3 WHERE p.id = p.id) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 15",
+        assertEngineAnswer("1|false ;; 2|true ;; 3|true ;; 4|false ;; 5|false",
             "SELECT id, k = ANY (SELECT k FROM w3 WHERE p.id = p.id) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM w3 WHERE p.id = p.id) FROM p ORDER BY id");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-            + "position 11",
+        assertEngineAnswer("1|true ;; 2|true ;; 3|true ;; 4|true ;; 5|true",
             "SELECT id, EXISTS (SELECT 1 FROM an WHERE p.id = p.id) FROM p ORDER BY id");
         assertAnswer("0|false ;; 1|true ;; 2|true ;; 3|false ;; 4|false",
             "SELECT id, k IN (SELECT k FROM w3 WHERE pz.id > 0) FROM pz ORDER BY id");

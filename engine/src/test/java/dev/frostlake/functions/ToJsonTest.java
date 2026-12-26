@@ -82,4 +82,25 @@ public class ToJsonTest extends BaseDatabaseTest {
         assertEquals("{\"k\":[\"v1\",\"v2\"]}",
             q("SELECT TO_JSON(OBJECT_CONSTRUCT('k', ARRAY_CONSTRUCT('v1', 'v2')))"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [TO_JSON()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT TO_JSON()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [TO_JSON(1, 2)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT TO_JSON(1, 2)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'TO_JSON': (VARCHAR(1))",
+            StatementAnswers.refusalOf(engine, "SELECT TO_JSON('a')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'TO_JSON': (DATE)",
+            StatementAnswers.refusalOf(engine, "SELECT TO_JSON('2024-01-01'::DATE)"));
+    }
 }

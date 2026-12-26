@@ -19,8 +19,10 @@ package dev.frostlake.transaction;
 import dev.frostlake.BaseDatabaseTest;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
  * Snowflake: every DDL statement implicitly commits the open transaction before running — INSIDE a
@@ -51,11 +53,13 @@ public class DdlAutocommitInProcedureTest extends BaseDatabaseTest {
               INSERT INTO t VALUES (2);
               RAISE boom;
             END $$""");
-        try {
-            engine.execute("CALL p()");
-        } catch (final RuntimeException expected) {
-            // the CALL fails; what matters is which inserts survived
-        }
+        assertEquals("Uncaught exception of type 'BOOM' on line 7 at position 2 : boom",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.execute("CALL p()");
+                }
+            }).getMessage());
         assertEquals(1, count("SELECT id FROM t WHERE id = 1"));   // committed at its statement end
         assertEquals(1, count("SELECT id FROM t WHERE id = 2"));   // likewise — a later RAISE cannot undo it
     }

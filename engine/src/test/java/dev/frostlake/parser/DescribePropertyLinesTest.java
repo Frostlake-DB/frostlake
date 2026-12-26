@@ -29,11 +29,11 @@ public class DescribePropertyLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void caseAndCastValues() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected '<EOF>'. | syntax "
@@ -60,11 +60,11 @@ public class DescribePropertyLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void listsOfValues() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED Invalid value specified for property 'TYPE'",
@@ -103,11 +103,11 @@ public class DescribePropertyLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void commasAndMissingParts() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected ','. | syntax error "
@@ -145,11 +145,11 @@ public class DescribePropertyLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void pathsCastsAndStages() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected '::'. | syntax error "
@@ -194,11 +194,11 @@ public class DescribePropertyLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void typeAndKnownValues() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "X|NUMBER(38,0)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
@@ -239,11 +239,11 @@ public class DescribePropertyLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void afterASignatureAndInAScript() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected '::'. | syntax error "
@@ -269,11 +269,11 @@ public class DescribePropertyLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void inABlock() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t3 (x INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t7 (x INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid parameter 'x'",

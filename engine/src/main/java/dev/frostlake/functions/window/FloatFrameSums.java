@@ -34,7 +34,9 @@ import dev.frostlake.functions.aggregate.CompensatedSum;
  *
  * <p>Over 0.3, 0.7, 0.1 and 0.5 squared, {@code ROWS BETWEEN CURRENT ROW AND CURRENT ROW} sums the second
  * row to 0.48999999999999988010, where 0.7 squared alone is 0.48999999999999993561. A NULL takes no part,
- * and a frame that holds no value has no sum.
+ * and a frame that holds no value has no sum. An infinity or a NaN never enters the running sum (see
+ * {@link NonFiniteTally}): a frame holding one answers what IEEE addition does over it, and the frames after
+ * it leaves are the finite rows' sums again.
  */
 public final class FloatFrameSums {
 
@@ -60,6 +62,7 @@ public final class FloatFrameSums {
         final Long walkStart = backward ? negated(end) : start;
         final Long walkEnd = backward ? negated(start) : end;
         final CompensatedSum kahan = new CompensatedSum();
+        final NonFiniteTally nonFinite = new NonFiniteTally();
         double plain = 0.0;
         int count = 0;
         int low = 0;
@@ -70,7 +73,9 @@ public final class FloatFrameSums {
             while (high < frameHigh) {
                 high++;
                 final Double term = terms[rowAt(high, size, backward)];
-                if (high >= low && term != null) {
+                if (high >= low && term != null && nonFinite.enter(term.doubleValue())) {
+                    count++;
+                } else if (high >= low && term != null) {
                     if (compensated) {
                         kahan.add(term.doubleValue());
                     } else {
@@ -81,7 +86,9 @@ public final class FloatFrameSums {
             }
             while (low < frameLow) {
                 final Double term = low <= high ? terms[rowAt(low, size, backward)] : null;
-                if (term != null) {
+                if (term != null && nonFinite.leave(term.doubleValue())) {
+                    count--;
+                } else if (term != null) {
                     if (compensated) {
                         kahan.add(-term.doubleValue());
                     } else {
@@ -93,7 +100,7 @@ public final class FloatFrameSums {
             }
             final int row = rowAt(step, size, backward);
             counts[row] = count;
-            sums[row] = compensated ? kahan.value() : plain;
+            sums[row] = nonFinite.over(compensated ? kahan.value() : plain);
         }
     }
 

@@ -33,24 +33,24 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: G | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS with "
                     + "handler G.f",
                 "CREATE OR REPLACE FUNCTION fnoclass(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'G.f' AS "
                     + "$$class H { public static int f(int x) { return x; } }$$");
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: p.G | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS with "
                     + "handler p.G.f",
                 "CREATE OR REPLACE FUNCTION fnoclass(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'p.G.f' AS "
                     + "$$class H { public static int f(int x) { return x; } }$$");
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: h | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS with "
                     + "handler h.f",
                 "CREATE OR REPLACE FUNCTION fnoclass(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'h.f' AS "
                     + "$$class H { public static int f(int x) { return x; } }$$");
@@ -74,8 +74,8 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: G | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function PNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function PNOCLASS with "
                     + "handler G.run",
                 "CREATE OR REPLACE PROCEDURE pnoclass() RETURNS VARCHAR LANGUAGE JAVA RUNTIME_VERSION = '11' "
                     + "PACKAGES = ('com.snowflake:snowpark:latest') HANDLER = 'G.run' AS $$class H { public static "
@@ -83,8 +83,8 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: G | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS with "
                     + "handler G.f",
                 "CREATE OR REPLACE FUNCTION fnoclass(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'G.f' AS "
                     + "$$class H { public static int f(int x) { return x; } }\nclass K { }$$");
@@ -105,19 +105,19 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
                     + "function_handler_0//H.f(InlineCode.java:1) |  in function FNPE with handler H.f",
                 "SELECT fnpe(1)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fsv(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fsv(VARIANT)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnp()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnoclass(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnoclass()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fprot(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnpe(NUMBER)");
         }
     }
@@ -145,16 +145,16 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException:  | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS with "
                     + "handler .f",
                 "CREATE OR REPLACE FUNCTION fnoclass(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = '.f' AS "
                     + "$$class H { public static int f(int x) { return x; } }$$");
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: G | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function FNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function FNOCLASS with "
                     + "handler G.f",
                 "CREATE OR REPLACE FUNCTION fnoclass(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'G.f' AS "
                     + "$$package p; class H { public static int f(int x) { return x; } }$$");
@@ -166,8 +166,8 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: G | \tat "
                     + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function TNOCLASS with "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                    + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function TNOCLASS with "
                     + "handler G",
                 "CREATE OR REPLACE FUNCTION tnoclass(x NUMBER) RETURNS TABLE (y NUMBER) LANGUAGE JAVA HANDLER = "
                     + "'G' AS $$class H { }$$");
@@ -209,13 +209,13 @@ public class JavaHandlerClassAtCreateTest extends MeasuredCellsTestSupport {
                 "2",
                 "SELECT fctor(1)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fnoclass(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pnoclass()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS tnoclass(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fctor(NUMBER)");
         }
     }

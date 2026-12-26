@@ -89,12 +89,14 @@ public class RemoveCommandConfigTest {
         startEngine(false);
         Files.writeString(stageDir.resolve("a.csv"), "x\n");
 
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("RM @st");
-            }
-        });
+        assertEquals("REMOVE/RM is disabled by default. Enable it by setting 'command.removeEnabled=true' in"
+            + " frostlake.properties.",
+            assertThrows(RuntimeException.class, new Executable() {
+                @Override
+                public void execute() {
+                    engine.executeQuery("RM @st");
+                }
+            }).getMessage());
         assertTrue(Files.exists(stageDir.resolve("a.csv")),
             "RM must not delete files when disabled");
     }

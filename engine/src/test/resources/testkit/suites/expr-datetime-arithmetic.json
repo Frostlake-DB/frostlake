@@ -56,11 +56,11 @@
     {"name": "null-temporal-arithmetic-yields-null", "steps": [
       {"sql": "CREATE TABLE t (d DATE, ts TIMESTAMP, d2 DATE)"},
       {"sql": "INSERT INTO t (d) VALUES (NULL)"},
-      {"sql": "SELECT d + 5 FROM t WHERE d IS NULL", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT d + 5 FROM t WHERE d IS NULL", "expect": {"rows": [[null]]}}
     ]},
     {"name": "non-date-string-arithmetic-still-errors", "steps": [
-      {"sql": "SELECT 'hello' + 5", "expect": {"error": {}}},
-      {"sql": "SELECT 'hello' - 'world'", "expect": {"error": {}}}
+      {"sql": "SELECT 'hello' + 5", "expect": {"error": {"messageContains": "Numeric value 'hello' is not recognized"}}},
+      {"sql": "SELECT 'hello' - 'world'", "expect": {"error": {"messageContains": "Numeric value 'hello' is not recognized"}}}
     ]},
     {"name": "plain-numeric-arithmetic-is-unaffected", "steps": [
       {"sql": "SELECT 10 + 5", "expect": {"value": "15"}},

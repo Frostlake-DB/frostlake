@@ -66,6 +66,8 @@ public class GroupingBitmaskTest extends BaseDatabaseTest {
         final ResultSet rs = engine.executeQuery(
             "SELECT region, product, GROUPING(region) AS gr, GROUPING(product) AS gp "
             + "FROM sales GROUP BY ROLLUP(region, product)");
+        assertEquals("East|A|0|0 ;; East|B|0|0 ;; East|null|0|1 ;; West|A|0|0 ;; West|null|0|1 ;; null|null|1|1",
+            rowsInAnyOrder(rs));
         for (final Row r : rs.getRows()) {
             final long gr = ((Number) r.getValue(2)).longValue();
             final long gp = ((Number) r.getValue(3)).longValue();

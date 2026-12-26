@@ -17,462 +17,229 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseJdbcTest;
+import java.sql.ResultSet;
 import java.sql.SQLException;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Tests for DROP IF EXISTS statements
  */
 public class DropIfExistsTest extends BaseJdbcTest {
 
+    /** The one cell a statement answers, as text. */
+    private String cell(final String sql) throws SQLException {
+        try (ResultSet rs = statement.executeQuery(sql)) {
+            assertTrue(rs.next(), sql);
+            final String value = rs.getString(1);
+            assertFalse(rs.next(), sql);
+            return value;
+        }
+    }
+
+    /** Asserts a statement is refused because what it names is not there. */
+    private void assertMissing(final String sql) {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
+            @Override
+            public void execute() throws Throwable {
+                statement.execute(sql);
+            }
+        });
+        assertTrue(refused.getMessage().contains("does not exist or not authorized."), sql + " => " + refused.getMessage());
+        assertEquals(2003, refused.getErrorCode(), sql);
+    }
+
     @Test
     public void testDropDatabaseIfExists() throws SQLException {
-        // Drop non-existent database should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP DATABASE IF EXISTS nonexistent_db");
-            }
-        });
-
-        // Create and drop database
+        assertEquals("Drop statement executed successfully (NONEXISTENT_DB already dropped).",
+            cell("DROP DATABASE IF EXISTS nonexistent_db"));
         statement.execute("CREATE DATABASE test_drop_db");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP DATABASE IF EXISTS test_drop_db");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP DATABASE IF EXISTS test_drop_db");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_DB successfully dropped.", cell("DROP DATABASE IF EXISTS test_drop_db"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_DB already dropped).",
+            cell("DROP DATABASE IF EXISTS test_drop_db"));
+        assertMissing("DROP DATABASE test_drop_db");
     }
 
     @Test
     public void testDropSchemaIfExists() throws SQLException {
-        // Drop non-existent schema should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP SCHEMA IF EXISTS nonexistent_schema");
-            }
-        });
-
-        // Create and drop schema
+        assertEquals("Drop statement executed successfully (NONEXISTENT_SCHEMA already dropped).",
+            cell("DROP SCHEMA IF EXISTS nonexistent_schema"));
         statement.execute("CREATE SCHEMA test_drop_schema");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP SCHEMA IF EXISTS test_drop_schema");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP SCHEMA IF EXISTS test_drop_schema");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_SCHEMA successfully dropped.", cell("DROP SCHEMA IF EXISTS test_drop_schema"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_SCHEMA already dropped).",
+            cell("DROP SCHEMA IF EXISTS test_drop_schema"));
+        assertMissing("DROP SCHEMA test_drop_schema");
     }
 
     @Test
     public void testDropTableIfExists() throws SQLException {
-        // Drop non-existent table should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS nonexistent_table");
-            }
-        });
-
-        // Create and drop table
+        assertEquals("Drop statement executed successfully (NONEXISTENT_TABLE already dropped).",
+            cell("DROP TABLE IF EXISTS nonexistent_table"));
         statement.execute("CREATE TABLE test_drop_table (id INTEGER, name VARCHAR)");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS test_drop_table");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS test_drop_table");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_TABLE successfully dropped.", cell("DROP TABLE IF EXISTS test_drop_table"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_TABLE already dropped).",
+            cell("DROP TABLE IF EXISTS test_drop_table"));
+        assertMissing("DROP TABLE test_drop_table");
     }
 
     @Test
     public void testDropViewIfExists() throws SQLException {
-        // Drop non-existent view should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP VIEW IF EXISTS nonexistent_view");
-            }
-        });
-
-        // Create table and view
+        assertEquals("Drop statement executed successfully (NONEXISTENT_VIEW already dropped).",
+            cell("DROP VIEW IF EXISTS nonexistent_view"));
         statement.execute("CREATE TABLE test_table (id INTEGER, name VARCHAR)");
         statement.execute("CREATE VIEW test_drop_view AS SELECT * FROM test_table");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP VIEW IF EXISTS test_drop_view");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP VIEW IF EXISTS test_drop_view");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_VIEW successfully dropped.", cell("DROP VIEW IF EXISTS test_drop_view"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_VIEW already dropped).",
+            cell("DROP VIEW IF EXISTS test_drop_view"));
+        assertMissing("DROP VIEW test_drop_view");
     }
 
     @Test
     public void testDropFunctionIfExists() throws SQLException {
-        // Drop non-existent function should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP FUNCTION IF EXISTS nonexistent_func()");
-            }
-        });
-
-        // Create and drop function
+        assertEquals("Drop statement executed successfully (NONEXISTENT_FUNC already dropped).",
+            cell("DROP FUNCTION IF EXISTS nonexistent_func()"));
         statement.execute("CREATE FUNCTION test_drop_func(x INTEGER) RETURNS INTEGER AS 'x + 1'");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP FUNCTION IF EXISTS test_drop_func(INTEGER)");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP FUNCTION IF EXISTS test_drop_func(INTEGER)");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_FUNC successfully dropped.", cell("DROP FUNCTION IF EXISTS test_drop_func(INTEGER)"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_FUNC already dropped).",
+            cell("DROP FUNCTION IF EXISTS test_drop_func(INTEGER)"));
+        assertMissing("DROP FUNCTION test_drop_func(INTEGER)");
     }
 
     @Test
     public void testDropProcedureIfExists() throws SQLException {
-        // Drop non-existent procedure should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP PROCEDURE IF EXISTS nonexistent_proc()");
-            }
-        });
-
-        // Create and drop procedure
+        assertEquals("Drop statement executed successfully (NONEXISTENT_PROC already dropped).",
+            cell("DROP PROCEDURE IF EXISTS nonexistent_proc()"));
         statement.execute("""
                 CREATE PROCEDURE test_drop_proc(x INTEGER) RETURNS INTEGER AS $$\
                 BEGIN RETURN x + 1; END;$$
                 """);
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP PROCEDURE IF EXISTS test_drop_proc(INTEGER)");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP PROCEDURE IF EXISTS test_drop_proc(INTEGER)");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_PROC successfully dropped.", cell("DROP PROCEDURE IF EXISTS test_drop_proc(INTEGER)"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_PROC already dropped).",
+            cell("DROP PROCEDURE IF EXISTS test_drop_proc(INTEGER)"));
+        assertMissing("DROP PROCEDURE test_drop_proc(INTEGER)");
     }
 
     @Test
     public void testDropTaskIfExists() throws SQLException {
-        // Drop non-existent task should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TASK IF EXISTS nonexistent_task");
-            }
-        });
-
-        // Create and drop task
+        assertEquals("Drop statement executed successfully (NONEXISTENT_TASK already dropped).",
+            cell("DROP TASK IF EXISTS nonexistent_task"));
         statement.execute("""
                 CREATE TASK test_drop_task
                 WAREHOUSE = 'compute_wh'
                 SCHEDULE = '60 MINUTES'
                 AS SELECT 1
                 """);
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TASK IF EXISTS test_drop_task");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TASK IF EXISTS test_drop_task");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_TASK successfully dropped.", cell("DROP TASK IF EXISTS test_drop_task"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_TASK already dropped).",
+            cell("DROP TASK IF EXISTS test_drop_task"));
+        assertMissing("DROP TASK test_drop_task");
     }
 
     @Test
     public void testDropStreamIfExists() throws SQLException {
-        // Drop non-existent stream should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP STREAM IF EXISTS nonexistent_stream");
-            }
-        });
-
-        // Create table and stream
+        assertEquals("Drop statement executed successfully (NONEXISTENT_STREAM already dropped).",
+            cell("DROP STREAM IF EXISTS nonexistent_stream"));
         statement.execute("CREATE TABLE test_stream_table (id INTEGER, name VARCHAR)");
         statement.execute("CREATE STREAM test_drop_stream ON TABLE test_stream_table");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP STREAM IF EXISTS test_drop_stream");
-            }
-        });
+        assertEquals("TEST_DROP_STREAM successfully dropped.", cell("DROP STREAM IF EXISTS test_drop_stream"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_STREAM already dropped).",
+            cell("DROP STREAM IF EXISTS test_drop_stream"));
+        assertMissing("DROP STREAM test_drop_stream");
+    }
 
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP STREAM IF EXISTS test_drop_stream");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+    @Test
+    public void testDropPipeIfExists() throws SQLException {
+        assertEquals("Drop statement executed successfully (NONEXISTENT_PIPE already dropped).",
+            cell("DROP PIPE IF EXISTS nonexistent_pipe"));
+        statement.execute("CREATE TABLE test_pipe_table (id INTEGER)");
+        statement.execute("CREATE STAGE test_pipe_stage");
+        statement.execute("CREATE PIPE test_drop_pipe AS COPY INTO test_pipe_table FROM @test_pipe_stage");
+        assertEquals("TEST_DROP_PIPE successfully dropped.", cell("DROP PIPE IF EXISTS test_drop_pipe"));
+        try (ResultSet rs = statement.executeQuery("SHOW PIPES LIKE 'TEST_DROP_PIPE'")) {
+            assertFalse(rs.next(), "the pipe is gone");
+        }
+        assertEquals("Drop statement executed successfully (TEST_DROP_PIPE already dropped).",
+            cell("DROP PIPE IF EXISTS test_drop_pipe"));
+        assertMissing("DROP PIPE test_drop_pipe");
     }
 
     @Test
     public void testDropWarehouseIfExists() throws SQLException {
-        // Drop non-existent warehouse should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP WAREHOUSE IF EXISTS nonexistent_wh");
-            }
-        });
-
-        // Create and drop warehouse
+        assertEquals("Drop statement executed successfully (NONEXISTENT_WH already dropped).",
+            cell("DROP WAREHOUSE IF EXISTS nonexistent_wh"));
         statement.execute("CREATE WAREHOUSE test_drop_wh");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP WAREHOUSE IF EXISTS test_drop_wh");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP WAREHOUSE IF EXISTS test_drop_wh");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_WH successfully dropped.", cell("DROP WAREHOUSE IF EXISTS test_drop_wh"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_WH already dropped).",
+            cell("DROP WAREHOUSE IF EXISTS test_drop_wh"));
+        assertMissing("DROP WAREHOUSE test_drop_wh");
     }
 
     @Test
     public void testDropStageIfExists() throws SQLException {
-        // Drop non-existent stage should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP STAGE IF EXISTS nonexistent_stage");
-            }
-        });
-
-        // Create and drop stage
+        assertEquals("Drop statement executed successfully (NONEXISTENT_STAGE already dropped).",
+            cell("DROP STAGE IF EXISTS nonexistent_stage"));
         statement.execute("CREATE STAGE test_drop_stage URL = 's3://bucket/path'");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP STAGE IF EXISTS test_drop_stage");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP STAGE IF EXISTS test_drop_stage");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_STAGE successfully dropped.", cell("DROP STAGE IF EXISTS test_drop_stage"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_STAGE already dropped).",
+            cell("DROP STAGE IF EXISTS test_drop_stage"));
+        assertMissing("DROP STAGE test_drop_stage");
     }
 
     @Test
     public void testDropUserIfExists() throws SQLException {
-        // Drop non-existent user should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP USER IF EXISTS nonexistent_user");
-            }
-        });
-
-        // Create and drop user
+        assertEquals("Drop statement executed successfully (NONEXISTENT_USER already dropped).",
+            cell("DROP USER IF EXISTS nonexistent_user"));
         statement.execute("CREATE USER test_drop_user");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP USER IF EXISTS test_drop_user");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP USER IF EXISTS test_drop_user");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_USER successfully dropped.", cell("DROP USER IF EXISTS test_drop_user"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_USER already dropped).",
+            cell("DROP USER IF EXISTS test_drop_user"));
+        assertMissing("DROP USER test_drop_user");
     }
 
     @Test
     public void testDropRoleIfExists() throws SQLException {
-        // Drop non-existent role should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP ROLE IF EXISTS nonexistent_role");
-            }
-        });
-
-        // Create and drop role
+        assertEquals("Drop statement executed successfully (NONEXISTENT_ROLE already dropped).",
+            cell("DROP ROLE IF EXISTS nonexistent_role"));
         statement.execute("CREATE ROLE test_drop_role");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP ROLE IF EXISTS test_drop_role");
-            }
-        });
-
-        // Drop again should succeed with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP ROLE IF EXISTS test_drop_role");
-            }
-        });
-
-        // Drop without IF EXISTS should fail
+        assertEquals("TEST_DROP_ROLE successfully dropped.", cell("DROP ROLE IF EXISTS test_drop_role"));
+        assertEquals("Drop statement executed successfully (TEST_DROP_ROLE already dropped).",
+            cell("DROP ROLE IF EXISTS test_drop_role"));
+        assertMissing("DROP ROLE test_drop_role");
     }
 
     @Test
     public void testMultipleDropIfExistsInSequence() throws SQLException {
-        // Test multiple DROP IF EXISTS in sequence
         statement.execute("CREATE TABLE t1 (id INTEGER)");
         statement.execute("CREATE TABLE t2 (id INTEGER)");
         statement.execute("CREATE VIEW v1 AS SELECT * FROM t1");
 
-        // Drop tables and view with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS t1");
-            }
-        });
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP VIEW IF EXISTS v1");
-            }
-        });
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS t2");
-            }
-        });
+        // The table goes first: a view on it does not hold it.
+        assertEquals("T1 successfully dropped.", cell("DROP TABLE IF EXISTS t1"));
+        assertEquals("V1 successfully dropped.", cell("DROP VIEW IF EXISTS v1"));
+        assertEquals("T2 successfully dropped.", cell("DROP TABLE IF EXISTS t2"));
 
-        // Drop again - should all succeed
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS t1");
-            }
-        });
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP VIEW IF EXISTS v1");
-            }
-        });
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS t2");
-            }
-        });
+        assertEquals("Drop statement executed successfully (T1 already dropped).", cell("DROP TABLE IF EXISTS t1"));
+        assertEquals("Drop statement executed successfully (V1 already dropped).", cell("DROP VIEW IF EXISTS v1"));
+        assertEquals("Drop statement executed successfully (T2 already dropped).", cell("DROP TABLE IF EXISTS t2"));
     }
 
     @Test
     public void testDropIfExistsWithQualifiedNames() throws SQLException {
-        // Test with schema-qualified names
         statement.execute("CREATE SCHEMA test_schema");
         statement.execute("CREATE TABLE test_schema.qualified_table (id INTEGER)");
+        statement.execute("CREATE TABLE test_schema.kept_table (id INTEGER)");
 
-        // Drop with qualified name
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS test_schema.qualified_table");
-            }
-        });
-
-        // Drop again with IF EXISTS
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS test_schema.qualified_table");
-            }
-        });
-
-        // Drop non-existent with qualified name
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP TABLE IF EXISTS test_schema.nonexistent");
-            }
-        });
+        assertEquals("QUALIFIED_TABLE successfully dropped.",
+            cell("DROP TABLE IF EXISTS test_schema.qualified_table"));
+        assertEquals("Drop statement executed successfully (QUALIFIED_TABLE already dropped).",
+            cell("DROP TABLE IF EXISTS test_schema.qualified_table"));
+        assertEquals("Drop statement executed successfully (NONEXISTENT already dropped).",
+            cell("DROP TABLE IF EXISTS test_schema.nonexistent"));
+        assertMissing("SELECT * FROM test_schema.qualified_table");
+        assertEquals("0", cell("SELECT COUNT(*) FROM test_schema.kept_table"));
     }
 }

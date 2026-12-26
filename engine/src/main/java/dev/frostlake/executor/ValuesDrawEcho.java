@@ -49,6 +49,7 @@ import java.util.Set;
  *   RANDOM() || 'x', TO_VARCHAR(RANDOM())   the same cast to text
  *   IFF(TRUE, RANDOM(), 1)          RANDOM()                                a settled condition folds
  *   NVL(RANDOM(), 1)                RANDOM()                                RANDOM is never NULL
+ *   RANDOM(1 + 1)                   RANDOM(2)                               a constant seed folds
  *   CASE WHEN TRUE THEN RANDOM() END    ENSURE_NULLABLE(RANDOM())
  * </pre>
  *
@@ -88,6 +89,11 @@ final class ValuesDrawEcho {
         }
         final String name = call.getFunctionName().toUpperCase(Locale.ROOT);
         final List<Expression> arguments = call.getArguments();
+        if ("RANDOM".equals(name) && arguments.size() == 1
+                && !(arguments.get(0) instanceof LiteralExpression)) {
+            final BigDecimal seed = wholeValue(arguments.get(0));
+            return seed == null ? null : "RANDOM(" + seed.toPlainString() + ")";
+        }
         if ("IFF".equals(name) && arguments.size() == 3) {
             final Boolean settled = settled(arguments.get(0));
             return settled == null ? null : printer.printed(arguments.get(settled.booleanValue() ? 1 : 2));
@@ -206,6 +212,34 @@ final class ValuesDrawEcho {
         }
         final int digits = Math.max(low.abs().toPlainString().length(), high.abs().toPlainString().length());
         return "CAST(" + printer.printed(operand) + " AS NUMBER(" + digits + ",0))";
+    }
+
+    /** The value of a sum, a difference or a product of whole literals, or null for any other expression. */
+    private static BigDecimal wholeValue(final Expression expression) {
+        if (expression instanceof UnaryOperationExpression) {
+            final UnaryOperationExpression unary = (UnaryOperationExpression) expression;
+            final BigDecimal negated = unary.getOperator() == UnaryOperator.NEGATE ? wholeValue(unary.getOperand()) : null;
+            return negated == null ? null : negated.negate();
+        }
+        if (!(expression instanceof BinaryOperationExpression)) {
+            return wholeLiteral(expression);
+        }
+        final BinaryOperationExpression operation = (BinaryOperationExpression) expression;
+        final BigDecimal left = wholeValue(operation.getLeft());
+        final BigDecimal right = left == null ? null : wholeValue(operation.getRight());
+        if (right == null) {
+            return null;
+        }
+        switch (operation.getOperator()) {
+            case ADD:
+                return left.add(right);
+            case SUBTRACT:
+                return left.subtract(right);
+            case MULTIPLY:
+                return left.multiply(right);
+            default:
+                return null;
+        }
     }
 
     private static BigDecimal wholeLiteral(final Expression expression) {

@@ -132,6 +132,14 @@ public class HybridTableReferencesTest {
     }
 
     @Test
+    public void anOverwriteThatOrphansAChildLeavesTheTableAsItWas() {
+        assertEquals(PARENT_KEY, refusal("INSERT OVERWRITE INTO team VALUES (2, 'x'), (3, 'y')"));
+        assertEquals("1, Bayern | 2, Dortmund | 3, Leipzig", rows("SELECT * FROM team ORDER BY team_id"));
+        engine.execute("INSERT OVERWRITE INTO team VALUES (2, 'x'), (1, 'y')");
+        assertEquals("1, y | 2, x", rows("SELECT * FROM team ORDER BY team_id"));
+    }
+
+    @Test
     public void aCopyHoldsTheForeignKeys() throws IOException {
         final Path dir = Files.createTempDirectory("hybrid_copy_");
         final Path file = Files.writeString(dir.resolve("players.csv"), "300,Brandt,9\n");

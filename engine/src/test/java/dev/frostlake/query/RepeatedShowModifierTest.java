@@ -26,7 +26,7 @@ public class RepeatedShowModifierTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aModifierWrittenThreeTimes() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'LIMIT'.",
@@ -48,7 +48,7 @@ public class RepeatedShowModifierTest extends MeasuredCellsTestSupport {
 
     @Test
     public void inABlock() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 26 unexpected 'LIMIT'. | syntax "

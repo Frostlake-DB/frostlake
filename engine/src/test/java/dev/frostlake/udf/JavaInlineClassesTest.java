@@ -69,8 +69,7 @@ public class JavaInlineClassesTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE FUNCTION finner(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'H.f' AS $$ class "
                 + "H { class Inner { long twice(long v) { return v * 2; } } public long f(long x) { return new "
                 + "Inner().twice(x); } } $$");
-        answer(
-            "SELECT finner(4)");
+        assertEngineAnswer("8", "SELECT finner(4)");
         assertAnswer(
             "Function FIFACE successfully created.",
             "CREATE OR REPLACE FUNCTION fiface(x VARCHAR) RETURNS VARCHAR LANGUAGE JAVA HANDLER = 'H.f' AS $$ "

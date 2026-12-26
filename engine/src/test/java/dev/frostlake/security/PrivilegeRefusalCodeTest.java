@@ -49,6 +49,8 @@ public class PrivilegeRefusalCodeTest {
         engine.execute("GRANT ROLE prc_reader TO USER prc_user");
         engine.execute("GRANT USAGE ON DATABASE prc TO ROLE prc_reader");
         engine.execute("GRANT USAGE ON SCHEMA prc.public TO ROLE prc_reader");
+        engine.execute("GRANT SELECT ON TABLE owned TO ROLE prc_reader");
+        engine.execute("CREATE TABLE hidden (a INT)");
         // The role may enter the schema, but neither create in it nor drop what another role owns.
         engine.setCurrentUser("PRC_USER");
         engine.setCurrentRole("PRC_READER");
@@ -82,12 +84,16 @@ public class PrivilegeRefusalCodeTest {
     public void aBlocksHandlerReadsThePrivilegeRefusalsCodeAndState() {
         assertEquals("3001 42501", handled("CREATE TABLE made (a INT)"));
         assertEquals("3001 42501", handled("DROP TABLE owned"));
+        // A table the role holds no privilege on is refused as a missing one is, code and state.
+        assertEquals("2003 42S02", handled("DROP TABLE hidden"));
+        assertEquals("2003 42S02", handled("DROP TABLE absent"));
     }
 
     @Test
     public void aClientReadsTheSamePair() throws SQLException {
         assertEquals("3001 42501", refusedToTheClient("CREATE TABLE made (a INT)"));
         assertEquals("3001 42501", refusedToTheClient("DROP TABLE owned"));
+        assertEquals("2003 42S02", refusedToTheClient("DROP TABLE hidden"));
         assertEquals("3001 42501", refusedToTheClient("BEGIN CREATE TABLE made (a INT); END"));
         assertEquals("3001 42501", refusedToTheClient("DROP VIEW prc.information_schema.tables"));
     }

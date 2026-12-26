@@ -97,7 +97,7 @@ public final class ShowResultHelpers {
     static ResultSet acrossAllDatabases(final Catalog catalog, final DatabaseScopedListing listing) {
         List<ResultSetColumn> columns = null;
         final List<Row> rows = new ArrayList<>();
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             final ResultSet part = listing.listIn(database.getName());
             columns = part.getColumns();
             rows.addAll(part.getRows());

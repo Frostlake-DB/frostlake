@@ -49,7 +49,7 @@ public class ViewStreamFollowsItsViewTest extends MeasuredCellsTestSupport {
             "SHOW STREAMS LIKE 'SV' IN SCHEMA test_db.test_schema ->> SELECT \"table_name\", \"source_type\", "
                 + "\"base_tables\", \"stale\" FROM $1");
         assertAnswer("Schema VO successfully created.", "CREATE OR REPLACE SCHEMA test_db.vo");
-        answer("USE SCHEMA test_db.test_schema");
+        engine.execute("USE SCHEMA test_db.test_schema");
         assertAnswer("Statement executed successfully.", "ALTER VIEW test_db.test_schema.vw2 RENAME TO test_db.vo.vw3");
         assertAnswer("1", "SELECT id FROM test_db.test_schema.sv");
         assertAnswer("TEST_DB.VO.VW3|View|TEST_DB.TEST_SCHEMA.VU|false",

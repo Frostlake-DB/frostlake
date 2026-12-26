@@ -39,4 +39,13 @@ public class StDwithin extends BuiltInFunction {
     public int getMinArgCount() { return 3; }
     @Override
     public int getMaxArgCount() { return 3; }
+
+    @Override
+    public boolean relatesGeoValues() { return true; }
+
+    @Override
+    public boolean refusesMissingArgumentsByType() { return true; }
+
+    @Override
+    public boolean relatesGeographyOnly() { return true; }
 }

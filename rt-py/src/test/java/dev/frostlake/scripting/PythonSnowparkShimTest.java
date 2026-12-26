@@ -242,6 +242,157 @@ public class PythonSnowparkShimTest extends BaseDatabaseTest {
     }
 
     @Test
+    public void overwriteStoresTheFrameAndKeepsTheTablesColumns() {
+        // One INSERT OVERWRITE: the rows before are gone and the frame's are there, in the table as it was
+        // defined - an ARRAY column stays an ARRAY, which a later statement may rely on.
+        engine.execute("CREATE TABLE shim_kept (k NUMBER, tags ARRAY, v VARCHAR)");
+        engine.execute("INSERT INTO shim_kept SELECT 1, ARRAY_CONSTRUCT('old'), 'a'");
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_keep_proc()
+            RETURNS STRING LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main'
+            AS $$
+            def main(session):
+                df = session.sql("SELECT 7 AS k, ARRAY_CONSTRUCT('x', 'y') AS tags, 'fresh' AS v")
+                df.write.mode('overwrite').save_as_table('shim_kept')
+                return 'ok'
+            $$""");
+        assertEquals("ok", callString("shim_keep_proc()"));
+        final ResultSet rs = engine.executeQuery("SELECT k, ARRAY_SIZE(tags), v FROM shim_kept");
+        assertEquals(1, rs.getRowCount());
+        assertEquals(7L, ((Number) rs.getRows().get(0).getValue(0)).longValue());
+        assertEquals(2L, ((Number) rs.getRows().get(0).getValue(1)).longValue());
+        assertEquals("fresh", rs.getRows().get(0).getValue(2));
+        final ResultSet columns = engine.executeQuery("DESCRIBE TABLE shim_kept");
+        assertEquals("ARRAY", String.valueOf(columns.getRows().get(1).getValue(1)));
+    }
+
+    @Test
+    public void overwriteOfAnEmptyFrameLeavesAnEmptyTable() {
+        engine.execute("CREATE TABLE shim_emptied (k INT, v VARCHAR)");
+        engine.execute("INSERT INTO shim_emptied VALUES (1, 'a')");
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_empty_proc()
+            RETURNS STRING LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main'
+            AS $$
+            def main(session):
+                df = session.sql("SELECT k, v FROM shim_emptied WHERE k < 0")
+                df.write.mode('overwrite').save_as_table('shim_emptied')
+                return 'ok'
+            $$""");
+        assertEquals("ok", callString("shim_empty_proc()"));
+        assertEquals(0, engine.executeQuery("SELECT k, v FROM shim_emptied").getRowCount());
+    }
+
+    @Test
+    public void overwriteOfManyRowsHoldsThemAll() {
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_many_proc()
+            RETURNS STRING LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main'
+            AS $$
+            def main(session):
+                df = session.sql("SELECT SEQ4() AS k, 'r' || SEQ4() AS v FROM TABLE(GENERATOR(ROWCOUNT => 450))")
+                df.write.mode('overwrite').save_as_table('shim_many')
+                df.write.mode('append').save_as_table('shim_many')
+                return 'ok'
+            $$""");
+        assertEquals("ok", callString("shim_many_proc()"));
+        final ResultSet rs = engine.executeQuery("SELECT COUNT(*), COUNT(DISTINCT k), MAX(k) FROM shim_many");
+        assertEquals(900L, ((Number) rs.getRows().get(0).getValue(0)).longValue());
+        assertEquals(450L, ((Number) rs.getRows().get(0).getValue(1)).longValue());
+        assertEquals(449L, ((Number) rs.getRows().get(0).getValue(2)).longValue());
+    }
+
+    /** The handler drops the table itself, right before the statement another session's DROP would come ahead of. */
+    private void overwriteBesideADrop(final String name, final String statement, final int rows) {
+        engine.execute("CREATE OR REPLACE PROCEDURE " + name + """
+            ()
+            RETURNS STRING
+            LANGUAGE PYTHON
+            RUNTIME_VERSION='3.11'
+            PACKAGES=('snowflake-snowpark-python')
+            HANDLER='main'
+            AS $$
+            def main(session):
+                send = session._execute
+                dropped = []
+                def meanwhile(sql):
+                    if not dropped and sql.startswith('%s'):
+                        dropped.append(sql)
+                        send('DROP TABLE shim_scratch')
+                    send(sql)
+                session._execute = meanwhile
+                df = session.create_dataframe([(i,) for i in range(%d)], schema=['id'])
+                df.write.mode('overwrite').save_as_table('shim_scratch')
+                seen = session.table('shim_scratch').collect()
+                return '%%d %%d' %% (len(dropped), sum(r['ID'] for r in seen))
+            $$""".formatted(statement, rows));
+    }
+
+    @Test
+    public void anOverwriteOutlivesADropOfItsTableByAnotherSession() {
+        engine.execute("CREATE TABLE shim_scratch (id INT)");
+        overwriteBesideADrop("shim_dropped_first", "INSERT OVERWRITE", 3);
+        assertEquals("1 3", callString("shim_dropped_first()"));
+        // Dropped between two of the statements that carry a long frame, it is written whole again.
+        overwriteBesideADrop("shim_dropped_later", "INSERT INTO", 450);
+        assertEquals("1 101025", callString("shim_dropped_later()"));
+    }
+
+    @Test
+    public void anOverwriteThatFailsOverAStandingTableIsRefusedOnce() {
+        engine.execute("CREATE TABLE shim_narrow (other INT)");
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_narrow_overwrite()
+            RETURNS STRING
+            LANGUAGE PYTHON
+            RUNTIME_VERSION='3.11'
+            PACKAGES=('snowflake-snowpark-python')
+            HANDLER='main'
+            AS $$
+            def main(session):
+                sent = []
+                send = session._execute
+                def counted(sql):
+                    sent.append(sql)
+                    send(sql)
+                session._execute = counted
+                try:
+                    session.create_dataframe([(1,)], schema=['id']).write.mode('overwrite').save_as_table('shim_narrow')
+                except Exception as refused:
+                    return '%d %s' % (len(sent), "invalid identifier 'ID'" in str(refused))
+                return 'stored'
+            $$""");
+        assertEquals("1 True", callString("shim_narrow_overwrite()"));
+    }
+
+    @Test
+    public void aFrameOverATableDroppedSinceIsRefusedWhenItIsRead() {
+        // A frame of a table reads it when its rows are asked for: a run that drops the scratch table it shares with
+        // another run fails that run's next read, as it does on an account.
+        engine.execute("""
+            CREATE OR REPLACE PROCEDURE shim_dropped_scratch()
+            RETURNS STRING
+            LANGUAGE PYTHON
+            RUNTIME_VERSION='3.11'
+            PACKAGES=('snowflake-snowpark-python')
+            HANDLER='main'
+            AS $$
+            def main(session):
+                session.create_dataframe([(1,)], schema=['id']).write.mode('overwrite').save_as_table('shim_shared')
+                kept = session.table('shim_shared')
+                session.sql('DROP TABLE IF EXISTS shim_shared').collect()
+                try:
+                    return str(len(kept.collect()))
+                except Exception as refused:
+                    return str('does not exist or not authorized' in str(refused))
+            $$""");
+        assertEquals("True", callString("shim_dropped_scratch()"));
+    }
+
+    @Test
     public void schemaAndFilterAndLimit() {
         engine.execute("CREATE TABLE shim_meta (id NUMBER, label VARCHAR, flag BOOLEAN)");
         engine.execute("INSERT INTO shim_meta VALUES (1, 'keep', TRUE), (2, 'drop', FALSE), (3, 'keep', TRUE)");

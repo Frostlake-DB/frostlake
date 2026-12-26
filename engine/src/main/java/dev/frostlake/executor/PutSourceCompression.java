@@ -85,6 +85,18 @@ public final class PutSourceCompression {
     }
 
     /**
+     * Whether a SOURCE_COMPRESSION value names a compression a PUT takes.
+     *
+     * @param written the value as written, quotes removed
+     * @return false for an unknown name and for one the PUT refuses
+     */
+    public static boolean isTaken(final String written) {
+        final String name = written.toUpperCase(Locale.ROOT);
+        return AUTO_DETECT.equals(name) || NONE.equals(name) || "BZ2".equals(name)
+            || SUPPORTED.contains(name);
+    }
+
+    /**
      * The message of a file whose compression a PUT does not upload.
      *
      * @param type the compression

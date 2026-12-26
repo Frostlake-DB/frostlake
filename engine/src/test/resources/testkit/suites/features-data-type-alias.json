@@ -406,19 +406,19 @@
         {
           "sql": "CREATE TABLE t_bad_varying (a VARCHAR VARYING)",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "syntax error"}
           }
         },
         {
           "sql": "CREATE TABLE t_bad_varying2 (a NVARCHAR VARYING)",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "syntax error"}
           }
         },
         {
           "sql": "CREATE TABLE t_bad_varying3 (a VARCHAR2 VARYING)",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "syntax error"}
           }
         }
       ]
@@ -429,13 +429,13 @@
         {
           "sql": "CREATE TABLE t_bad_type (a FOOBAR)",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "Unsupported data type 'FOOBAR'"}
           }
         },
         {
           "sql": "SELECT CAST(1 AS MEDIUMINT)",
           "expect": {
-            "error": {}
+            "error": {"messageContains": "Unsupported data type 'MEDIUMINT'"}
           }
         }
       ]

@@ -29,7 +29,7 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void networkRules() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type NETWORK "
@@ -109,7 +109,7 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void secrets() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type SECRET in "
@@ -196,7 +196,7 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void passwordPolicies() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type PASSWORD "
@@ -283,7 +283,7 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theOtherListingsInATable() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type MASKING "
@@ -371,7 +371,7 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void networkPolicies() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertShape(
             "created_on:TIMESTAMP_LTZ, name:VARCHAR(16777216), comment:VARCHAR(16777216), "
@@ -438,13 +438,15 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | Account 'APPLICATION' does not exist or not authorized. Your "
                 + "primary role <ROLE> must have at least one privilege granted on ACCOUNT <ACCOUNT>.",
             "SHOW NETWORK POLICIES IN APPLICATION");
-        shape(
+        assertEngineShape(
+            "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type NETWORK POLICY in "
+                + "TABLE'.",
             "SHOW NETWORK POLICIES IN TABLE t LIMIT 1");
     }
 
     @Test
     public void moreScopesOfTheThreeListings() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type NETWORK "
@@ -585,7 +587,7 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theHolderOfAPasswordPolicy() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected 'ON'.",
@@ -608,9 +610,11 @@ public class SecurityListingScopeTest extends MeasuredCellsTestSupport {
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 32 unexpected 'ON'.",
             "SHOW PASSWORD POLICIES LIKE 'x' ON TABLE t");
-        shape(
+        assertEngineShape(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected '<EOF>'.",
             "SHOW NETWORK RULES ON ACCOUNT");
-        shape(
+        assertEngineShape(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected '<EOF>'.",
             "SHOW SECRETS ON ACCOUNT");
     }
 }

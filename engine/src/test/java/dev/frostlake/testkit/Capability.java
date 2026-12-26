@@ -25,6 +25,8 @@ public enum Capability {
     ERROR_CODE,
     /** A DML row count reported out of band — a JDBC update count, the engine's rows affected. */
     UPDATE_COUNT,
+    /** Every digit of a FLOAT. Snowflake's driver reads one from JSON text rounded to about ten digits. */
+    FLOAT_DIGITS,
     /** The result's column names. */
     COLUMN_NAMES,
     /** Session state — USE, variables, an open transaction — persisting across statements. */

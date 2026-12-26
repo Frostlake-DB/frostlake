@@ -17,23 +17,21 @@
 package dev.frostlake.query;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
-import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
-import org.junit.jupiter.api.function.Executable;
 
 /**
- * A correlated filter whose operand mixes the inner and the outer row is answered where the relations'
- * statistics settle it — true on every row, or false on every row — and refused where they leave it open, so
- * the same shape turns on the data: over these tables {@code g.id + fz.id > 0} answers and {@code > 10} is
- * refused. Frostlake refused every mixed operand, whatever the statistics said (live-verified).
+ * A correlated filter whose operand mixes the inner and the outer row, {@code g.id + fz.id > 10}, is computed for each
+ * outer row, whether the relations' statistics settle it - true on every row, or false on every row - or leave it open:
+ * under a comparison, an IN list, a function, a negation, a join's ON, a HAVING and an EXISTS. The answers of the
+ * filters the statistics leave open are the engine's own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
-
-    private static final String REFUSAL =
-        "SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position 12";
 
     @Override
     protected void setupTest() {
@@ -54,20 +52,6 @@ public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
                 .append(", ").append(result.getRows().get(r).getValue(1));
         }
         return text.toString();
-    }
-
-    private String refusal(final String sql) {
-        return assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery(sql);
-            }
-        }).getMessage();
-    }
-
-    /** The refusal of the same statement {@link #perRow} runs. */
-    private String refusedPerRow(final String subquery) {
-        return refusal("SELECT id, " + subquery + " FROM fz ORDER BY id");
     }
 
     @Test
@@ -116,43 +100,64 @@ public class CorrelatedFilterFoldTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anOpenFilterIsRefused() {
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id = 10)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g JOIN h ON g.id + fz.id = 10)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id <> 10)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id IN (5, 10))"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id NOT IN (5, 10))"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE ABS(g.id - fz.id) = 0)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE GREATEST(g.id, fz.id) = 5)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id - fz.id = 0)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id LIKE '1%')"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE NOT (g.id = fz.id))"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE NOT (g.id + fz.id = 10))"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id = 10 AND g.id = 5)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id = 10 OR g.id = 5)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id = fz.id AND g.v + fz.id = 55)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g HAVING SUM(g.id + fz.id) = 10)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id = 10 GROUP BY g.id)"));
-        // A bare outer boolean and a derived table's outer filter are open whatever the statistics say.
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g JOIN h ON fz.b)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g JOIN h ON h.k = g.id AND fz.b)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM (SELECT v FROM g WHERE fz.b))"));
-        assertEquals("SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position 24",
-            refusal("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id + fz.id = 10) ORDER BY id"));
-        assertEquals("SQL compilation error:\nUnsupported subquery type cannot be evaluated at line 1, position 24",
-            refusal("SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE NOT (g.id = fz.id)) ORDER BY id"));
+    public void anOpenFilterIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|100 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g JOIN h ON g.id + fz.id = 10) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|110",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id <> 10) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id IN (5, 10)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|110",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id NOT IN (5, 10)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE ABS(g.id - fz.id) = 0) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE GREATEST(g.id, fz.id) = 5) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id - fz.id = 0) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|110 ;; 7|110",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id LIKE '1%') FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|110",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE NOT (g.id = fz.id)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|110",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE NOT (g.id + fz.id = 10)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10 AND g.id = 5) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|50",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10 OR g.id = 5) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id = fz.id AND g.v + fz.id = 55) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|null ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g HAVING SUM(g.id + fz.id) = 10) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id = 10 GROUP BY g.id) FROM fz ORDER BY id");
+        // A bare outer boolean and a derived table's outer filter.
+        EngineOnlyAnswers.assertAnswer(engine, "5|220 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g JOIN h ON fz.b) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g JOIN h ON h.k = g.id AND fz.b) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|110 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM (SELECT v FROM g WHERE fz.b)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE g.id + fz.id = 10) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5 ;; 7",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g WHERE NOT (g.id = fz.id)) ORDER BY id");
     }
 
     @Test
-    public void theSameShapeTurnsOnTheStatistics() {
-        // g.id + fz.id lies in [10, 13]: a bound outside it settles the filter, one inside leaves it open.
+    public void aBoundInsideOrOutsideTheOperandsRangeIsAnswered() {
+        // g.id + fz.id lies in [10, 13]: a bound outside it keeps every row or none, one inside some.
         assertEquals("5, 110 | 7, 110", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id > 0)"));
         assertEquals("5, 110 | 7, 110", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id >= 10)"));
         assertEquals("5, null | 7, null", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id < 10)"));
         assertEquals("5, null | 7, null", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id = 0)"));
         assertEquals("5, 110 | 7, 110", perRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id <> 0)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id > 10)"));
-        assertEquals(REFUSAL, refusedPerRow("(SELECT SUM(v) FROM g WHERE g.id + fz.id <= 10)"));
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|110",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id > 10) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT SUM(v) FROM g WHERE g.id + fz.id <= 10) FROM fz ORDER BY id");
     }
 
     @Test

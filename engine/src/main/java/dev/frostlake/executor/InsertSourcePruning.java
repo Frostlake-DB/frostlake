@@ -146,7 +146,7 @@ final class InsertSourcePruning {
         final List<FrostlakeParser.BooleanExprContext> conjuncts = new ArrayList<>();
         final FrostlakeParser.WhereClauseContext where = ParseTreeText.getWhereClause(select);
         if (where != null) {
-            DerivedRelationJudgement.collectConjuncts(where.booleanExpr(), conjuncts);
+            WhereConjuncts.collect(where.booleanExpr(), conjuncts);
         }
         final Map<String, String> passed = passedThrough(select);
         final List<FrostlakeParser.BooleanExprContext> inherited = new ArrayList<>();
@@ -182,6 +182,9 @@ final class InsertSourcePruning {
         }
         final View view = view(written);
         if (view != null) {
+            if (executor.readsThroughPolicies(view)) {
+                return false;
+            }
             return view.getDefinition() != null && (view.getColumnNames() == null || view.getColumnNames().isEmpty())
                 && (foldsFalse(conjuncts) || pruned(executor.subqueryStatement(view.getDefinition()), depth + 1,
                     inherited, inheritedRenames, withName(inheritedNames, written)));
@@ -191,7 +194,10 @@ final class InsertSourcePruning {
                 || !executor.getStorageEngine().hasTable(table.getQualifiedName())) {
             return false;
         }
-        final List<Row> rows = executor.statisticsRowsFor(table.getQualifiedName());
+        final List<Row> rows = executor.statisticsRowsFor(table);
+        if (rows == null) {
+            return false;
+        }
         if (rows.isEmpty()) {
             return true;
         }
@@ -357,12 +363,12 @@ final class InsertSourcePruning {
     private boolean ruledOut(final Expression conjunct, final ColumnNames names, final List<Row> rows) {
         if (conjunct instanceof IsNullExpression) {
             final IsNullExpression test = (IsNullExpression) conjunct;
-            final int column = names.of(test.getOperand());
+            final int column = told(names, test.getOperand());
             return column >= 0 && !test.isNot() && new ColumnExtremes(rows, column).nulls == 0;
         }
         if (conjunct instanceof BetweenExpression) {
             final BetweenExpression between = (BetweenExpression) conjunct;
-            final int column = names.of(between.getValue());
+            final int column = told(names, between.getValue());
             if (column < 0 || between.isNot()) {
                 return false;
             }
@@ -372,7 +378,7 @@ final class InsertSourcePruning {
         }
         if (conjunct instanceof InExpression) {
             final InExpression in = (InExpression) conjunct;
-            final int column = names.of(in.getValue());
+            final int column = told(names, in.getValue());
             if (column < 0 || in.isNot()) {
                 return false;
             }
@@ -408,7 +414,7 @@ final class InsertSourcePruning {
         final BinaryOperationExpression comparison = (BinaryOperationExpression) conjunct;
         final BinaryOperator operator = comparison.getOperator();
         if (operator == BinaryOperator.LIKE) {
-            final int column = names.of(comparison.getLeft());
+            final int column = told(names, comparison.getLeft());
             final Object[] pattern = comparison.getEscape() == null ? value(comparison.getRight()) : null;
             return column >= 0 && pattern != null && (pattern[0] == null
                 || pattern[0] instanceof String && new ColumnExtremes(rows, column).rulesOutLike((String) pattern[0]));
@@ -418,19 +424,26 @@ final class InsertSourcePruning {
                 && operator != BinaryOperator.GREATER_THAN_OR_EQUAL) {
             return false;
         }
-        final int left = names.of(comparison.getLeft());
+        final int left = told(names, comparison.getLeft());
         if (left >= 0) {
             return outside(new ColumnExtremes(rows, left), comparison.getRight(), operator)
                 || operator == BinaryOperator.EQUAL && fractionOfWhole(names.table(), left, comparison.getRight());
         }
-        final int right = names.of(comparison.getRight());
+        final int right = told(names, comparison.getRight());
         return right >= 0 && (outside(new ColumnExtremes(rows, right), comparison.getLeft(), mirrored(operator))
             || operator == BinaryOperator.EQUAL && fractionOfWhole(names.table(), right, comparison.getLeft()));
     }
 
+    /** The column a reference names, where its values may be told (see {@link QueryExecutor#tellsOfColumn}), else -1. */
+    private int told(final ColumnNames names, final Expression reference) {
+        final int column = names.of(reference);
+        return column >= 0 && executor.tellsOfColumn(names.table(), names.table().columnAt(column).getName())
+            ? column : -1;
+    }
+
     /** Whether an equality compares a column of whole numbers with a value that has a fraction, which none equals. */
     private boolean fractionOfWhole(final Table table, final int column, final Expression operand) {
-        final DataType type = table.getColumns().get(column).getDataType();
+        final DataType type = table.columnsView().get(column).getDataType();
         if (!(type instanceof NumericType) || ((NumericType) type).getScale() != 0
                 || !ConstantHaving.isConstant(operand, executor.getFunctionRegistry(), true)) {
             return false;

@@ -220,12 +220,14 @@ public class LiveAccountClaimTest extends BaseDatabaseTest {
         final LiveAccountClaim a = claimant("run-a", "holder a");
         assertNull(a.acquire());
         connection.close();
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 a.heartbeat();
             }
         });
+        assertEquals("Connection has been closed.", refused.getMessage());
+        assertEquals(200052, refused.getErrorCode());
         assertEquals("run-a", claimCell("RUN_ID"));
     }
 

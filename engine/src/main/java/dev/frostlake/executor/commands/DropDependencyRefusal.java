@@ -19,7 +19,8 @@ package dev.frostlake.executor.commands;
 import dev.frostlake.executor.SqlCompilationError;
 
 /**
- * A DROP … RESTRICT refused because another table's foreign key references what it would drop. IF EXISTS forgives a
+ * A DROP … RESTRICT refused because another table's foreign key references what it would drop, or a DROP of a primary
+ * database because it has secondary ones. IF EXISTS forgives a
  * missing object and never this: {@code DROP TABLE IF EXISTS p RESTRICT} is refused all the same (live-verified).
  */
 final class DropDependencyRefusal extends RuntimeException {
@@ -31,5 +32,14 @@ final class DropDependencyRefusal extends RuntimeException {
      */
     DropDependencyRefusal(final String kind) {
         super(SqlCompilationError.of("Cannot drop the " + kind + " because of dependencies"));
+    }
+
+    /**
+     * What depends on the object is told in a sentence of its own, as for a primary database with secondary ones.
+     *
+     * @param refusal the refusal with that sentence
+     */
+    DropDependencyRefusal(final RuntimeException refusal) {
+        super(refusal.getMessage(), refusal);
     }
 }

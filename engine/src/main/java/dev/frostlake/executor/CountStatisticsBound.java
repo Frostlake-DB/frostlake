@@ -33,6 +33,7 @@ import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.TableStorage;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.DateTimeType;
 import dev.frostlake.types.NumericType;
@@ -40,7 +41,6 @@ import dev.frostlake.types.StringType;
 import dev.frostlake.values.RelationStatistics;
 import dev.frostlake.values.ValueRange;
 
-import java.util.Arrays;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -116,9 +116,11 @@ final class CountStatisticsBound {
      * an AVG, a COUNT of distinct values, a join, a grouping key or a filter they leave open takes a warehouse, and so
      * does a COUNT under a WHERE they prove false.
      *
+     * @param produced whether the clause answered a row: a WHERE that kept one is not false of every row, and the
+     *                 column's values are not looked at for it
      * @return whether the statistics answer the clause
      */
-    boolean answersFromStatistics() {
+    boolean answersFromStatistics(final boolean produced) {
         if (joined || table == null || ctx.selectList() == null) {
             return false;
         }
@@ -140,7 +142,7 @@ final class CountStatisticsBound {
             aggregates |= executor.hasAggregateFunctionInExpression(expr);
             fromStatistics &= readFromStatistics(new ExpressionAstBuilder().visit(expr));
         }
-        return aggregates ? fromStatistics && !isUnbounded() : prunesEveryRow();
+        return aggregates ? fromStatistics && !isUnbounded() : !produced && prunesEveryRow();
     }
 
     /** Whether the statistics answer an item: a COUNT, a MIN or a MAX, a constant, and arithmetic over those. */
@@ -295,7 +297,7 @@ final class CountStatisticsBound {
      */
     private Boolean verdict(final Expression predicate) {
         if (isConstant(predicate)) {
-            return truthOf(evaluator().evaluate(predicate, new Row(new Object[table.getColumns().size()])));
+            return truthOf(evaluator().evaluate(predicate, new Row(new Object[table.columnCount()])));
         }
         if (predicate instanceof UnaryOperationExpression
                 && ((UnaryOperationExpression) predicate).getOperator() == UnaryOperator.NOT) {
@@ -335,6 +337,9 @@ final class CountStatisticsBound {
     private Boolean nullTest(final IsNullExpression test) {
         final int index = columnIndexOf(test.getOperand());
         if (index < 0) {
+            return null;
+        }
+        if (sourceRows == null && !executor.tellsOfColumn(table, table.columnsView().get(index).getName())) {
             return null;
         }
         int nulls = 0;
@@ -443,7 +448,7 @@ final class CountStatisticsBound {
      * collated string and every other family stay unproven.
      */
     private boolean orderedAsCompared(final int index, final Expression constant) {
-        final TableColumn column = table.getColumns().get(index);
+        final TableColumn column = table.columnsView().get(index);
         final DataType declared = column.getDataType();
         if (declared instanceof NumericType) {
             return !NumericType.isApproximate(declared);
@@ -458,9 +463,9 @@ final class CountStatisticsBound {
     /** The comparison where the column holds {@code value}: TRUE, FALSE, or null. */
     private Boolean holdsAt(final int index, final Object value, final BinaryOperator op,
                             final Expression constant) {
-        final Object[] values = new Object[table.getColumns().size()];
+        final Object[] values = new Object[table.columnCount()];
         values[index] = value;
-        final Expression column = new ColumnReferenceExpression(table.getColumns().get(index).getName());
+        final Expression column = new ColumnReferenceExpression(table.columnsView().get(index).getName());
         return truthOf(evaluator().evaluate(new BinaryOperationExpression(column, op, constant), new Row(values)));
     }
 
@@ -469,21 +474,9 @@ final class CountStatisticsBound {
      * the statistics then prove no comparison over it.
      */
     private List<Object> boundsOf(final int index) {
-        Object least = null;
-        Object greatest = null;
-        for (final Row row : tableRows()) {
-            final Object value = valueAt(row, index);
-            if (value == null) {
-                return null;
-            }
-            if (least == null || ValueComparisons.compareValues(value, least) < 0) {
-                least = value;
-            }
-            if (greatest == null || ValueComparisons.compareValues(value, greatest) > 0) {
-                greatest = value;
-            }
-        }
-        return least == null ? null : Arrays.asList(least, greatest);
+        final List<Object> bounds = sourceRows != null ? TableStorage.boundsOf(sourceRows, index)
+            : executor.columnBounds(table, table.columnsView().get(index).getName());
+        return bounds.isEmpty() ? null : bounds;
     }
 
     /** The table column a plain reference names, or -1 for anything else. */
@@ -569,7 +562,7 @@ final class CountStatisticsBound {
     private List<Row> tableRows() {
         if (tableRows == null) {
             tableRows = sourceRows != null ? sourceRows
-                : executor.statisticsRowsFor(table.getQualifiedName());
+                : executor.statisticsRowsFor(table);
         }
         return tableRows;
     }

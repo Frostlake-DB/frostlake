@@ -7,7 +7,7 @@
       {"sql": "SELECT * FORM users", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "a-missing-from-clause-fails-resolving-the-identifier", "steps": [
-      {"sql": "SELECT name WHERE age > 18", "expect": {"error": {}}}
+      {"sql": "SELECT name WHERE age > 18", "expect": {"error": {"messageContains": "invalid identifier 'NAME'"}}}
     ]},
     {"name": "an-incomplete-where-clause-is-a-syntax-error", "steps": [
       {"sql": "SELECT * FROM users WHERE", "expect": {"error": {"messageContains": "syntax error"}}}

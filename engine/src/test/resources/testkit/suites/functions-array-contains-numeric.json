@@ -11,7 +11,7 @@
       {"sql": "SELECT ARRAY_CONTAINS(5, ARRAY_CONSTRUCT(1, 2, 3))", "expect": {"value": "false"}}
     ]},
     {"name": "the-needle-must-be-variant-coercible", "steps": [
-      {"sql": "SELECT ARRAY_CONTAINS('b', ARRAY_CONSTRUCT('a', 'b', 'c'))", "expect": {"error": {}}},
+      {"sql": "SELECT ARRAY_CONTAINS('b', ARRAY_CONSTRUCT('a', 'b', 'c'))", "expect": {"error": {"messageContains": "Invalid argument types for function 'ARRAY_CONTAINS': (VARCHAR(1), ARRAY)"}}},
       {"sql": "SELECT ARRAY_CONTAINS('b'::VARIANT, ARRAY_CONSTRUCT('a', 'b', 'c'))", "expect": {"value": "true"}},
       {"sql": "SELECT ARRAY_CONTAINS('z'::VARIANT, ARRAY_CONSTRUCT('a', 'b', 'c'))", "expect": {"value": "false"}}
     ]},

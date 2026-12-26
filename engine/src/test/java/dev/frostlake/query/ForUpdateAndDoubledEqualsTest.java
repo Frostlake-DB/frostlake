@@ -25,11 +25,11 @@ public class ForUpdateAndDoubledEqualsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aDoubledEqualsIsACall() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 'x', '2024-01-01')");
         assertAnswer(
             "REFUSED SQL compilation error: | Unknown function \"==\".",
@@ -72,11 +72,11 @@ public class ForUpdateAndDoubledEqualsTest extends MeasuredCellsTestSupport {
     @Test
     public void forUpdateIsReadAndRefused() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 'x', '2024-01-01')");
             assertAnswer(
                 "REFUSED Unsupported feature 'FOR UPDATE clause'.",
@@ -148,7 +148,7 @@ public class ForUpdateAndDoubledEqualsTest extends MeasuredCellsTestSupport {
                 "REFUSED Unsupported feature 'FOR UPDATE clause'.",
                 "SELECT 1 FROM t GROUP BY 1 FOR UPDATE");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }
@@ -156,11 +156,11 @@ public class ForUpdateAndDoubledEqualsTest extends MeasuredCellsTestSupport {
     @Test
     public void theWordsAfterForUpdate() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE n (a INT, f FLOAT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 'x', '2024-01-01')");
             assertAnswer(
                 "REFUSED Unsupported feature 'FOR UPDATE clause'.",
@@ -184,7 +184,7 @@ public class ForUpdateAndDoubledEqualsTest extends MeasuredCellsTestSupport {
                 "1|2",
                 "SELECT wait, nowait FROM (SELECT 1 AS wait, 2 AS nowait)");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK");
         }
     }

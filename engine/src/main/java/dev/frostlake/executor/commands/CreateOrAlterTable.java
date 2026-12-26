@@ -83,7 +83,7 @@ final class CreateOrAlterTable {
             requestedNames.add(column.getName());
         }
         rejectReorderingAndMidAdds(current, requested, requestedNames);
-        final long rowCount = storage == null ? 0 : storage.scan().size();
+        final long rowCount = storage == null ? 0 : storage.getRowCount();
         // Every column's TYPE is judged before any column's default or nullability: a statement that
         // changes one column's type and another's default reports the TYPE (live-verified).
         for (final TableColumn column : requested) {
@@ -100,6 +100,13 @@ final class CreateOrAlterTable {
                 rejectUnalterableColumn(before, column);
             }
         }
+        final Set<String> dropping = new LinkedHashSet<>();
+        for (final TableColumn column : current) {
+            if (!requestedNames.contains(column.getName())) {
+                dropping.add(column.getName());
+            }
+        }
+        ColumnChecks.refuseDropped(existing, dropping);
         // Nothing is refused, so the whole shape can be applied.
         for (final TableColumn column : current) {
             if (!requestedNames.contains(column.getName())) {
@@ -227,8 +234,8 @@ final class CreateOrAlterTable {
     private static void dropColumn(final Table existing, final QueryExecutor queryExecutor,
                                    final String fullyQualifiedName, final String name) {
         int at = -1;
-        for (int i = 0; i < existing.getColumns().size(); i++) {
-            if (existing.getColumns().get(i).getName().equals(name)) {
+        for (int i = 0; i < existing.columnCount(); i++) {
+            if (existing.columnsView().get(i).getName().equals(name)) {
                 at = i;
                 break;
             }

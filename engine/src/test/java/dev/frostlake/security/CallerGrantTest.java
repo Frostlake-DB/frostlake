@@ -28,6 +28,7 @@ import java.util.ArrayList;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -142,7 +143,8 @@ public class CallerGrantTest {
     public void aCallerGrantGivesNothingTheCallerDoesNotHold() {
         grantTheReadOnTheObject();
         as("UX", "OTHER");
-        assertTrue(refusal("SELECT MAX(a) FROM callsecret").contains("must have SELECT granted"));
+        assertTrue(refusal("SELECT MAX(a) FROM callsecret").contains("Object 'CALLSECRET' does not exist"),
+            refusal("SELECT MAX(a) FROM callsecret"));
         assertTrue(refusal("CALL rc()").contains("must have SELECT granted on TABLE P.PUBLIC.CALLSECRET"),
             refusal("CALL rc()"));
     }
@@ -226,5 +228,70 @@ public class CallerGrantTest {
         engine.execute("CREATE TABLE inherited (inherited INT)");
         engine.execute("INSERT INTO inherited VALUES (3)");
         assertEquals("3", call("SELECT inherited FROM inherited"));
+    }
+
+    /** A procedure of OWNR's with restricted caller's rights, and what a caller of the role CALLR is refused with. */
+    private void restricted(final String name, final String body) {
+        as("UO", "OWNR");
+        engine.execute("CREATE PROCEDURE p.public." + name + "() RETURNS STRING LANGUAGE SQL"
+            + " EXECUTE AS RESTRICTED CALLER AS '" + body + "'");
+        engine.execute("GRANT USAGE ON PROCEDURE p.public." + name + "() TO ROLE callr");
+        asSystem();
+    }
+
+    @Test
+    public void theBodyReachesASchemaItsCallerAndACallerGrantBothMayUse() {
+        engine.execute("CREATE SCHEMA p.hid");
+        engine.execute("CREATE TABLE p.hid.ht (a INT)");
+        engine.execute("INSERT INTO p.hid.ht VALUES (99)");
+        engine.execute("USE SCHEMA p.public");
+        restricted("rh", "DECLARE c INT; BEGIN SELECT MAX(a) INTO :c FROM p.hid.ht; RETURN c::string; END");
+        engine.execute("GRANT CALLER USAGE ON DATABASE p TO ROLE ownr");
+        engine.execute("GRANT CALLER SELECT ON TABLE p.hid.ht TO ROLE ownr");
+        engine.execute("GRANT SELECT ON TABLE p.hid.ht TO ROLE callr");
+        final String callerHolds = "GRANT USAGE ON SCHEMA p.hid TO ROLE callr";
+        final String callerGrant = "GRANT CALLER USAGE ON SCHEMA p.hid TO ROLE ownr";
+        for (final String[] step : new String[][] {
+            {callerHolds, "REVOKE USAGE ON SCHEMA p.hid FROM ROLE callr"},
+            {callerGrant, "REVOKE CALLER USAGE ON SCHEMA p.hid FROM ROLE ownr"},
+        }) {
+            // One of the two alone does not reach it.
+            engine.execute(step[0]);
+            as("UC", "CALLR");
+            assertTrue(refusal("CALL rh()").contains("does not exist or not authorized"), refusal("CALL rh()"));
+            asSystem();
+            engine.execute(step[1]);
+        }
+        engine.execute(callerHolds);
+        engine.execute(callerGrant);
+        as("UC", "CALLR");
+        assertEquals("99", call("CALL rh()"));
+    }
+
+    @Test
+    public void theBodyCreatesAndAltersNoUserThoughItsCallerMay() {
+        restricted("cu", "BEGIN CREATE USER made; RETURN ''1''; END");
+        restricted("au", "BEGIN ALTER USER ux SET COMMENT = ''c''; RETURN ''1''; END");
+        engine.execute("GRANT CREATE USER ON ACCOUNT TO ROLE callr");
+        engine.execute("GRANT OWNERSHIP ON USER ux TO ROLE callr");
+        as("UC", "CALLR");
+        assertTrue(refusal("CALL p.public.cu()").contains("must have CREATE USER granted on ACCOUNT"),
+            refusal("CALL p.public.cu()"));
+        assertTrue(refusal("CALL p.public.au()").contains("must have MODIFY granted on USER UX"),
+            refusal("CALL p.public.au()"));
+        assertFalse(engine.getCatalog().hasUserExact("MADE"));
+        engine.execute("CREATE USER made");
+        engine.execute("ALTER USER ux SET COMMENT = 'c'");
+        // The engine's own user in a system role creates and alters any user, and none inside such a body.
+        as("UO", "OWNR");
+        engine.execute("GRANT USAGE ON PROCEDURE p.public.cu() TO ROLE " + systemRole);
+        engine.execute("GRANT USAGE ON PROCEDURE p.public.au() TO ROLE " + systemRole);
+        asSystem();
+        engine.execute("DROP USER made");
+        assertTrue(refusal("CALL p.public.cu()").contains("must have CREATE USER granted on ACCOUNT"),
+            refusal("CALL p.public.cu()"));
+        assertTrue(refusal("CALL p.public.au()").contains("must have MODIFY granted on USER UX"),
+            refusal("CALL p.public.au()"));
+        assertFalse(engine.getCatalog().hasUserExact("MADE"));
     }
 }

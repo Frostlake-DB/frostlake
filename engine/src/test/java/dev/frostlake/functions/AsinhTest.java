@@ -52,4 +52,24 @@ public class AsinhTest extends BaseDatabaseTest {
     public void nullIsNull() {
         assertNull(scalar("SELECT ASINH(NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ASINH()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT ASINH()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ASINH(1, 2)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT ASINH(1, 2)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ASINH': (BOOLEAN)",
+            StatementAnswers.refusalOf(engine, "SELECT ASINH(TRUE)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT ASINH('a')"));
+    }
 }

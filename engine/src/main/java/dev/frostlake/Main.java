@@ -100,7 +100,7 @@ public final class Main {
             engine.execute("CREATE DATABASE inventory_db");
             engine.execute("USE DATABASE inventory_db");
             engine.execute("USE SCHEMA PUBLIC");
-            engine.execute("CREATE TABLE products (final id INTEGER, final name VARCHAR, final price DECIMAL)");
+            engine.execute("CREATE TABLE products (id INTEGER, name VARCHAR, price DECIMAL)");
             engine.execute("INSERT INTO products VALUES (1, 'Laptop', 999.99)");
             engine.execute("INSERT INTO products VALUES (2, 'Mouse', 29.99)");
             System.out.println("   ✓ Inventory database setup complete\n");

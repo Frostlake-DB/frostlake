@@ -26,9 +26,9 @@ public class LateralInputSubqueryFilterTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aConditionHoldingASubquery() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE sq (k INT, c VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO sq VALUES (1, 'a.b'), (2, 'c.d'), (3, 'e.f')");
         assertAnswer(
             "2|1|1 ;; 2|1|2 ;; 3|2|1 ;; 3|2|2",
@@ -109,15 +109,15 @@ public class LateralInputSubqueryFilterTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aSubqueryThatReadsTheFunctionsRowsOrALaterRelation() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE sq (k INT, c VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO sq VALUES (1, 'a.b'), (2, 'c.d'), (3, 'e.f')");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE su (uk INT)");
-        answer(
+        engine.execute(
             "INSERT INTO su VALUES (2), (3)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW sqv AS SELECT k AS vk FROM sq");
         assertAnswer(
             "1|b ;; 2|d ;; 3|f",

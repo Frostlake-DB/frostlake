@@ -17,7 +17,6 @@
 package dev.frostlake.functions.aggregate;
 
 import dev.frostlake.functions.AggregateFunction;
-import dev.frostlake.types.DecimalText;
 
 import java.util.ArrayList;
 import java.util.List;
@@ -43,7 +42,8 @@ public class ApproxPercentileAccumulator implements AggregateFunction.Accumulato
     @Override
     public void accumulate(final Object value) {
         if (value != null) {
-            values.add(DecimalText.parse(value.toString()).doubleValue());
+            // Read as its accumulating form reads it, a text that spells no number refused in the same words.
+            values.add(Double.valueOf(PercentileDigest.numericInput(value)));
         }
     }
 
@@ -57,15 +57,5 @@ public class ApproxPercentileAccumulator implements AggregateFunction.Accumulato
             digest.add(value.doubleValue());
         }
         return digest.estimate(percentile);
-    }
-
-    @Override
-    public void reset() {
-        values.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        values.addAll(((ApproxPercentileAccumulator) other).values);
     }
 }

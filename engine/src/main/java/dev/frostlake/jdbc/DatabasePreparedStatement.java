@@ -35,6 +35,8 @@ public class DatabasePreparedStatement extends DatabaseStatement implements Fros
     private final Map<Integer, Object> parameters;
     private final List<Map<Integer, Object>> batchParameters = new ArrayList<>();
     private final Map<Integer, String> batchBindTypes = new HashMap<>();
+    // The number of values the text binds, counted when first asked for; -1 before.
+    private int parameterCount = -1;
 
     public DatabasePreparedStatement(final DatabaseConnection connection, final HttpClient httpClient, final String sql) {
         super(connection, httpClient);
@@ -45,6 +47,14 @@ public class DatabasePreparedStatement extends DatabaseStatement implements Fros
     @Override
     public Map<Integer, Object> boundParameters() {
         return parameters;
+    }
+
+    @Override
+    public int parameterCount() {
+        if (parameterCount < 0) {
+            parameterCount = JdbcMarshaling.bindCount(originalSql);
+        }
+        return parameterCount;
     }
 
     @Override
@@ -64,6 +74,7 @@ public class DatabasePreparedStatement extends DatabaseStatement implements Fros
 
     @Override
     public void addBatch() throws SQLException {
+        checkClosed();
         // Live refuses a row whose bind types differ from the earlier rows' (array binding).
         JdbcBindTypes.validateBatchRow(batchBindTypes, parameters, batchParameters.size() + 1);
         batchParameters.add(new HashMap<>(parameters));
@@ -84,6 +95,7 @@ public class DatabasePreparedStatement extends DatabaseStatement implements Fros
      */
     @Override
     public int[] executeBatch() throws SQLException {
+        checkClosed();
         final int[] results = new int[batchParameters.size()];
         long total = 0;
         try {
@@ -118,7 +130,8 @@ public class DatabasePreparedStatement extends DatabaseStatement implements Fros
 
     @Override
     public ParameterMetaData getParameterMetaData() throws SQLException {
-        return new JdbcParameterMetaData(JdbcMarshaling.countPlaceholders(originalSql));
+        checkClosed();
+        return new JdbcParameterMetaData(parameterCount());
     }
 
     /**
@@ -143,6 +156,7 @@ public class DatabasePreparedStatement extends DatabaseStatement implements Fros
 
     // Helper method to build SQL with parameters
     private String buildSql() throws SQLException {
+        checkClosed();
         // Inlined client-side (no server-side binding); escapes literals and skips '?' inside string literals.
         return JdbcMarshaling.bindPrepared(originalSql, parameters, refusesUnsetPlaceholders());
     }

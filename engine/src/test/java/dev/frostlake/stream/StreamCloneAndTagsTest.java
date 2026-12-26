@@ -18,8 +18,12 @@ package dev.frostlake.stream;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
+
+import java.time.LocalDateTime;
+import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
@@ -86,5 +90,51 @@ public class StreamCloneAndTagsTest extends BaseDatabaseTest {
         engine.execute("ALTER STREAM tag_s UNSET TAG owner_tag");
         assertEquals(0, engine.executeQuery("SELECT * FROM TABLE(INFORMATION_SCHEMA.TAG_REFERENCES("
             + "'tag_s', 'STREAM'))").getRowCount());
+    }
+
+    private String rows(final String sql) {
+        final StringBuilder out = new StringBuilder();
+        for (final Row row : engine.executeQuery(sql).getRows()) {
+            out.append(out.length() == 0 ? "" : " ;; ").append(row.getValues());
+        }
+        return out.toString();
+    }
+
+    @Test
+    public void aCloneOfAnUnreadStreamKeepsItsInitialRows() {
+        engine.execute("CREATE TABLE init_t (a INT)");
+        engine.execute("INSERT INTO init_t VALUES (1), (2)");
+        engine.execute("CREATE STREAM init_s ON TABLE init_t SHOW_INITIAL_ROWS = TRUE");
+        engine.execute("CREATE STREAM init_c CLONE init_s");
+        final String read = "SELECT a, METADATA$ACTION FROM init_c ORDER BY 1";
+        assertEquals("[1, INSERT] ;; [2, INSERT]", rows(read), "the rows that were there, as the source lists them");
+        engine.execute("INSERT INTO init_t VALUES (3)");
+        engine.execute("CREATE TABLE init_sink (a INT)");
+        engine.execute("INSERT INTO init_sink SELECT a FROM init_s");
+        assertEquals("[1, INSERT] ;; [2, INSERT]", rows(read), "consuming the source leaves the clone's rows");
+        engine.execute("INSERT INTO init_sink SELECT a FROM init_c");
+        assertEquals("[3, INSERT]", rows(read), "once they are consumed the clone lists the changes since");
+        assertEquals("[1] ;; [1] ;; [2] ;; [2]", rows("SELECT a FROM init_sink ORDER BY 1"));
+    }
+
+    @Test
+    public void aCloneGoesStaleWhenItsSourceWould() {
+        engine.execute("CREATE TABLE stale_t (a INT)");
+        engine.execute("CREATE STREAM stale_s ON TABLE stale_t");
+        engine.execute("INSERT INTO stale_t VALUES (1)");
+        engine.execute("CREATE TABLE stale_sink (a INT)");
+        engine.execute("INSERT INTO stale_sink SELECT a FROM stale_s");
+        // The consumption is put at an instant of its own, which no later statement's clock repeats.
+        engine.getCatalog().getDatabase("TEST_DB").getSchema("TEST_SCHEMA").getStream("STALE_S")
+            .restoreLastConsumedAt(LocalDateTime.of(2030, 1, 1, 0, 0, 0));
+        engine.execute("CREATE STREAM stale_c CLONE stale_s");
+        final String after = "SHOW STREAMS LIKE 'STALE_%' ->> SELECT \"name\", \"stale_after\" FROM $1 ORDER BY 1";
+        final List<Row> shown = engine.executeQuery(after).getRows();
+        assertEquals(2, shown.size());
+        assertEquals("STALE_C", shown.get(0).getValue(0));
+        assertEquals(String.valueOf(shown.get(1).getValue(1)), String.valueOf(shown.get(0).getValue(1)),
+            "the clone counts from its source's last consumption");
+        assertTrue(String.valueOf(shown.get(0).getValue(1)).startsWith("2030-01-1"),
+            String.valueOf(shown.get(0).getValue(1)));
     }
 }

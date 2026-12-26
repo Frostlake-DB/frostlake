@@ -19,7 +19,6 @@ package dev.frostlake.persistence;
 import dev.frostlake.config.S3PathResolver;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.GrantNames;
-import dev.frostlake.metastore.LoadRecord;
 import dev.frostlake.metastore.PolicyReferences;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.StreamSources;
@@ -72,8 +71,6 @@ import dev.frostlake.metastore.model.TableColumn;
 import dev.frostlake.metastore.model.TableStructure;
 import dev.frostlake.metastore.model.Tag;
 import dev.frostlake.metastore.model.Task;
-import dev.frostlake.metastore.model.TaskExecution;
-import dev.frostlake.metastore.model.TaskExecutionState;
 import dev.frostlake.metastore.model.TaskState;
 import dev.frostlake.metastore.model.UniqueConstraint;
 import dev.frostlake.metastore.model.User;
@@ -82,11 +79,11 @@ import dev.frostlake.metastore.model.Warehouse;
 import dev.frostlake.metastore.model.WarehouseSize;
 import dev.frostlake.metastore.model.WarehouseState;
 import dev.frostlake.security.StoredSecretCipher;
+import dev.frostlake.storage.RestoredRows;
 import dev.frostlake.storage.Row;
 import dev.frostlake.storage.SnapshotSequence;
 import dev.frostlake.storage.StorageEngine;
 import dev.frostlake.storage.TableStorage;
-import dev.frostlake.task.TaskTrigger;
 import dev.frostlake.types.ArrayType;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.BooleanType;
@@ -103,7 +100,6 @@ import org.slf4j.LoggerFactory;
 
 import java.io.BufferedInputStream;
 import java.io.IOException;
-import java.io.ObjectInputStream;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.time.Instant;
@@ -111,7 +107,6 @@ import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.util.ArrayList;
 import java.util.HashMap;
-import java.util.HashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -139,12 +134,12 @@ final class CatalogSnapshotReader {
         logger.info("Loading catalog from: {}", catalogPath);
 
         final CatalogSnapshot snapshot;
-        try (ObjectInputStream ois = new ObjectInputStream(
+        try (SavedObjectStream ois = new SavedObjectStream(
                 new BufferedInputStream(Files.newInputStream(catalogPath)))) {
             snapshot = (CatalogSnapshot) ois.readObject();
         }
         SecretSnapshotProtection.reveal(snapshot, cipher);
-        applySnapshot(snapshot, new DiskTableDataStore(tablesDir), s3Resolver, catalog, storageEngine);
+        applySnapshot(snapshot, new DiskTableDataStore(tablesDir, snapshot), s3Resolver, catalog, storageEngine);
     }
 
     /**
@@ -162,22 +157,7 @@ final class CatalogSnapshotReader {
         if (snapshot.nextRowId > 0) {
             storageEngine.advanceRowIdsPast(snapshot.nextRowId - 1);
         }
-        // The files each table had loaded, which a COPY of it skips again.
-        catalog.getCopyLoadedFiles().clear();
-        if (snapshot.copyLoadedFiles != null) {
-            for (final Map.Entry<String, List<String>> loaded : snapshot.copyLoadedFiles.entrySet()) {
-                catalog.getCopyLoadedFiles().put(loaded.getKey(), new HashSet<>(loaded.getValue()));
-            }
-        }
-        // And what each load did, for LOAD_HISTORY and COPY_HISTORY.
-        final List<LoadRecord> loads = new ArrayList<>();
-        if (snapshot.loadHistory != null) {
-            for (final LoadRecordSnapshot load : snapshot.loadHistory) {
-                loads.add(load.toRecord());
-            }
-        }
-        catalog.getLoadHistory().restore(loads);
-        // And the dynamic tables' refreshes, for DYNAMIC_TABLE_REFRESH_HISTORY.
+        // The dynamic tables' refreshes, for DYNAMIC_TABLE_REFRESH_HISTORY.
         final List<DynamicTableRefreshRecord> refreshes = new ArrayList<>();
         if (snapshot.dynamicTableRefreshes != null) {
             for (final DynamicTableRefreshRecordSnapshot refresh : snapshot.dynamicTableRefreshes) {
@@ -207,10 +187,12 @@ final class CatalogSnapshotReader {
 
             loadDatabaseContent(tableData, catalog, db, dbSnapshot, s3Resolver, storageEngine);
         }
+        FormerTableLoads.restore(snapshot, catalog);
 
         SecurityObjectSnapshots.restore(snapshot.securityObjects, catalog.getSecurityObjects());
         SecurityObjectSnapshots.restoreAttachments(snapshot.securityAttachments, catalog.getSecurityObjects());
         RestCatalogSnapshots.restoreCatalog(snapshot, catalog);
+        AccountObjectSnapshots.restore(snapshot.accountObjects, catalog);
 
         // Load warehouses
         for (final WarehouseSnapshot whSnapshot : snapshot.warehouses) {
@@ -401,6 +383,18 @@ final class CatalogSnapshotReader {
         db.restoreCreatedTime(dbSnapshot.createdAt);
         db.restoreLastDdlTime(dbSnapshot.lastDdlAt);
         db.setReadOnly(dbSnapshot.readOnly);
+        if (dbSnapshot.replicaOf != null) {
+            db.setReplicaOf(dbSnapshot.replicaOf);
+        }
+        db.setSharedFrom(dbSnapshot.sharedFrom);
+        db.setReplicaIdentities(dbSnapshot.replicaIdentities);
+        db.setReplicationPrimary(dbSnapshot.replicationPrimary);
+        if (dbSnapshot.replicationAccounts != null) {
+            db.getReplicationAccounts().addAll(dbSnapshot.replicationAccounts);
+        }
+        if (dbSnapshot.failoverAccounts != null) {
+            db.getFailoverAccounts().addAll(dbSnapshot.failoverAccounts);
+        }
         SnapshotTags.restore(db, dbSnapshot.tags);
     }
 
@@ -433,23 +427,41 @@ final class CatalogSnapshotReader {
                 continue;
             }
             for (final SchemaSnapshot schemaSnapshot : dbSnapshot.schemas) {
-                if (schemaSnapshot.streams == null) {
+                final Schema schema;
+                try {
+                    schema = db.schemaExact(schemaSnapshot.name);
+                } catch (final RuntimeException gone) {
                     continue;
                 }
-                for (final StreamSnapshot streamSnapshot : schemaSnapshot.streams) {
-                    if (streamSnapshot.boundTableIds == null) {
-                        continue;
-                    }
-                    final Stream stream;
-                    try {
-                        stream = db.schemaExact(schemaSnapshot.name).getStream(streamSnapshot.name);
-                    } catch (final RuntimeException gone) {
-                        continue;
-                    }
-                    if (stream != null) {
-                        StreamSources.restoreBinding(catalog, stream, streamSnapshot.boundTableIds);
-                    }
-                }
+                restoreStreamBindings(schema, schemaSnapshot, catalog);
+            }
+        }
+    }
+
+    /**
+     * Binds a restored schema's streams, a live schema's or one a dropped version holds, to the tables the snapshot
+     * saved them as bound to.
+     *
+     * @param schema   the schema
+     * @param snapshot what the snapshot saved of it
+     * @param catalog  the catalog, restored with its dropped versions
+     */
+    static void restoreStreamBindings(final Schema schema, final SchemaSnapshot snapshot, final Catalog catalog) {
+        if (snapshot.streams == null) {
+            return;
+        }
+        for (final StreamSnapshot streamSnapshot : snapshot.streams) {
+            if (streamSnapshot.boundTableIds == null) {
+                continue;
+            }
+            final Stream stream;
+            try {
+                stream = schema.getStream(streamSnapshot.name);
+            } catch (final RuntimeException gone) {
+                continue;
+            }
+            if (stream != null) {
+                StreamSources.restoreBinding(catalog, stream, streamSnapshot.boundTableIds);
             }
         }
     }
@@ -520,15 +532,6 @@ final class CatalogSnapshotReader {
         }
     }
 
-    private static TaskTrigger taskTrigger(final String scheduledFrom) {
-        for (final TaskTrigger trigger : TaskTrigger.values()) {
-            if (trigger.reported().equals(scheduledFrom)) {
-                return trigger;
-            }
-        }
-        return TaskTrigger.SCHEDULE;
-    }
-
     static void loadDatabaseContent(final TableDataStore tableData, final Catalog catalog, final Database db,
                                      final DatabaseSnapshot dbSnapshot, final S3PathResolver s3Resolver,
                                      final StorageEngine storageEngine) throws IOException, ClassNotFoundException {
@@ -581,6 +584,7 @@ final class CatalogSnapshotReader {
                 table.setHighestOrdinal(tableSnapshot.highestOrdinal);
                 table.setNextIdentityValue(tableSnapshot.nextIdentityValue);
                 table.setHybrid(tableSnapshot.hybrid);
+                table.setInteractive(tableSnapshot.interactive);
                 table.setComment(tableSnapshot.comment);
                 table.setLastDdlBy(tableSnapshot.lastDdlBy);
                 table.restoreIds(tableSnapshot.tableId, tableSnapshot.cloneGroupId);
@@ -790,6 +794,8 @@ final class CatalogSnapshotReader {
                     }
                     service.setFullIndexBuildIntervalDays(serviceSnapshot.fullIndexBuildIntervalDays);
                     service.setRequestLogging(serviceSnapshot.requestLogging);
+                    service.setInheritDataGovernancePolicies(serviceSnapshot.inheritDataGovernancePolicies);
+                    service.setRefreshMode(serviceSnapshot.refreshMode);
                     service.setAutoSuspend(serviceSnapshot.autoSuspend);
                     if (serviceSnapshot.tags != null) {
                         for (final Map.Entry<String, String> tag : serviceSnapshot.tags.entrySet()) {
@@ -867,6 +873,7 @@ final class CatalogSnapshotReader {
                         }
                         stream.setInitialRecords(initial);
                     }
+                    stream.setChangesNumbered(streamSnapshot.changesNumbered);
                     if (streamSnapshot.refreshImage != null) {
                         stream.setRefreshImage(new ArrayList<>(streamSnapshot.refreshImage),
                             streamSnapshot.refreshImageIds);
@@ -938,16 +945,11 @@ final class CatalogSnapshotReader {
                     // The recorded runs, replayed through the task so its last run and failure count follow.
                     if (taskSnapshot.history != null) {
                         for (final TaskExecutionSnapshot run : taskSnapshot.history) {
-                            // A snapshot taken before runs kept instants holds them on the host's wall clock.
-                            task.recordExecution(new TaskExecution(
-                                run.scheduledAt != null ? run.scheduledAt : hostInstant(run.scheduledTime),
-                                run.startedAt != null ? run.startedAt : hostInstant(run.startTime),
-                                run.endedAt != null ? run.endedAt : hostInstant(run.endTime),
-                                TaskExecutionState.valueOf(run.state), run.errorMessage, run.rowsAffected,
-                                taskTrigger(run.scheduledFrom), run.attempt == null ? 1 : run.attempt.intValue())
-                                .ranAs(run.queryId, run.errorCode, run.scheduledByUser));
+                            task.recordExecution(RunSnapshots.read(run));
                         }
                     }
+                    task.setLastReturnValue(taskSnapshot.lastReturnValue);
+                    task.restoreFailedGraphRuns(taskSnapshot.failedGraphRuns);
                     schema.addTask(task);
                 }
             }
@@ -1179,6 +1181,7 @@ final class CatalogSnapshotReader {
                     pipe.setPaused(pipeSnapshot.paused);
                     // After the pause, which a resumed pipe clears it with.
                     pipe.setStoppedCloned(pipeSnapshot.stoppedCloned);
+                    pipe.setStreaming(pipeSnapshot.streaming);
                     SnapshotTags.restore(pipe, pipeSnapshot.tags);
                     pipe.setErrorIntegration(pipeSnapshot.errorIntegration);
                     pipe.setAwsSnsTopicArn(pipeSnapshot.awsSnsTopicArn);
@@ -1259,6 +1262,8 @@ final class CatalogSnapshotReader {
                         dt.setDeclaredColumns(declared);
                     }
                     dt.setTransient(dtSnapshot.transientTable);
+                    dt.setInteractive(dtSnapshot.interactive);
+                    dt.setInitializationWarehouse(dtSnapshot.initializationWarehouse);
                     // The settings the CREATE and ALTERs gave it, which it otherwise restored with their defaults:
                     // REFRESH_MODE AUTO, INITIALIZE ON_CREATE, running.
                     dt.setFullRefreshReason(dtSnapshot.fullRefreshReason);
@@ -1460,6 +1465,11 @@ final class CatalogSnapshotReader {
      * @param dataSnapshot the saved rows and history
      */
     static void fillTableData(final TableStorage storage, final Table table, final TableDataSnapshot dataSnapshot) {
+        if (dataSnapshot.stored != null) {
+            fillFromFiles(storage, table, dataSnapshot);
+            storage.restoreWriteMark(dataSnapshot.writeMark);
+            return;
+        }
         // Insert all rows — each row's values defensively copied, so a snapshot applied from memory
         // never shares mutable lists with the engine it builds — under the identities they had.
         final boolean keptIds = dataSnapshot.rowIds != null && dataSnapshot.rowIds.size() == dataSnapshot.rows.size();
@@ -1475,6 +1485,28 @@ final class CatalogSnapshotReader {
             restoreHistory(storage, table, dataSnapshot.history, keptIds);
         }
         storage.restoreWriteMark(dataSnapshot.writeMark);
+    }
+
+    /** {@link #fillTableData} of a checkpoint that wrote the rows apart: each comes from the file it lies in. */
+    private static void fillFromFiles(final TableStorage storage, final Table table,
+                                      final TableDataSnapshot dataSnapshot) {
+        final StoredRows stored = dataSnapshot.stored;
+        final RestoredRows rows = new RestoredRows(stored.source(), stored.chunks());
+        rows.store(storage, stored.named(dataSnapshot.storedRows));
+        final TableHistorySnapshot history = dataSnapshot.history;
+        final List<TableStructure> shapes = restoredStructures(history, table);
+        table.restoreStructureHistory(shapes);
+        final TableStructure layout = table.currentStructure();
+        final List<dev.frostlake.storage.TableSnapshot> restored = new ArrayList<>(history.runPoints.size());
+        dev.frostlake.storage.TableSnapshot before = null;
+        for (final TableHistoryPoint point : history.runPoints) {
+            before = rows.point(point.epochMillis, point.sequence,
+                point.layout == null ? layout : shapes.get(point.layout), stored.named(point.storedRows),
+                point.storedTakenRows < 0 ? null : stored.named(point.storedTakenRows), before);
+            restored.add(before);
+        }
+        storage.restoreHistory(history.startMillis, history.startSequence, history.evictedBefore, restored);
+        storage.setWrittenRows(rows.written());
     }
 
     /**
@@ -1515,7 +1547,7 @@ final class CatalogSnapshotReader {
             past.add(new Row(new ArrayList<>(history.pastRows.get(p))));
             pastIds.add(id);
         }
-        final List<TableStructure> shapes = restoredStructures(history);
+        final List<TableStructure> shapes = restoredStructures(history, table);
         table.restoreStructureHistory(shapes);
         final TableStructure layout = table.currentStructure();
         final List<Row> taken = new ArrayList<>();
@@ -1524,11 +1556,14 @@ final class CatalogSnapshotReader {
                 taken.add(new Row(new ArrayList<>(values)));
             }
         }
-        final List<dev.frostlake.storage.TableSnapshot> restored = new ArrayList<>(history.points.size());
-        for (final TableHistoryPoint point : history.points) {
-            final List<Row> rows = new ArrayList<>(point.rows.size());
-            final List<Long> rowIds = new ArrayList<>(point.rows.size());
-            for (final Integer place : point.rows) {
+        final List<TableHistoryPoint> points = history.runPoints != null ? history.runPoints : history.points;
+        final List<dev.frostlake.storage.TableSnapshot> restored = new ArrayList<>(points.size());
+        dev.frostlake.storage.TableSnapshot before = null;
+        for (final TableHistoryPoint point : points) {
+            final int[] places = placesOf(point);
+            final List<Row> rows = new ArrayList<>(places.length);
+            final List<Long> rowIds = new ArrayList<>(places.length);
+            for (final int place : places) {
                 if (place < 0) {
                     rows.add(current.get(-place - 1));
                     rowIds.add(ids.get(-place - 1));
@@ -1545,27 +1580,64 @@ final class CatalogSnapshotReader {
                     asTaken.add(taken.get(index));
                 }
             }
-            restored.add(new dev.frostlake.storage.TableSnapshot(point.epochMillis, point.sequence, rows, rowIds,
-                ownShape ? shapes.get(point.layout) : layout, asTaken));
+            // Each shares with the one before it what the two did, or a point would hold the whole table's references.
+            before = dev.frostlake.storage.TableSnapshot.restored(point.epochMillis, point.sequence, rows, rowIds,
+                ownShape ? shapes.get(point.layout) : layout, asTaken, before);
+            restored.add(before);
         }
-        storage.restoreHistory(history.startMillis, history.startSequence, history.evicted, restored);
+        storage.restoreHistory(history.startMillis, history.startSequence,
+            history.runPoints != null ? history.evictedBefore : history.evicted, restored);
+    }
+
+    /** The places of a point's rows, from its runs or, in a snapshot written before them, one by one. */
+    private static int[] placesOf(final TableHistoryPoint point) {
+        if (point.runs != null) {
+            return PlaceRuns.places(point.runs);
+        }
+        final int[] places = new int[point.rows.size()];
+        for (int i = 0; i < places.length; i++) {
+            places[i] = point.rows.get(i).intValue();
+        }
+        return places;
     }
 
     /** The table's shapes a history saved, oldest first; none for a history written before shapes were kept. */
-    private static List<TableStructure> restoredStructures(final TableHistorySnapshot history) {
+    private static List<TableStructure> restoredStructures(final TableHistorySnapshot history, final Table table) {
         final List<TableStructure> shapes = new ArrayList<>();
         if (history.structures == null) {
             return shapes;
         }
-        for (final TableStructureSnapshot saved : history.structures) {
-            final List<TableColumn> columns = new ArrayList<>(saved.columns.size());
-            for (final ColumnSnapshot column : saved.columns) {
-                columns.add(restoredColumn(column));
+        for (int i = 0; i < history.structures.size(); i++) {
+            final TableStructureSnapshot saved = history.structures.get(i);
+            if (i == history.structures.size() - 1 && saved.live && namesTheColumnsOf(saved, table)) {
+                // The newest shape held the table's own columns when it was saved, and holds the restored ones.
+                shapes.add(table.restoredStandingStructure(saved.fromMillis, saved.fromSequence,
+                    saved.highestOrdinal));
+            } else {
+                final List<TableColumn> columns = new ArrayList<>(saved.columns.size());
+                for (final ColumnSnapshot column : saved.columns) {
+                    columns.add(restoredColumn(column));
+                }
+                shapes.add(TableStructure.restored(saved.fromMillis, saved.fromSequence, columns,
+                    saved.highestOrdinal));
             }
-            shapes.add(TableStructure.restored(saved.fromMillis, saved.fromSequence, columns, saved.highestOrdinal));
             SnapshotSequence.advancePast(saved.fromSequence);
         }
         return shapes;
+    }
+
+    /** Whether a saved shape's columns are the table's, name by name in order. */
+    private static boolean namesTheColumnsOf(final TableStructureSnapshot saved, final Table table) {
+        final List<TableColumn> standing = table.getColumns();
+        if (standing.size() != saved.columns.size()) {
+            return false;
+        }
+        for (int i = 0; i < standing.size(); i++) {
+            if (!standing.get(i).getName().equals(saved.columns.get(i).name)) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**

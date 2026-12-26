@@ -38,6 +38,7 @@ public final class ApartRecording {
     private final List<CounterDraw> displacedDraws;
     private final Map<String, ResultSet> displacedResults;
     private final Map<String, List<String>> displacedAnswers;
+    private final boolean displacedReads;
     private final boolean ranBefore;
     private final Instant started;
     private boolean completed;
@@ -49,6 +50,7 @@ public final class ApartRecording {
         this.displacedDraws = StatementDraws.beginApart();
         this.displacedResults = StatementResults.beginApart();
         this.displacedAnswers = StatementAnswers.beginApart();
+        this.displacedReads = RecordedReads.recordApart(true);
         this.ranBefore = ranBefore;
         this.started = started;
     }
@@ -80,6 +82,7 @@ public final class ApartRecording {
         draws = StatementDraws.endApart(displacedDraws);
         results = StatementResults.endApart(displacedResults);
         answers = StatementAnswers.endApart(displacedAnswers);
+        RecordedReads.recordApart(displacedReads);
     }
 
     /** Gives what the statement recorded back to the enclosing statement: it went with no record of its own. */

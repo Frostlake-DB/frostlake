@@ -36,7 +36,8 @@ import java.util.Map;
  *   SYSTEM$GET_TAG('t')                … expected 3, got 1
  * </pre>
  *
- * <p>★ EVERY BOUND HERE IS MEASURED, and a name with no entry is left unchecked on purpose — inventing
+ * <p>★ EVERY BOUND HERE IS MEASURED, or documented as the function's one signature, and a name with no entry is
+ * left unchecked on purpose — inventing
  * a bound refuses SQL live accepts, which is the worse direction. A maximum of −1 means the minimum
  * was measured and the maximum was not. SYSTEM$ALLOWLIST is deliberately absent: one argument there is
  * a PARAMETER refusal live words its own way, not an arity.
@@ -69,6 +70,12 @@ public final class SystemFunctionArity {
         declare("SYSTEM$GET_TASK_GRAPH_CONFIG", 0, 1);
         declare("SYSTEM$REFERENCE", 2, -1);
         declare("SYSTEM$AUTO_REFRESH_STATUS", 1, 1);
+        // Documented with one signature each, which is the count taken here.
+        declare("SYSTEM$VERIFY_EXTERNAL_VOLUME", 1, 1);
+        declare("SYSTEM$VALIDATE_STORAGE_INTEGRATION", 4, 4);
+        declare("SYSTEM$VERIFY_CATALOG_INTEGRATION", 1, 1);
+        declare("SYSTEM$EXTERNAL_TABLE_PIPE_STATUS", 1, 1);
+        declare("SYSTEM$GENERATE_SCIM_ACCESS_TOKEN", 1, 1);
     }
 
     private SystemFunctionArity() {

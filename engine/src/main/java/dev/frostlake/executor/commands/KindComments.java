@@ -134,7 +134,7 @@ final class KindComments {
      * IF EXISTS forgives. A connection is an account's object: a qualified name finds nothing, IF EXISTS or not,
      * and one that is there takes the comment, or loses it, or the new name of a RENAME. A semantic view is modelled: one that is there takes the comment, or loses it, or takes the tags the ALTER sets
      * or unsets, and a relation of another kind holding the name is refused as that kind; an application package's
-     * ALTER IF EXISTS still looks for the tags it names (live-verified).
+     * or a model's ALTER IF EXISTS still looks for the tags it names (live-verified).
      *
      * @param kind     the kind's words
      * @param parts    the object's name, its canonical parts
@@ -145,6 +145,10 @@ final class KindComments {
     void refuseUnmodelled(final FrostlakeParser.UnmodelledCommentKindContext kind, final String[] parts,
                           final String comment, final FrostlakeParser.UnmodelledAlterActionContext action,
                           final boolean ifExists) {
+        if (action != null && UnmodelledKindWords.is(kind.model, "LISTING")) {
+            new ListingCommandHandler(catalog, queryExecutor).change(parts, comment, action, ifExists);
+            return;
+        }
         if (namesClass(kind)) {
             final String[] classParts = classParts(kind);
             if (!BuiltInClass.isBuiltIn(classParts, catalog)) {
@@ -163,7 +167,7 @@ final class KindComments {
         if (unmodelled == UnmodelledDropKind.CONNECTION) {
             new ConnectionCommandHandler(catalog, AccountIdentity.of(queryExecutor.getEngineConfig()))
                 .comment(parts, comment, action == null || action.RENAME() == null ? null
-                    : queryExecutor.resolveObjectNameParts(action.objectName()), ifExists);
+                    : queryExecutor.resolveObjectNameParts(action.objectName()), ifExists, queryExecutor);
             return;
         }
         if (!unmodelled.isSchemaObject()) {
@@ -185,6 +189,10 @@ final class KindComments {
             return;
         }
         if (ifExists) {
+            if (unmodelled == UnmodelledDropKind.MODEL && action != null) {
+                // The tags a model's guarded ALTER names are looked for before the model is (live-verified).
+                new AlteredTags(queryExecutor, visitor).requireNamed(action.tagSet(), action.tagUnset());
+            }
             return;
         }
         throw new RuntimeException(SqlCompilationError.doesNotExist(unmodelled.noun(),
@@ -199,6 +207,11 @@ final class KindComments {
     private boolean semanticView(final Schema owner, final String name, final String comment,
                                  final FrostlakeParser.UnmodelledAlterActionContext action) {
         final RelationKind holder = owner.relationKindOf(name);
+        if (holder == RelationKind.TABLE && action != null && action.tagSet() != null) {
+            // A table of the name takes the tags (live-verified).
+            new AlteredTags(queryExecutor, visitor).set(owner.tableExact(name), action.tagSet());
+            return true;
+        }
         if (holder != null && holder != RelationKind.SEMANTIC_VIEW) {
             // A relation of another kind holds the name, which IF EXISTS does not forgive (live-verified).
             throw new RuntimeException(SqlCompilationError.objectOfOtherType(holder.spelling(), "SEMANTIC_VIEW"));
@@ -212,7 +225,9 @@ final class KindComments {
         } else if (action != null && action.tagUnset() != null) {
             new AlteredTags(queryExecutor, visitor).unset(view, action.tagUnset());
         } else {
-            new SemanticViewCommandHandler(catalog, queryExecutor).comment(view, comment);
+            final SemanticViewCommandHandler views = new SemanticViewCommandHandler(catalog, queryExecutor);
+            views.requireOwnership(view, owner);
+            views.comment(view, comment);
         }
         return true;
     }
@@ -292,7 +307,8 @@ final class KindComments {
 
     /**
      * A join, aggregation, projection or privacy policy's comment: the policy is named exactly as its ALTER names it,
-     * a policy of another kind holding a privacy policy's name is refused as that kind, and the change asks MODIFY.
+     * a policy of another kind holding a privacy policy's name is refused as that kind, and the change asks OWNERSHIP
+     * as its ALTER does.
      */
     private void policy(final SqlObject found, final String kind, final String noun,
                         final String[] parts, final String comment, final boolean ifExists) {
@@ -309,7 +325,9 @@ final class KindComments {
             throw new RuntimeException(SqlCompilationError.doesNotExist(noun,
                 catalog.qualifiedExactName(QualifiedName.join(parts))));
         }
-        queryExecutor.requirePrivilege(Privilege.MODIFY, kind, parts, null);
+        if (!queryExecutor.requireOwnershipToComment(kind, parts)) {
+            queryExecutor.requirePrivilege(Privilege.MODIFY, kind, parts, null);
+        }
         found.setComment(comment);
     }
 

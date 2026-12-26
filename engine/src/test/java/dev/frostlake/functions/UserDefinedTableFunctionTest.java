@@ -29,6 +29,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class UserDefinedTableFunctionTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private static final Logger logger = LoggerFactory.getLogger(UserDefinedTableFunctionTest.class);
 
     @Test
@@ -140,11 +151,7 @@ public class UserDefinedTableFunctionTest extends BaseDatabaseTest {
         engine.execute("CREATE FUNCTION to_drop() RETURNS TABLE(v VARCHAR) AS $$ SELECT 'x' $$");
         engine.execute("DROP FUNCTION to_drop()");
 
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT * FROM TABLE(to_drop())");
-            }
-        });
+        assertEquals("SQL compilation error:\nUnknown table function TO_DROP",
+            refusal("SELECT * FROM TABLE(to_drop())"));
     }
 }

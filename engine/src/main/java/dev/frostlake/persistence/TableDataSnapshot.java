@@ -36,4 +36,11 @@ public class TableDataSnapshot implements Serializable {
     public TableHistorySnapshot history;
     /** The rows' write mark (see TableStorage#writeMark); 0 in a snapshot written before marks were kept. */
     public long writeMark;
+    /**
+     * Where the rows, and those of the history, lie in the files of a checkpoint that writes them apart: {@link #rows},
+     * {@link #rowIds} and the history's rows are then empty. Null in any other snapshot.
+     */
+    StoredRows stored;
+    /** Which of the lists in {@link #stored} is the table's own rows. */
+    int storedRows;
 }

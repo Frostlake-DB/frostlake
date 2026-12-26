@@ -31,7 +31,7 @@ public class AbortTransactionCompiledOnceTest extends MeasuredCellsTestSupport {
     @Test
     public void theCallRunsThoughNoRowReachesIt() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE ab (v INT)");
             assertAnswer(
                 "Statement executed successfully.",
@@ -436,9 +436,9 @@ public class AbortTransactionCompiledOnceTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK;");
-            answer(
+            engine.execute(
                 "UNSET txid");
         }
     }
@@ -446,7 +446,7 @@ public class AbortTransactionCompiledOnceTest extends MeasuredCellsTestSupport {
     @Test
     public void inOtherClausesOfAQuery() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE ab (v INT)");
             assertAnswer(
                 "Statement executed successfully.",
@@ -815,9 +815,9 @@ public class AbortTransactionCompiledOnceTest extends MeasuredCellsTestSupport {
                 "Statement executed successfully.",
                 "ROLLBACK");
         } finally {
-            answer(
+            engine.execute(
                 "ROLLBACK;");
-            answer(
+            engine.execute(
                 "UNSET txid");
         }
     }

@@ -45,16 +45,4 @@ class AiSummarizeAggAccumulator implements AggregateFunction.Accumulator {
         return CortexAggregation.answer("Summarize the following texts as a single short summary.",
             collected);
     }
-
-    @Override
-    public void reset() {
-        collected.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        if (other instanceof AiSummarizeAggAccumulator) {
-            collected.addAll(((AiSummarizeAggAccumulator) other).collected);
-        }
-    }
 }

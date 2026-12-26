@@ -29,9 +29,11 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.fail;
 
 /**
  * COPY INTO a table is DML, and takes part in the session's transaction as an INSERT does (documented): the rows it
@@ -140,6 +142,36 @@ public class CopyInTransactionTest {
         assertEquals("INSERT ;; INSERT", run(a, "SELECT METADATA$ACTION FROM us"));
     }
 
+    /**
+     * Waits, for up to 20 seconds, until SHOW LOCKS lists the statement on its own thread as waiting for the table
+     * the other session's transaction loaded the file into, or fails saying how it ended.
+     */
+    private void awaitWaitingLock(final Thread waiting, final String[] answer) throws InterruptedException {
+        final long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(20);
+        while (!waitingLocks().equals("D.PUBLIC.U|PARTITIONS|WAITING")) {
+            if (!waiting.isAlive()) {
+                fail("the COPY did not wait for the transaction that loaded the file: " + answer[0]);
+            }
+            if (System.nanoTime() > deadline) {
+                fail("SHOW LOCKS never listed the COPY as waiting: " + waitingLocks());
+            }
+            Thread.sleep(20L);
+        }
+    }
+
+    /** The locks SHOW LOCKS IN ACCOUNT lists as waited for: resource, type and status of each. */
+    private String waitingLocks() {
+        final ResultSet locks = engine.execute("SHOW LOCKS IN ACCOUNT", a).getResultSets().get(0);
+        final StringBuilder sb = new StringBuilder();
+        while (locks.next()) {
+            if ("WAITING".equals(String.valueOf(locks.getValue(5)))) {
+                sb.append(sb.length() > 0 ? " ;; " : "").append(locks.getValue(1)).append('|')
+                    .append(locks.getValue(2)).append('|').append(locks.getValue(5));
+            }
+        }
+        return sb.toString();
+    }
+
     /** Runs a statement in a session on a thread of its own, its answer or refusal kept in {@code answer[0]}. */
     private Thread runApart(final SessionContext session, final String sql, final String[] answer) {
         final Thread thread = new Thread(new Runnable() {
@@ -172,8 +204,7 @@ public class CopyInTransactionTest {
         assertEquals("st/ok.csv", run(a, "COPY INTO u FROM @st"));
         final String[] answer = new String[1];
         final Thread waiting = runApart(b, "COPY INTO d.public.u FROM @d.public.st", answer);
-        Thread.sleep(500L);
-        assertTrue(waiting.isAlive(), "the COPY waits for the transaction that loaded the file: " + answer[0]);
+        awaitWaitingLock(waiting, answer);
         run(a, "ROLLBACK");
         waiting.join(60000L);
         assertEquals("d.public.st/ok.csv", answer[0]);
@@ -190,8 +221,7 @@ public class CopyInTransactionTest {
         run(a, "COPY INTO u FROM @st");
         final String[] answer = new String[1];
         final Thread waiting = runApart(b, "COPY INTO u FROM @st", answer);
-        Thread.sleep(500L);
-        assertTrue(waiting.isAlive(), "the COPY waits for the transaction that loaded the file: " + answer[0]);
+        awaitWaitingLock(waiting, answer);
         run(a, "COMMIT");
         waiting.join(60000L);
         assertEquals("Copy executed with 0 files processed.", answer[0]);
@@ -217,6 +247,9 @@ public class CopyInTransactionTest {
                 && expected.getMessage().contains("waiting for this lock is limited to 1 seconds."),
                 expected.getMessage());
         }
+        // The refused COPY leaves neither a wait nor a transaction of its own behind.
+        assertEquals("", waitingLocks());
+        assertEquals("null", run(b, "SELECT CURRENT_TRANSACTION()"));
         assertEquals("st/ok.csv", run(b, "COPY INTO u FROM @st FORCE = TRUE"));
         assertEquals("2", run(b, "SELECT COUNT(*) FROM u"));
         run(a, "ROLLBACK");

@@ -52,4 +52,24 @@ public class AtanhTest extends BaseDatabaseTest {
     public void nullIsNull() {
         assertNull(scalar("SELECT ATANH(NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [ATANH()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT ATANH()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [ATANH(1, 2)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT ATANH(1, 2)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'ATANH': (BOOLEAN)",
+            StatementAnswers.refusalOf(engine, "SELECT ATANH(TRUE)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT ATANH('a')"));
+    }
 }

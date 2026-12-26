@@ -25,11 +25,10 @@ import java.time.Instant;
 public class LoadRecordSnapshot implements Serializable {
     private static final long serialVersionUID = 1L;
 
+    /** The table's storage key, on a snapshot written when the records were kept apart from their tables; or null. */
     public String storageKey;
+    /** Whether that table is the temporary one of its name. */
     public boolean temporary;
-    public String database;
-    public String schema;
-    public String table;
     public String fileName;
     public String stageLocation;
     public Instant loadTime;
@@ -52,11 +51,6 @@ public class LoadRecordSnapshot implements Serializable {
      */
     public static LoadRecordSnapshot of(final LoadRecord load) {
         final LoadRecordSnapshot saved = new LoadRecordSnapshot();
-        saved.storageKey = load.getStorageKey();
-        saved.temporary = load.isTemporary();
-        saved.database = load.getDatabase();
-        saved.schema = load.getSchema();
-        saved.table = load.getTable();
         saved.fileName = load.getFileName();
         saved.stageLocation = load.getStageLocation();
         saved.loadTime = load.getLoadTime();
@@ -79,8 +73,7 @@ public class LoadRecordSnapshot implements Serializable {
      * @return the record
      */
     public LoadRecord toRecord() {
-        return new LoadRecord(storageKey, temporary, database, schema, table, fileName, stageLocation, loadTime,
-            status, rowsParsed, rowsLoaded, fileSize, errorCount, errorLimit, firstErrorMessage, firstErrorLine,
+        return new LoadRecord(fileName, stageLocation, loadTime, status, rowsParsed, rowsLoaded, fileSize, errorCount, errorLimit, firstErrorMessage, firstErrorLine,
             firstErrorCharacter, firstErrorColumnName);
     }
 }

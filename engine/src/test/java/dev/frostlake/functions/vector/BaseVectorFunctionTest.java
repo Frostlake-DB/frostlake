@@ -35,6 +35,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public abstract class BaseVectorFunctionTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     /** {@code [1,2,3]} as a FLOAT vector — the spec's reference operand. */
     protected static final String V123 = "[1,2,3]::VECTOR(FLOAT,3)";
 
@@ -147,15 +158,10 @@ public abstract class BaseVectorFunctionTest extends BaseDatabaseTest {
     }
 
     /**
-     * Assert that {@code sql} is REJECTED. Snowflake decides the VECTOR functions' argument legality at
-     * COMPILE time, so these are errors on the account rather than NULLs or wrong answers.
+     * Assert that {@code sql} is REJECTED with {@code expected}. Snowflake decides the VECTOR functions'
+     * argument legality at COMPILE time, so these are errors rather than NULLs or wrong answers.
      */
-    protected void assertRejected(final String sql) {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery(sql);
-            }
-        }, sql + " is a compile error on Snowflake");
+    protected void assertRejected(final String expected, final String sql) {
+        assertEquals(expected, refusal(sql), sql);
     }
 }

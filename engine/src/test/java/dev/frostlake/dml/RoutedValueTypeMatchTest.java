@@ -32,6 +32,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class RoutedValueTypeMatchTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE OR REPLACE TABLE it (ltz TIMESTAMP_LTZ, tz TIMESTAMP_TZ, n INT, s VARCHAR)");
@@ -146,9 +151,13 @@ public class RoutedValueTypeMatchTest extends BaseDatabaseTest {
         engine.execute("CREATE OR REPLACE TABLE vt (v VARIANT, s VARCHAR)");
         engine.execute("INSERT INTO vt SELECT TO_VARIANT('x'), 'text'");
         engine.execute("INSERT ALL INTO vt (v) VALUES (c) SELECT 1 AS c");
+        assertEquals("\"x\" text;1 -", answerOf("SELECT LISTAGG(TO_JSON(v) || ' ' || COALESCE(s, '-'), ';')"
+            + " WITHIN GROUP (ORDER BY s) FROM vt"));
         engine.execute("MERGE INTO vt USING (SELECT TO_VARIANT('q') AS x) s ON TRUE "
             + "WHEN MATCHED THEN UPDATE SET s = s.x");
+        assertEquals("q q", answerOf("SELECT LISTAGG(s, ' ') FROM vt"));
         engine.execute("MERGE INTO vt USING (SELECT 1 AS x) s ON TRUE WHEN MATCHED THEN UPDATE SET s = s.x");
+        assertEquals("1 1", answerOf("SELECT LISTAGG(s, ' ') FROM vt"));
     }
 
     /** A multi-table INSERT whose values do match still writes them. */

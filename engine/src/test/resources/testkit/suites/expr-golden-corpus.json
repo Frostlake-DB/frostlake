@@ -43,7 +43,7 @@
      "skip": {"backends": ["snowflake"], "reason": "own-engine golden baseline; the Java class was deliberately not on the live surface"},
      "steps": [
       {"sql": "SELECT 'a' || 'b' || 'c'", "expect": {"value": "abc"}},
-      {"sql": "SELECT 'foo' || NULL", "expect": {"rows": [["NULL"]]}},
+      {"sql": "SELECT 'foo' || NULL", "expect": {"rows": [[null]]}},
       {"sql": "SELECT NULL IS NULL", "expect": {"value": "true"}},
       {"sql": "SELECT 5 IS NOT NULL", "expect": {"value": "true"}},
       {"sql": "SELECT UPPER('abc') = 'ABC'", "expect": {"value": "true"}},

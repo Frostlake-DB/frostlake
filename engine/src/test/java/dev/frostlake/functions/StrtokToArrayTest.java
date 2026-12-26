@@ -56,4 +56,21 @@ public class StrtokToArrayTest extends BaseDatabaseTest {
     public void nullDelimiterYieldsNull() {
         assertNull(scalar("SELECT STRTOK_TO_ARRAY('a b', NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and an argument of the wrong type is named by its type. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [STRTOK_TO_ARRAY()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT STRTOK_TO_ARRAY()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [STRTOK_TO_ARRAY('a', ',', 'x')] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT STRTOK_TO_ARRAY('a', ',', 'x')"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "Invalid argument types for function 'STRTOK_TO_ARRAY': (ARRAY)",
+            StatementAnswers.refusalOf(engine, "SELECT STRTOK_TO_ARRAY([1])"));
+    }
 }

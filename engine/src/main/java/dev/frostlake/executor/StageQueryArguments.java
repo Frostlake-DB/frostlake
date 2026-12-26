@@ -110,7 +110,7 @@ public final class StageQueryArguments {
             }
         }
         final FileFormat format = formatName == null ? null
-            : InferSchemaArguments.resolveFileFormat(executor.getCatalog(), formatName, true);
+            : InferSchemaArguments.resolveFileFormat(executor, formatName, true);
         if (pattern != null) {
             try {
                 Pattern.compile(pattern);

@@ -18,13 +18,20 @@ package dev.frostlake.features;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.List;
+
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertNotNull;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -39,6 +46,33 @@ public class QueryHistoryTest extends BaseDatabaseTest {
         + "accessor) and then asserts that the statements it just ran are the history; on a real account "
         + "QUERY_HISTORY is account-wide, populated asynchronously and cannot be cleared, and its "
         + "query_type values are finer-grained (CREATE_TABLE, not CREATE)";
+
+    /** The refusal {@code sql} meets. */
+    private String refusal(final String sql) {
+        return assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.execute(sql);
+            }
+        }, sql).getMessage();
+    }
+
+    /** Each row of {@code sql}, its cells joined with {@code |}, sorted. */
+    private List<String> sortedRows(final String sql) {
+        final List<String> out = new ArrayList<>();
+        for (final Row row : engine.executeQuery(sql).getRows()) {
+            final StringBuilder line = new StringBuilder();
+            for (final Object value : row.getValues()) {
+                if (line.length() > 0) {
+                    line.append('|');
+                }
+                line.append(value);
+            }
+            out.add(line.toString());
+        }
+        Collections.sort(out);
+        return out;
+    }
 
     @Test
     public void testQueryHistoryTracking() {
@@ -115,24 +149,20 @@ public class QueryHistoryTest extends BaseDatabaseTest {
 
         engine.getExecutor().getQueryHistoryTracker().clear();
 
-        // Execute successful query
         engine.execute("SELECT 1");
+        final String refused = refusal("SELECT * FROM non_existent_table");
+        assertEquals(hinted("SQL compilation error:\nObject 'NON_EXISTENT_TABLE' does not exist or not authorized."),
+            refused);
 
-        // Execute failing query
-        try {
-            engine.execute("SELECT * FROM non_existent_table");
-        } catch (final Exception e) {
-            // Expected to fail
-        }
-
-        final ResultSet history = engine.executeQuery("""
-            SELECT execution_status, COUNT(*) as count
-            FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
-            GROUP BY execution_status
-            """);
-
-        assertTrue(history.getRowCount() > 0);
-        logger.info("Query statuses tracked");
+        // The history query itself is listed too, as RUNNING; it is left out here.
+        assertEquals(List.of(
+                "SELECT * FROM non_existent_table|FAILED_WITH_ERROR|2003|" + refused,
+                "SELECT 1|SUCCESS|null|null"),
+            sortedRows("""
+                SELECT query_text, execution_status, error_code, error_message
+                FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
+                WHERE execution_status <> 'RUNNING'
+                """));
     }
 
     @Test
@@ -266,24 +296,30 @@ public class QueryHistoryTest extends BaseDatabaseTest {
         engine.getExecutor().getQueryHistoryTracker().clear();
 
         engine.execute("CREATE TABLE txn_test (id INTEGER)");
+        engine.execute("BEGIN");
+        engine.execute("INSERT INTO txn_test VALUES (1)");
+        engine.execute("COMMIT");
 
-        // Use try-catch to handle transaction execution
-        try {
-            engine.execute("BEGIN");
-            engine.execute("INSERT INTO txn_test VALUES (1)");
-            engine.execute("COMMIT");
-        } catch (final Exception e) {
-            logger.warn("Transaction execution issue: {}", e.getMessage());
-        }
-
-        final ResultSet history = engine.executeQuery("""
-            SELECT query_type
-            FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
-            WHERE query_type IN ('BEGIN', 'COMMIT', 'CREATE', 'INSERT')
-            """);
-
-        assertTrue(history.getRowCount() >= 2);
-        logger.info("Statements tracked: {}", history.getRowCount());
+        // BEGIN and COMMIT are recorded beside the statements they enclose.
+        assertEquals(List.of(
+                "BEGIN|SUCCESS",
+                "COMMIT|SUCCESS",
+                "CREATE TABLE txn_test (id INTEGER)|SUCCESS",
+                "INSERT INTO txn_test VALUES (1)|SUCCESS"),
+            sortedRows("""
+                SELECT query_text, execution_status
+                FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
+                WHERE execution_status <> 'RUNNING'
+                """));
+        assertEquals(List.of(
+                "COMMIT|COMMIT",
+                "CREATE TABLE txn_test (id INTEGER)|CREATE_TABLE",
+                "INSERT INTO txn_test VALUES (1)|INSERT"),
+            sortedRows("""
+                SELECT query_text, query_type
+                FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
+                WHERE execution_status <> 'RUNNING' AND query_text <> 'BEGIN' AND query_type <> 'SELECT'
+                """));
     }
 
     @Test
@@ -319,22 +355,16 @@ public class QueryHistoryTest extends BaseDatabaseTest {
 
         engine.getExecutor().getQueryHistoryTracker().clear();
 
-        // Execute a failing query
-        try {
-            engine.execute("SELECT * FROM table_that_does_not_exist");
-        } catch (final Exception e) {
-            // Expected
-        }
+        final String refused = refusal("SELECT * FROM table_that_does_not_exist");
+        assertEquals(hinted("SQL compilation error:\nObject 'TABLE_THAT_DOES_NOT_EXIST' does not exist or not"
+            + " authorized."), refused);
 
-        final ResultSet history = engine.executeQuery("""
-            SELECT error_message
+        // The failed statement's row carries the refusal's code and its whole text.
+        assertEquals(List.of("SELECT * FROM table_that_does_not_exist|2003|" + refused), sortedRows("""
+            SELECT query_text, error_code, error_message
             FROM TABLE(INFORMATION_SCHEMA.QUERY_HISTORY())
             WHERE execution_status = 'FAILED_WITH_ERROR'
-            AND error_message IS NOT NULL
-            """);
-
-        assertTrue(history.getRowCount() >= 1);
-        logger.info("Error messages tracked for failed queries");
+            """));
     }
 
     @Test

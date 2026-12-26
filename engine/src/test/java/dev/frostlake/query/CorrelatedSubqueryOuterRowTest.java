@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -25,16 +27,13 @@ import org.junit.jupiter.api.Test;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A correlated subquery reads the outer row in the ON of its joins and in the body of a derived table of its
- * FROM, and a subquery in HAVING reads the group's own row. Live refuses the shapes it cannot turn into a join:
- * an outer join whose ON reads the outer row, and a derived table that reads it beyond a plain filter. A
- * subquery's reference to a column its grouped query neither groups nor aggregates is refused as the query's
- * own reference would be. Every cell is live-verified.
+ * A correlated subquery reads the outer row in the ON of its joins, an outer join's too, and in the body of a derived
+ * table of its FROM, in a filter or anywhere else in it, and a subquery in HAVING reads the group's own row. A
+ * subquery's reference to a column its grouped query neither groups nor aggregates is refused as the query's own
+ * reference would be. The cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class CorrelatedSubqueryOuterRowTest extends BaseDatabaseTest {
-
-    private static final String UNSUPPORTED =
-        "SQL compilation error:|Unsupported subquery type cannot be evaluated at line 1, position ";
 
     @BeforeEach
     public void createTables() {
@@ -93,13 +92,18 @@ public class CorrelatedSubqueryOuterRowTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void anOuterJoinWhoseOnReadsTheOuterRowIsRefused() {
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT COUNT(*) FROM g LEFT JOIN h ON h.k = g.id AND h.k = fz.id)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT SUM(v) FROM g RIGHT JOIN h ON h.k = g.id AND h.w > fz.id)"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT SUM(v) FROM g FULL JOIN h ON h.k = g.id AND h.w > fz.id)"));
-        assertEquals(UNSUPPORTED + "12",
-            perRow("(SELECT SUM(v) FROM g JOIN h ON h.k = g.id LEFT JOIN h h2 ON h2.k = fz.id)"));
-        assertEquals(UNSUPPORTED + "11", perRow("EXISTS (SELECT 1 FROM g LEFT JOIN h ON h.k = g.id AND h.k = fz.id)"));
+    public void anOuterJoinWhoseOnReadsTheOuterRowIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|2 ;; 7|2",
+            "SELECT id, (SELECT COUNT(*) FROM g LEFT JOIN h ON h.k = g.id AND h.k = fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|50",
+            "SELECT id, (SELECT SUM(v) FROM g RIGHT JOIN h ON h.k = g.id AND h.w > fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|110 ;; 7|110",
+            "SELECT id, (SELECT SUM(v) FROM g FULL JOIN h ON h.k = g.id AND h.w > fz.id) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|50",
+            "SELECT id, (SELECT SUM(v) FROM g JOIN h ON h.k = g.id LEFT JOIN h h2 ON h2.k = fz.id) FROM fz ORDER "
+            + "BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT 1 FROM g LEFT JOIN h ON h.k = g.id AND h.k = fz.id) FROM fz ORDER BY id");
         assertEquals("5:50|7:null", perRow("(SELECT SUM(v) FROM g LEFT JOIN h ON h.k = g.id WHERE g.id = fz.id)"));
     }
 
@@ -122,15 +126,22 @@ public class CorrelatedSubqueryOuterRowTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aDerivedTableReadingTheOuterRowBeyondAPlainFilterIsRefused() {
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(x) FROM (SELECT v + fz.id AS x FROM g))"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id + fz.id = 10))"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM (SELECT v FROM g WHERE fz.b))"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id = fz.id LIMIT 1))"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id = fz.id GROUP BY v))"));
-        assertEquals(UNSUPPORTED + "12", perRow("(SELECT MAX(v) FROM (SELECT DISTINCT v FROM g WHERE g.id = fz.id))"));
-        assertEquals(UNSUPPORTED + "12",
-            perRow("(SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id = fz.id UNION ALL SELECT 1))"));
+    public void aDerivedTableReadingTheOuterRowBeyondAPlainFilterIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(x) FROM (SELECT v + fz.id AS x FROM g)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id + fz.id = 10)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|60 ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM (SELECT v FROM g WHERE fz.b)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id = fz.id LIMIT 1)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id = fz.id GROUP BY v)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|null",
+            "SELECT id, (SELECT MAX(v) FROM (SELECT DISTINCT v FROM g WHERE g.id = fz.id)) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|50 ;; 7|1",
+            "SELECT id, (SELECT MAX(v) FROM (SELECT v FROM g WHERE g.id = fz.id UNION ALL SELECT 1)) FROM fz ORDER "
+            + "BY id");
     }
 
     @Test

@@ -207,7 +207,8 @@ public class CallArgumentConversionTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "VARCHAR[LOB] / 2024-01-02",
             "CALL sp_varchar('2024-01-02'::DATE)");
-        answer(
+        assertEngineAnswer(
+            "VARCHAR[LOB] / 2024-01-02 03:04:05.000",
             "CALL sp_varchar(TO_TIMESTAMP_NTZ('2024-01-02 03:04:05'))");
         assertAnswer(
             "VARCHAR[LOB] / 03:04:05",
@@ -298,11 +299,12 @@ public class CallArgumentConversionTest extends MeasuredCellsTestSupport {
             "Function SP_TIMESTAMP_NTZ successfully created.",
             "CREATE OR REPLACE PROCEDURE sp_timestamp_ntz(a TIMESTAMP_NTZ) RETURNS VARCHAR LANGUAGE SQL AS $$ "
                 + "BEGIN RETURN SYSTEM$TYPEOF(a) || ' / ' || NVL(a::VARCHAR, 'null'); END; $$");
-        answer(
+        assertEngineAnswer(
+            "TIMESTAMP_NTZ(9)[SB16] / 2024-01-31 10:11:12.000",
             "CALL sp_timestamp_ntz('2024-01-31 10:11:12')");
-        answer(
-            "CALL sp_timestamp_ntz('2024-01-31')");
-        answer(
+        assertEngineAnswer("TIMESTAMP_NTZ(9)[SB16] / 2024-01-31 00:00:00.000", "CALL sp_timestamp_ntz('2024-01-31')");
+        assertEngineAnswer(
+            "TIMESTAMP_NTZ(9)[SB16] / 2024-01-31 00:00:00.000",
             "CALL sp_timestamp_ntz('2024-01-31'::DATE)");
         assertAnswer(
             "REFUSED Timestamp 'x' is not recognized",
@@ -311,7 +313,8 @@ public class CallArgumentConversionTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: error line 0 at position -1 | Invalid argument types for function "
                 + "'SP_TIMESTAMP_NTZ': (NUMBER(10,0))",
             "CALL sp_timestamp_ntz(1706695872)");
-        answer(
+        assertEngineAnswer(
+            "TIMESTAMP_NTZ(9)[SB16] / 2024-01-31 10:11:12.000",
             "CALL sp_timestamp_ntz('2024-01-31 10:11:12 +02:00')");
         assertAnswer(
             "Function SP_VARIANT successfully created.",
@@ -391,8 +394,7 @@ public class CallArgumentConversionTest extends MeasuredCellsTestSupport {
             "Function SP_BINARY successfully created.",
             "CREATE OR REPLACE PROCEDURE sp_binary(a BINARY) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "
                 + "SYSTEM$TYPEOF(a) || ' / ' || NVL(a::VARCHAR, 'null'); END; $$");
-        answer(
-            "CALL sp_binary(TO_BINARY('ABCD'))");
+        assertEngineAnswer("BINARY(67108864)[LOB] / ABCD", "CALL sp_binary(TO_BINARY('ABCD'))");
         assertAnswer(
             "REFUSED SQL compilation error: error line 0 at position -1 | Invalid argument types for function "
                 + "'SP_BINARY': (VARCHAR(4))",
@@ -663,8 +665,7 @@ public class CallArgumentConversionTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED Numeric value '1,000' is not recognized",
             "CALL sn('1,000')");
-        answer(
-            "CALL sn('0x10')");
+        assertEngineAnswer("REFUSED Numeric value '0x10' is not recognized", "CALL sn('0x10')");
         assertAnswer(
             "Function SF successfully created.",
             "CREATE OR REPLACE PROCEDURE sf(a FLOAT) RETURNS VARCHAR LANGUAGE SQL AS $$ BEGIN RETURN "

@@ -122,21 +122,14 @@ final class DerivedRelationPins {
     }
 
     /**
-     * Whether a column of a query whose columns a list renames holds one value on every row. The name is read as the
-     * query's own column of that name where it has one, and as the column at the place the list gives it otherwise:
-     * over {@code (SELECT 2 sid, n o FROM g) s (o, sid)}, {@code s.sid} reads the 2 (live-verified).
+     * Whether a column of a query whose columns a list renames holds one value on every row. The statement names it by
+     * the list, a reference by the query's own name reading so by then (see {@link AliasListReferences}).
      *
-     * @param query  the query
-     * @param column the column's name as the list gives it
-     * @param index  the column's place in the list, from 0
+     * @param query the query
+     * @param index the column's place in the list, from 0
      * @return true where the statistics pin it
      */
-    boolean pinsRenamedColumn(final FrostlakeParser.SelectStatementContext query, final String column,
-                              final int index) {
-        final FrostlakeParser.SelectClauseContext first = query.selectOperand(0).selectClause();
-        if (first != null && labelIndex(first, column) >= 0) {
-            return pinsColumn(query, column);
-        }
+    boolean pinsRenamedColumn(final FrostlakeParser.SelectStatementContext query, final int index) {
         return queryValueAt(query, index, 0) != VARYING;
     }
 
@@ -228,8 +221,12 @@ final class DerivedRelationPins {
         if (source.selectStatement() != null) {
             return queryValue(source.selectStatement(), column, depth + 1);
         }
-        if (source.tableQualifiedName() == null || source.timeTravelClause() != null) {
+        if (source.tableQualifiedName() == null || source.timeTravelClause() != null && !outerNames) {
             return VARYING;
+        }
+        if (source.timeTravelClause() != null) {
+            // The rows of the point read are what the statistics are drawn from (live-verified for a MERGE's source).
+            return tableValue(executor.statisticsTable(source), column);
         }
         final String[] parts = ParseTreeText.qualifiedNameParts(source.tableQualifiedName());
         final FrostlakeParser.CteDefinitionContext cte = parts.length == 1 ? cteNamed(item, parts[0]) : null;
@@ -241,8 +238,12 @@ final class DerivedRelationPins {
         if (view != null) {
             return queryValue(view, column, depth + 1);
         }
-        final Table table = catalogTable(ParseTreeText.getQualifiedName(source.tableQualifiedName()));
-        if (table == null || !table.hasColumn(column)) {
+        return tableValue(catalogTable(ParseTreeText.getQualifiedName(source.tableQualifiedName())), column);
+    }
+
+    /** The one value a table's column holds, or what {@link #sourceValue} answers without one. */
+    private Object tableValue(final Table table, final String column) {
+        if (table == null || !table.isCatalogResident() || !table.hasColumn(column)) {
             return VARYING;
         }
         final String declared = table.getColumn(column).getName();
@@ -265,7 +266,7 @@ final class DerivedRelationPins {
     FrostlakeParser.SelectStatementContext viewBody(final String written) {
         try {
             final View view = executor.getCatalog().resolveView(written);
-            if (view == null || view.getDefinition() == null
+            if (view == null || view.getDefinition() == null || executor.readsThroughPolicies(view)
                     || view.getColumnNames() != null && !view.getColumnNames().isEmpty()) {
                 return null;
             }

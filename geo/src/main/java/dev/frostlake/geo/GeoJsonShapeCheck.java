@@ -178,7 +178,7 @@ final class GeoJsonShapeCheck {
     }
 
     /** The name the reader gives a JSON value's type: a number written without an exponent is FIXED. */
-    private static String typeName(final JsonNode value) {
+    static String typeName(final JsonNode value) {
         if (value.isNull()) {
             return "NULL_VALUE";
         }

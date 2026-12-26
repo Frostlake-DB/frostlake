@@ -136,6 +136,7 @@ public class QuantifiedComparisonTest extends BaseDatabaseTest {
 
         // Should return all employees (all departments exist in departments table)
         assertEquals(5, result.getRows().size());
+        assertEquals("Alice ;; Bob ;; Charlie ;; Diana ;; Eve", rowsInAnyOrder(result));
     }
 
     @Test
@@ -149,6 +150,7 @@ public class QuantifiedComparisonTest extends BaseDatabaseTest {
 
         // Empty subquery for ALL returns true for all rows
         assertEquals(5, result.getRows().size());
+        assertEquals("Alice ;; Bob ;; Charlie ;; Diana ;; Eve", rowsInAnyOrder(result));
     }
 
     @Test

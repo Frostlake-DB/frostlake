@@ -27,11 +27,13 @@ import dev.frostlake.metastore.model.Schema;
 import dev.frostlake.parser.ClassNameWords;
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.parser.UnmodelledKindWords;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.ResultSetColumn;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.StringType;
 
+import java.math.BigInteger;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -92,6 +94,9 @@ final class ClassListing {
      * @return its listing
      */
     ResultSet show(final FrostlakeParser.ShowClassStatementContext ctx) {
+        if (listsListings(ctx.className())) {
+            return new ListingCommandHandler(catalog, queryExecutor).show(ctx);
+        }
         requireShape(ctx);
         final ClassListingKind kind = kindOf(ctx.className());
         if (kind == ClassListingKind.INSTANCES) {
@@ -147,6 +152,11 @@ final class ClassListing {
             throw new RuntimeException("Unsupported feature 'SHOW "
                 + (kind == ClassListingKind.DATASETS ? "DATASETS" : "CLASSS") + " ... WITH PRIVILEGES <>'.");
         }
+    }
+
+    /** Whether the statement is SHOW LISTINGS, the word alone and unquoted. */
+    private static boolean listsListings(final FrostlakeParser.ClassNameContext name) {
+        return name.getStart() == name.getStop() && UnmodelledKindWords.is(name.getStart(), "LISTINGS");
     }
 
     /** What the statement lists: by its word when the word, alone and unquoted, is DATASETS or CLASSES. */
@@ -253,7 +263,8 @@ final class ClassListing {
         }
         final FrostlakeParser.ShowTailContext tail = ctx.showTail();
         if (tail != null && tail.LIMIT() != null && tail.INTEGER_LITERAL() != null) {
-            final int limit = Integer.parseInt(tail.INTEGER_LITERAL().getText());
+            final int limit = new BigInteger(tail.INTEGER_LITERAL().getText()).min(
+                BigInteger.valueOf(Integer.MAX_VALUE)).intValue();
             if (listed.size() > limit) {
                 Collections.sort(listed, new Comparator<BuiltInClass>() {
                     @Override

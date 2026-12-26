@@ -18,6 +18,8 @@ package dev.frostlake.executor;
 
 import dev.frostlake.parser.FrostlakeLexer;
 import dev.frostlake.parser.FrostlakeParser;
+import dev.frostlake.security.AbortableSession;
+import dev.frostlake.security.SecurityManager;
 import dev.frostlake.security.SessionDirectory;
 
 import org.antlr.v4.runtime.Token;
@@ -48,8 +50,11 @@ public final class RequestSessionAborts {
      * @param sql        the request's text
      * @param ownSession the number of the session the request runs in
      * @param directory  the engine's abortable sessions
+     * @param security   what decides which sessions the request's session may end, that session bound to this thread;
+     *                   one it may not is refused by the call in its turn
      */
-    public static void carryOut(final String sql, final long ownSession, final SessionDirectory directory) {
+    public static void carryOut(final String sql, final long ownSession, final SessionDirectory directory,
+                                final SecurityManager security) {
         final FrostlakeParser.SqlScriptContext script;
         try {
             script = QueryExecutor.parsedScriptQuietly(sql);
@@ -66,7 +71,9 @@ public final class RequestSessionAborts {
             }
         }
         for (final Long number : named) {
-            if (number.longValue() != ownSession) {
+            final AbortableSession session = directory.find(number.longValue());
+            if (number.longValue() != ownSession && session != null
+                    && security.mayEndSessionOf(session.getSignedInUser())) {
                 directory.abort(number.longValue());
             }
         }

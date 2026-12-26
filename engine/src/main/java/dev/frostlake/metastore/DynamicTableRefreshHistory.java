@@ -20,8 +20,10 @@ import dev.frostlake.metastore.model.DynamicTableRefreshRecord;
 
 import java.time.Duration;
 import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.locks.LockSupport;
 
 /**
  * The refreshes of the account's dynamic tables, oldest first, each under the name its table held when it ran
@@ -39,6 +41,8 @@ public final class DynamicTableRefreshHistory {
     public static final Duration KEPT_FOR = Duration.ofDays(7);
 
     private final List<DynamicTableRefreshRecord> records = new ArrayList<DynamicTableRefreshRecord>();
+    /** The start handed out last (see {@link #startOfNext}), or null before any. */
+    private Instant lastStart;
 
     /** Record a refresh that ran; the ones kept longer than {@link #KEPT_FOR} go. */
     public synchronized void add(final DynamicTableRefreshRecord record) {
@@ -47,6 +51,51 @@ public final class DynamicTableRefreshHistory {
         while (records.size() > KEPT || records.get(0).getStart().isBefore(kept)) {
             records.remove(0);
         }
+    }
+
+    /**
+     * The moment a refresh beginning now starts at: never in the millisecond of the last recorded refresh's start,
+     * so a listing ordered by start time tells the refreshes in the order they ran. A refresh that begins before the
+     * clock has left that millisecond waits out the rest of it, so no start lies ahead of the clock and a history
+     * read right after lists it.
+     *
+     * @param now the clock's reading
+     * @return the start of the refresh
+     */
+    public synchronized Instant startOfNext(final Instant now) {
+        // The start handed out last counts as a recorded one does: a refresh that computes with the engine let go
+        // is recorded when it is published, after refreshes that began later.
+        Instant last = lastStart;
+        if (!records.isEmpty()) {
+            final Instant recorded = records.get(records.size() - 1).getStart();
+            last = last == null || recorded.isAfter(last) ? recorded : last;
+        }
+        Instant reading = now;
+        if (last != null) {
+            final Instant floor = last.truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
+            while (reading.isBefore(floor)) {
+                LockSupport.parkNanos(Duration.between(reading, floor).toNanos());
+                reading = Instant.now();
+            }
+        }
+        lastStart = reading;
+        return reading;
+    }
+
+    /**
+     * The moment a refresh starts at that a replay of the write-ahead log runs again with the statement that ran it: the
+     * statement's own instant, or past the last recorded refresh's start where that is not before it. The history
+     * then lists it among the refreshes the log brings back as it listed it when it first ran.
+     *
+     * @param statement the instant the replayed statement first ran at
+     * @return the start of the refresh
+     */
+    public synchronized Instant startOfReplayed(final Instant statement) {
+        if (records.isEmpty()) {
+            return statement;
+        }
+        final Instant floor = records.get(records.size() - 1).getStart().truncatedTo(ChronoUnit.MILLIS).plusMillis(1);
+        return statement.isBefore(floor) ? floor : statement;
     }
 
     /**

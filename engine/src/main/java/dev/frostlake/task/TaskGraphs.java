@@ -71,7 +71,7 @@ public final class TaskGraphs {
     /** Whether {@code child} names {@code parent} among its predecessors. */
     public static boolean isChildOf(final Task child, final Task parent) {
         for (final String predecessor : child.getPredecessors()) {
-            if (QualifiedName.parse(predecessor).last().equalsIgnoreCase(parent.getName())) {
+            if (QualifiedName.parse(predecessor).last().equals(parent.getName())) {
                 return true;
             }
         }
@@ -122,7 +122,7 @@ public final class TaskGraphs {
             final Task member = frontier.get(i);
             final List<String> above = new ArrayList<>(member.getPredecessors());
             if (member.isFinalizer() && member.getFinalizedRootTask() != null) {
-                above.add(member.getFinalizedRootTask());
+                above.add(QualifiedName.join(member.getFinalizedRootTask()));
             }
             if (above.isEmpty() && !roots.contains(member)) {
                 roots.add(member);
@@ -145,7 +145,7 @@ public final class TaskGraphs {
     /** The finalizer task attached to a root task, or null. */
     public static Task finalizerOf(final Schema schema, final Task root) {
         for (final Task candidate : schema.getTasks()) {
-            if (candidate.isFinalizer() && candidate.getFinalizedRootTask().equalsIgnoreCase(root.getName())) {
+            if (candidate.isFinalizer() && root.getName().equals(candidate.getFinalizedRootTask())) {
                 return candidate;
             }
         }

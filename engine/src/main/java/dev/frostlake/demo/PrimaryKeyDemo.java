@@ -155,7 +155,7 @@ public class PrimaryKeyDemo extends AbstractDemo {
         final Table table = schema.getTable("employees");
 
         System.out.println("\nPrimary Key Analysis:");
-        System.out.println("  Total columns: " + table.getColumns().size());
+        System.out.println("  Total columns: " + table.columnCount());
         System.out.println("  Primary key columns: " + table.getPrimaryKeys());
 
         System.out.println("\n  Column Details:");

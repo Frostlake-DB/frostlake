@@ -37,6 +37,11 @@ public class TryToDate extends BuiltInFunction {
         }
         if (args.size() >= 2 && args.get(1) == null) return null;
         final String format = args.size() >= 2 ? args.get(1).toString() : null;
+        if (!SharedFunctionHelpers.isExplicitFormat(format) && args.get(0) instanceof String
+                && SharedFunctionHelpers.isUnreadableDateText((String) args.get(0))) {
+            // A text no reading takes: NULL, without the refusal being raised to be caught for each such row.
+            return null;
+        }
         try {
             return SharedFunctionHelpers.parseDateWithFormat(args.get(0), format);
         } catch (final Exception e) {

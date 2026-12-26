@@ -17,10 +17,12 @@
 package dev.frostlake.executor.commands;
 
 import dev.frostlake.executor.ParseTreeText;
+import dev.frostlake.executor.QueryExecutor;
 import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.PrivacyPolicy;
+import dev.frostlake.metastore.model.Privilege;
 import dev.frostlake.metastore.model.StorageLifecyclePolicy;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
@@ -42,7 +44,8 @@ import java.util.Locale;
  * kinds of type, and is dropped alone: {@code Successfully detached storage lifecycle policy 'DB.S.P' from the
  * table.}, or {@code No storage lifecycle policy attached.}. The policy is looked up first, then the columns, then a
  * second policy of the kind is refused: {@code Object T already has a PRIVACY_POLICY. Only one PRIVACY_POLICY is
- * allowed at a time.}
+ * allowed at a time.} A privacy policy is set or dropped by a session that may apply it: one holding APPLY on
+ * the policy or its ownership, or an account administrator.
  *
  * <p>A column a storage lifecycle policy reads cannot be dropped while it is attached, and a renamed one is read by
  * its new name.
@@ -53,9 +56,11 @@ final class PrivacyLifecycleAttachments {
     private static final String STORAGE_NOUN = "Storage lifecycle policy";
 
     private final Catalog catalog;
+    private final QueryExecutor queryExecutor;
 
-    PrivacyLifecycleAttachments(final Catalog catalog) {
+    PrivacyLifecycleAttachments(final Catalog catalog, final QueryExecutor queryExecutor) {
         this.catalog = catalog;
+        this.queryExecutor = queryExecutor;
     }
 
     /**
@@ -117,11 +122,15 @@ final class PrivacyLifecycleAttachments {
      * @param table the table altered
      * @return the sentence the statement answers
      */
-    static String detachStorage(final Table table) {
+    String detachStorage(final Table table) {
         if (!table.hasStorageLifecyclePolicy()) {
             return "No storage lifecycle policy attached.";
         }
         final String name = table.getStorageLifecyclePolicyName();
+        final StorageLifecyclePolicy policy = catalog.findStorageLifecyclePolicy(name);
+        if (policy != null) {
+            requireApplyStorage(name, policy);
+        }
         table.setStorageLifecyclePolicyName(null);
         table.setStorageLifecycleColumns(null);
         return "Successfully detached storage lifecycle policy '" + name + "' from the table.";
@@ -163,6 +172,7 @@ final class PrivacyLifecycleAttachments {
             throw new RuntimeException(SqlCompilationError.doesNotExist(STORAGE_NOUN,
                 catalog.qualifiedExactName(written)));
         }
+        requireApplyStorage(catalog.qualifiedExactName(written), policy);
         final List<String> columns = new ArrayList<>();
         for (final FrostlakeParser.IdentifierContext id : named) {
             columns.add(column(table, id, creating));
@@ -189,12 +199,25 @@ final class PrivacyLifecycleAttachments {
         table.setStorageLifecycleColumns(columns);
     }
 
+    /**
+     * Adding a storage lifecycle policy to a table, or dropping it, takes APPLY on the policy or the account's APPLY
+     * STORAGE LIFECYCLE POLICY (documented).
+     */
+    private void requireApplyStorage(final String fullName, final StorageLifecyclePolicy policy) {
+        ApplyPrivileges.require(queryExecutor, Privilege.APPLY_STORAGE_LIFECYCLE_POLICY, "STORAGE_LIFECYCLE_POLICY",
+            fullName, policy.getOwner());
+    }
+
     private PrivacyPolicy requirePrivacyPolicy(final String written) {
         final PrivacyPolicy policy = catalog.findPrivacyPolicy(written);
         if (policy == null) {
             throw new RuntimeException(SqlCompilationError.doesNotExist(PRIVACY_NOUN,
                 catalog.qualifiedExactName(written)));
         }
+        // Setting or dropping the policy takes APPLY on the policy, as the other policies of a schema do, unless an
+        // account administrator does it; one the session holds nothing on is not there.
+        ApplyPrivileges.require(queryExecutor, Privilege.APPLY_PRIVACY_POLICY, "PRIVACY_POLICY",
+            catalog.qualifiedExactName(written), policy.getOwner());
         return policy;
     }
 

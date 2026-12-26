@@ -157,6 +157,57 @@ public class BackupPolicyCodeBundleTest extends MeasuredCellsTestSupport {
     }
 
     @Test
+    public void backupPolicyTags() {
+        engine.execute("CREATE TAG CC ALLOWED_VALUES 'red', 'blue'");
+        engine.execute("CREATE TAG OWN");
+        assertEngineAnswer("Backup policy T1 successfully created.",
+            "CREATE BACKUP POLICY T1 WITH TAG (CC = 'red', OWN = 'me') EXPIRE_AFTER_DAYS = 1");
+        assertEngineAnswer("red|me", "SELECT SYSTEM$GET_TAG('CC', 'T1', 'BACKUP POLICY'), "
+            + "SYSTEM$GET_TAG('OWN', 'T1', 'BACKUP_POLICY')");
+        assertEngineAnswer("Statement executed successfully.", "ALTER BACKUP POLICY T1 SET TAG CC = 'blue'");
+        assertEngineAnswer("Statement executed successfully.", "ALTER BACKUP POLICY T1 UNSET TAG OWN");
+        assertEngineAnswer("CC|blue|T1|MANUAL", "SELECT TAG_NAME, TAG_VALUE, OBJECT_NAME, APPLY_METHOD FROM "
+            + "TABLE(INFORMATION_SCHEMA.TAG_REFERENCES('T1', 'BACKUP POLICY'))");
+        assertEngineAnswer("CC|blue", "SELECT TAG_NAME, TAG_VALUE FROM "
+            + "TABLE(INFORMATION_SCHEMA.TAG_REFERENCES('T1', 'SNAPSHOT POLICY'))");
+        assertEngineAnswer("Statement executed successfully.", "ALTER BACKUP POLICY T1 RENAME TO T2");
+        assertEngineAnswer("blue", "SELECT SYSTEM$GET_TAG('CC', 'T2', 'BACKUP POLICY')");
+        assertEngineAnswer("Backup policy T3 successfully created.",
+            "CREATE BACKUP POLICY T3 TAG (OWN = 'x') SCHEDULE = '1 HOUR' COMMENT = 'c'");
+        assertEngineAnswer("Backup policy T3 successfully created.",
+            "CREATE OR REPLACE BACKUP POLICY T3 SCHEDULE = '1 HOUR'");
+        assertEngineAnswer("null", "SELECT SYSTEM$GET_TAG('OWN', 'T3', 'BACKUP POLICY')");
+        // A tag another object may not take is refused before anything is made or changed.
+        assertEngineAnswer("REFUSED SQL compilation error: | Tag 'NOSUCH' does not exist or not authorized. "
+            + "Your primary role <ROLE> must have at least one privilege granted on TAG NOSUCH.",
+            "ALTER BACKUP POLICY T3 SET TAG NOSUCH = 'v'");
+        assertEngineAnswer("REFUSED SQL compilation error: | Tag 'NOSUCH' does not exist or not authorized. "
+            + "Your primary role <ROLE> must have at least one privilege granted on TAG NOSUCH.",
+            "CREATE BACKUP POLICY T4 WITH TAG (NOSUCH = 'v') EXPIRE_AFTER_DAYS = 1");
+        assertEngineAnswer("0", "SHOW BACKUP POLICIES LIKE 'T4' ->> SELECT COUNT(*) FROM $1");
+        assertEngineAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 46 unexpected 'WITH'.",
+            "CREATE BACKUP POLICY T5 EXPIRE_AFTER_DAYS = 1 WITH TAG (OWN = 'v')");
+    }
+
+    @Test
+    public void aDroppedRolesPoliciesAndBundlesPassOn() {
+        engine.execute("CREATE STAGE ISTG");
+        engine.execute("CREATE ROLE KEEPER");
+        engine.execute("GRANT ROLE KEEPER TO ROLE SYSADMIN");
+        engine.execute("GRANT ALL ON DATABASE TEST_DB TO ROLE KEEPER");
+        engine.execute("GRANT ALL ON SCHEMA TEST_DB.TEST_SCHEMA TO ROLE KEEPER");
+        engine.execute("GRANT READ ON STAGE ISTG TO ROLE KEEPER");
+        engine.execute("USE ROLE KEEPER");
+        engine.execute("CREATE BACKUP POLICY OWNED EXPIRE_AFTER_DAYS = 1");
+        engine.execute("CREATE CODE BUNDLE OWNEDB FROM '@ISTG/x'");
+        engine.execute("USE ROLE ACCOUNTADMIN");
+        assertEngineAnswer("KEEPER", "SHOW BACKUP POLICIES LIKE 'OWNED' ->> SELECT \"owner\" FROM $1");
+        engine.execute("DROP ROLE KEEPER");
+        assertEngineAnswer("ACCOUNTADMIN", "SHOW BACKUP POLICIES LIKE 'OWNED' ->> SELECT \"owner\" FROM $1");
+        assertEngineAnswer("ACCOUNTADMIN", "SHOW CODE BUNDLES LIKE 'OWNEDB' ->> SELECT \"owner_role\" FROM $1");
+    }
+
+    @Test
     public void codeBundleLifecycle() {
         engine.execute("CREATE STAGE ISTG");
         assertCells(new String[][] {

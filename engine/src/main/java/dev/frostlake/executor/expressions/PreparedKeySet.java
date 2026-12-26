@@ -17,6 +17,7 @@
 package dev.frostlake.executor.expressions;
 
 import dev.frostlake.executor.DeferredFault;
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.storage.Row;
 
 import java.util.ArrayList;
@@ -47,6 +48,7 @@ public final class PreparedKeySet {
      * @return the keys
      */
     public static PreparedKeySet build(final List<Row> rows, final int width) {
+        QueryMemory.keepEntries(rows.size());
         final PreparedKeySet set = new PreparedKeySet(width);
         for (final Row row : rows) {
             final List<Object> key = keyOf(row, width);

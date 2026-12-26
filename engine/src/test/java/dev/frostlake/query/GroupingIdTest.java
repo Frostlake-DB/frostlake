@@ -17,6 +17,7 @@
 package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.functions.StatementAnswers;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
@@ -83,8 +84,30 @@ public class GroupingIdTest extends BaseDatabaseTest {
         final ResultSet rs = engine.executeQuery(
             "SELECT GROUPING(region, product) AS g, GROUPING_ID(region, product) AS gid FROM sales "
             + "GROUP BY ROLLUP(region, product)");
+        assertEquals("0|0 ;; 0|0 ;; 0|0 ;; 1|1 ;; 1|1 ;; 3|3", rowsInAnyOrder(rs));
         for (final Row r : rs.getRows()) {
             assertEquals(((Number) r.getValue(0)).longValue(), ((Number) r.getValue(1)).longValue());
         }
+    }
+
+    /** The function names at least one grouping expression, and belongs to a grouped query. */
+    @Test
+    public void aCallWithoutAnExpressionOrAGroupingIsRefused() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [GROUPING_ID()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT GROUPING_ID()"));
+        assertEquals(
+            "SQL compilation error:\n"
+                + "GROUPING function without a GROUP BY.",
+            StatementAnswers.refusalOf(engine, "SELECT GROUPING_ID(1)"));
+    }
+
+    /** A NULL the data holds counts as grouped by: only a column a rollup left out sets its bit. */
+    @Test
+    public void aNullOfTheDataIsNoRolledUpColumn() {
+        assertEquals(
+            "[0,1,3]",
+            StatementAnswers.firstRowOf(engine, "SELECT LISTAGG(g, ',') WITHIN GROUP (ORDER BY g) FROM (SELECT GROUPING_ID(a, b) AS g FROM (SELECT 1 a, NULL::INT b) GROUP BY ROLLUP(a, b))").toString());
     }
 }

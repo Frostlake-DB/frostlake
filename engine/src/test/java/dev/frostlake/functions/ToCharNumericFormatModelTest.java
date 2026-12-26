@@ -179,4 +179,17 @@ public class ToCharNumericFormatModelTest extends BaseDatabaseTest {
         assertEquals("Bad output format model '9+' for FIXED: invalid character in the format string: '+'",
             refusal("9+"));
     }
+
+    /** A mantissa that rounds up to the next power of ten moves the exponent instead of overflowing its digits. */
+    @Test
+    public void aMantissaRoundedUpToTheNextPowerMovesTheExponent() {
+        assertEquals("[ 1.0E+01]", printed("9.96", "0.0EEEE"));
+        assertEquals("[-1.0E+01]", printed("-9.96", "0.0EEEE"));
+        assertEquals("[ 1E+02]", printed("99.6", "0EEEE"));
+        assertEquals("[ 1.0E-01]", printed("0.0996", "0.0EEEE"));
+        assertEquals("[ 10.0E+02]", printed("999.5", "00.0EEEE"));
+        assertEquals("[ 1. E+01]", printed("9.96", "9.9EEEE"));
+        // Below the rounding edge the exponent stays.
+        assertEquals("[ 9.9E+00]", printed("9.94", "0.0EEEE"));
+    }
 }

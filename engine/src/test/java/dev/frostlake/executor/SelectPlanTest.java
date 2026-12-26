@@ -244,14 +244,14 @@ public class SelectPlanTest extends BaseDatabaseTest {
 
     @Test
     public void aMergeRunsItsClausesAsStages() {
-        assertEquals("TARGET -> MERGE MATCH -> MERGE CHECK -> WHEN MATCHED -> WHEN NOT MATCHED",
+        assertEquals("TARGET -> MERGE TARGET -> MERGE MATCH -> MERGE CHECK -> WHEN MATCHED -> WHEN NOT MATCHED",
             dmlShape("MERGE INTO t USING u ON t.a = u.a"
                 + " WHEN MATCHED THEN UPDATE SET b = 'm'"
                 + " WHEN NOT MATCHED THEN INSERT (a, b) VALUES (u.a, 'n')"));
         assertEquals("m", cell("SELECT b FROM t WHERE a = 1"));
         assertEquals(3, engine.executeQuery("SELECT a FROM t").getRowCount());
         // The check stage stands whenever a WHEN MATCHED clause does; a DELETE-only merge has nothing to refuse.
-        assertEquals("TARGET -> MERGE MATCH -> MERGE CHECK -> WHEN MATCHED -> WHEN NOT MATCHED",
+        assertEquals("TARGET -> MERGE TARGET -> MERGE MATCH -> MERGE CHECK -> WHEN MATCHED -> WHEN NOT MATCHED",
             dmlShape("MERGE INTO t USING u ON t.a = u.a WHEN MATCHED THEN DELETE"));
         assertEquals(1, engine.executeQuery("SELECT a FROM t").getRowCount());
     }

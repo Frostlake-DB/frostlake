@@ -6,7 +6,7 @@
     {"name": "insert-writes-the-declared-default", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dm (a INT DEFAULT 9, b INT, c INT NOT NULL, s VARCHAR(5) DEFAULT 'x')"},
       {"sql": "INSERT INTO dm (a, b, c, s) VALUES (DEFAULT, DEFAULT, 1, DEFAULT)"},
-      {"sql": "SELECT a, b, c, s FROM dm", "expect": {"rows": [["9", "NULL", "1", "x"]]}}
+      {"sql": "SELECT a, b, c, s FROM dm", "expect": {"rows": [["9", null, "1", "x"]]}}
     ]},
     {"name": "a-not-null-column-refuses-the-null", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dm (a INT DEFAULT 9, b INT, c INT NOT NULL, s VARCHAR(5) DEFAULT 'x')"},
@@ -18,14 +18,14 @@
       {"sql": "INSERT INTO dm VALUES (DEFAULT, 5, 6, 'z')"},
       {"sql": "INSERT INTO dm (a, b, c, s) VALUES (DEFAULT, 1, 7, 'p'), (2, DEFAULT, 8, 'q')"},
       {"sql": "SELECT a, b, c, s FROM dm ORDER BY c",
-       "expect": {"rows": [["9", "5", "6", "z"], ["9", "1", "7", "p"], ["2", "NULL", "8", "q"]], "ordered": true}}
+       "expect": {"rows": [["9", "5", "6", "z"], ["9", "1", "7", "p"], ["2", null, "8", "q"]], "ordered": true}}
     ]},
     {"name": "update-takes-it-too", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dm (a INT DEFAULT 9, b INT, c INT NOT NULL, s VARCHAR(5) DEFAULT 'x')"},
       {"sql": "INSERT INTO dm VALUES (1, 2, 6, 'z')"},
       {"sql": "UPDATE dm SET a = DEFAULT WHERE c = 6"},
       {"sql": "UPDATE dm SET b = DEFAULT WHERE c = 6"},
-      {"sql": "SELECT a, b, c, s FROM dm WHERE c = 6", "expect": {"rows": [["9", "NULL", "6", "z"]]}}
+      {"sql": "SELECT a, b, c, s FROM dm WHERE c = 6", "expect": {"rows": [["9", null, "6", "z"]]}}
     ]},
     {"name": "an-autoincrement-column-takes-its-next-value", "steps": [
       {"sql": "CREATE OR REPLACE TABLE dmi (id INT AUTOINCREMENT, v INT DEFAULT 4)"},

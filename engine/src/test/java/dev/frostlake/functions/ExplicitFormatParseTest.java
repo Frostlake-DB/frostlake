@@ -347,4 +347,15 @@ public class ExplicitFormatParseTest extends BaseDatabaseTest {
         assertEquals("SQL compilation error:\ninvalid type [TO_DATE(20200115, 'YYYYMMDD')] for parameter 'TO_DATE'",
             refusal("SELECT TO_DATE(20200115, 'YYYYMMDD')"));
     }
+
+    /** A day of the month as the whole model reads a day or is refused as any model is. */
+    @Test
+    public void aModelOfADayAloneThatReadsNothing() {
+        assertEquals(cantParse("x", "date", "D"), refusal("SELECT TO_DATE('x', 'D')"));
+        assertEquals(cantParse("x", "timestamp", "D"), refusal("SELECT TO_TIMESTAMP('x', 'D')"));
+        assertEquals(cantParse("40", "date", "D"), refusal("SELECT TO_DATE('40', 'D')"));
+        assertEquals(cantParse("", "date", "D"), refusal("SELECT TO_DATE('', 'D')"));
+        assertNull(text("SELECT TRY_TO_DATE('x', 'D')"));
+        assertEquals("1970-01-07", text("SELECT TO_DATE('7', 'D')"));
+    }
 }

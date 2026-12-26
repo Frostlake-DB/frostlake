@@ -21,6 +21,7 @@ import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.metastore.QueryHistoryTracker;
+import dev.frostlake.metastore.StreamSources;
 import dev.frostlake.metastore.model.Account;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.metastore.model.DynamicTable;
@@ -49,7 +50,6 @@ import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.values.VariantJsonFormat;
 import java.time.Instant;
-import java.time.LocalDateTime;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
@@ -84,7 +84,7 @@ final class ShowSessionExecutor {
      * fixed moment rather than the engine's start time — a SHOW that answered a different created_on
      * on every run would be worse than one that answers a stable placeholder.
      */
-    private static final LocalDateTime ACCOUNT_CREATED_ON = LocalDateTime.of(2020, 1, 1, 0, 0, 0);
+    private static final Instant ACCOUNT_CREATED_ON = Instant.parse("2020-01-01T00:00:00Z");
 
     /** The parameters a task carries that an alert does not: the task's own (see {@link #showParametersInTask}). */
     private static final Set<String> TASK_ONLY = new HashSet<>(Arrays.asList("SERVERLESS_TASK_MAX_STATEMENT_SIZE",
@@ -406,11 +406,12 @@ final class ShowSessionExecutor {
         if (warehouse == null) {
             throw new RuntimeException(SqlCompilationError.doesNotExist("Warehouse", warehouseName));
         }
-        // ENABLE_USE_STABLE_PATH and FALLBACK_WAREHOUSE are listed at their defaults; a warehouse sets neither here.
+        // ENABLE_USE_STABLE_PATH is listed as the system sets it, FALLBACK_WAREHOUSE at its default unless an
+        // interactive warehouse names one.
         final Object[][] params = {
-            {"ENABLE_USE_STABLE_PATH", "false", "false", "BOOLEAN", "Add support for stable path"},
-            {"FALLBACK_WAREHOUSE", "", "", "STRING",
-                "If not null, the warehouse to use as a fallback for statements that timed out"},
+            {"ENABLE_USE_STABLE_PATH", "true", "true", "BOOLEAN", "Add support for stable path"},
+            {"FALLBACK_WAREHOUSE", warehouse.getFallbackWarehouse() == null ? "" : warehouse.getFallbackWarehouse(),
+                "", "STRING", "If not null, the warehouse to use as a fallback for statements that timed out"},
             {"MAX_CONCURRENCY_LEVEL", String.valueOf(warehouse.getMaxConcurrencyLevel()), "8", "NUMBER",
                 "Maximum number of SQL statements a warehouse cluster can execute concurrently "
                     + "before queuing them. Small SQL statements count as a fraction of 1."},
@@ -430,15 +431,17 @@ final class ShowSessionExecutor {
             if (!matchesParameterFilter(key, likePattern)) {
                 continue;
             }
-            rows.add(new Row(Arrays.asList(key, param[1], param[2],
-                warehouse.isParameterSetOnWarehouse(key) ? "WAREHOUSE" : "", param[4], param[3])));
+            final String level = warehouse.isParameterSetOnWarehouse(key)
+                    || "FALLBACK_WAREHOUSE".equals(key) && warehouse.getFallbackWarehouse() != null ? "WAREHOUSE"
+                : SystemParameters.value(key) != null ? "SYSTEM" : "";
+            rows.add(new Row(Arrays.asList(key, param[1], param[2], level, param[4], param[3])));
         }
         return new ResultSet(parameterColumns(), rows);
     }
 
     /**
      * SHOW PARAMETERS IN DATABASE: the parameters a database can set on itself, each with the value in force —
-     * the database's own (level {@code DATABASE}) or the account default (level empty).
+     * the database's own (level {@code DATABASE}), the account's (level {@code ACCOUNT}) or the default (level empty).
      */
     public ResultSet showParametersInDatabase(final String databaseName, final String likePattern) {
         final Database database = catalog.databaseExact(databaseName);
@@ -449,16 +452,14 @@ final class ShowSessionExecutor {
                 continue;
             }
             final String own = containerValue(key, database.getDataRetentionTimeInDays(), database.getParameters());
-            rows.add(new Row(Arrays.asList(key, own != null ? own : parameter.getDefaultValue(),
-                parameter.getDefaultValue(), own != null ? "DATABASE" : "", parameter.getDescription(),
-                parameter.getType())));
+            rows.add(own != null ? parameterRow(parameter, own, "DATABASE") : accountRow(parameter));
         }
         return new ResultSet(parameterColumns(), rows);
     }
 
     /**
      * SHOW PARAMETERS IN SCHEMA: the parameters a schema can set on itself, each with the value in force — the
-     * schema's own (level {@code SCHEMA}), its database's (level {@code DATABASE}) or the account default.
+     * schema's own (level {@code SCHEMA}), its database's (level {@code DATABASE}), the account's or the default.
      */
     public ResultSet showParametersInSchema(final String databaseName, final String schemaName,
                                             final String likePattern) {
@@ -476,12 +477,7 @@ final class ShowSessionExecutor {
                 value = containerValue(key, database.getDataRetentionTimeInDays(), database.getParameters());
                 level = "DATABASE";
             }
-            if (value == null) {
-                value = parameter.getDefaultValue();
-                level = "";
-            }
-            rows.add(new Row(Arrays.asList(key, value, parameter.getDefaultValue(), level,
-                parameter.getDescription(), parameter.getType())));
+            rows.add(value == null ? accountRow(parameter) : parameterRow(parameter, value, level));
         }
         return new ResultSet(parameterColumns(), rows);
     }
@@ -557,13 +553,13 @@ final class ShowSessionExecutor {
      * One parameter's row for a table or a dynamic table: its own value at the TABLE level, else its schema's, else
      * its database's, else the default.
      */
-    private static Row inheritedRow(final SessionParameterRow parameter, final String own, final Schema schema,
+    private Row inheritedRow(final SessionParameterRow parameter, final String own, final Schema schema,
                                     final Database database) {
         return inheritedRow(parameter, own, "TABLE", schema, database);
     }
 
     /** One parameter's row for an object of a schema, its own value told at the level given. */
-    private static Row inheritedRow(final SessionParameterRow parameter, final String own, final String ownLevel,
+    private Row inheritedRow(final SessionParameterRow parameter, final String own, final String ownLevel,
                                     final Schema schema, final Database database) {
         final String key = parameter.getName();
         String value = own;
@@ -576,12 +572,20 @@ final class ShowSessionExecutor {
             value = containerValue(key, database.getDataRetentionTimeInDays(), database.getParameters());
             level = "DATABASE";
         }
-        if (value == null) {
-            value = parameter.getDefaultValue();
-            level = "";
-        }
-        return new Row(Arrays.asList(key, value, parameter.getDefaultValue(), level, parameter.getDescription(),
-            parameter.getType()));
+        return value == null ? accountRow(parameter) : parameterRow(parameter, value, level);
+    }
+
+    /** The row of a parameter no object sets: what ALTER ACCOUNT set, at level ACCOUNT, or the default at none. */
+    private Row accountRow(final SessionParameterRow parameter) {
+        final String set = AccountParameters.value(catalog, parameter.getName());
+        return set != null ? parameterRow(parameter, set, "ACCOUNT")
+            : parameterRow(parameter, parameter.getDefaultValue(), "");
+    }
+
+    /** One parameter's row: the value in force and the level it comes from. */
+    private static Row parameterRow(final SessionParameterRow parameter, final String value, final String level) {
+        return new Row(Arrays.asList(parameter.getName(), value, parameter.getDefaultValue(), level,
+            parameter.getDescription(), parameter.getType()));
     }
 
     /** A dynamic table's own setting of a parameter, or null when it inherits it. */
@@ -612,7 +616,7 @@ final class ShowSessionExecutor {
         if ("DATA_METRIC_SCHEDULE".equals(key)) {
             return table.getDataMetricSchedule();
         }
-        return null;
+        return table.getIcebergMetadata() == null ? null : table.getIcebergMetadata().getParameters().get(key);
     }
 
     /** A container's own setting of a parameter, or null when it inherits it; the retention is kept apart. */
@@ -687,7 +691,7 @@ final class ShowSessionExecutor {
             identity.getRegion(),
             "ENTERPRISE",
             identity.getAccountUrl(),
-            ACCOUNT_CREATED_ON,
+            ShowResultHelpers.createdOn(ACCOUNT_CREATED_ON),
             ShowResultHelpers.text(null),
             identity.getAccountLocator(),
             identity.getAccountLocatorUrl(),
@@ -856,6 +860,24 @@ final class ShowSessionExecutor {
         return aside < 0 ? key : key.substring(0, aside);
     }
 
+    /**
+     * Whether a listing of transactions or locks reaches every user's: IN ACCOUNT does for a session with the
+     * ACCOUNTADMIN role, and "for all other roles" it lists what the listing without it does, the current user's in
+     * all of the user's sessions (documented).
+     */
+    private boolean listsEveryUser(final boolean inAccount) {
+        final SecurityManager securityManager = facade.getSecurityManager();
+        return securityManager == null || securityManager.getSessionContext() == null
+            || inAccount && securityManager.mayAdministerAccount();
+    }
+
+    /** Whether a transaction is the session's own user's. */
+    private boolean ofOwnUser(final Transaction txn) {
+        final SecurityManager securityManager = facade.getSecurityManager();
+        final String own = securityManager.getSessionContext().getDisplayUser();
+        return txn.getUser() == null || own == null || txn.getUser().equals(own);
+    }
+
     public ResultSet showLocks(final boolean inAccount) {
         final List<ResultSetColumn> columns = new ArrayList<>();
         if (inAccount) {
@@ -869,8 +891,14 @@ final class ShowSessionExecutor {
         columns.add(new ResultSetColumn("acquired_on", ShowResultHelpers.CREATED_ON));
         columns.add(new ResultSetColumn("query_id", StringType.VARCHAR));
         final List<Row> rows = new ArrayList<>();
+        final boolean everyUser = listsEveryUser(inAccount);
         for (final Transaction txn : transactionManager.getActiveTransactions()) {
-            if (txn.getState() != TransactionState.ACTIVE) {
+            // A statement of another session that computes beside this one writes its transaction as this reads.
+            if (txn.getState() != TransactionState.ACTIVE
+                    || txn.isComputedBeside() && txn != transactionManager.getCurrentTransaction()) {
+                continue;
+            }
+            if (!everyUser && !ofOwnUser(txn)) {
                 continue;
             }
             final String waitingFor = txn.getWaitingFor();
@@ -930,9 +958,10 @@ final class ShowSessionExecutor {
      * nothing), {@code state} is {@code running}, {@code scope} is 0, {@code name} is the
      * transaction's system-generated UUID, and {@code id} carries the start instant at nanosecond
      * scale — the sub-millisecond digits distinguish transactions that began in the same
-     * millisecond.
+     * millisecond. The current user's transactions are listed, and with IN ACCOUNT every user's for a session with
+     * the ACCOUNTADMIN role (documented).
      */
-    public ResultSet showTransactions(final String likePattern) {
+    public ResultSet showTransactions(final String likePattern, final boolean inAccount) {
         final List<ResultSetColumn> columns = Arrays.asList(
             new ResultSetColumn("id", NumericType.NUMBER),
             new ResultSetColumn("user", StringType.VARCHAR),
@@ -943,16 +972,22 @@ final class ShowSessionExecutor {
             new ResultSetColumn("scope", NumericType.NUMBER)
         );
         final List<Row> rows = new ArrayList<>();
+        final boolean everyUser = listsEveryUser(inAccount);
         for (final Transaction txn : transactionManager.getActiveTransactions()) {
-            if (txn.getState() != TransactionState.ACTIVE) {
+            // A statement of another session that computes beside this one writes its transaction as this reads.
+            if (txn.getState() != TransactionState.ACTIVE
+                    || txn.isComputedBeside() && txn != transactionManager.getCurrentTransaction()) {
                 continue;
             }
             if (likePattern != null && !ShowResultHelpers.matchesLike(txn.getName(), likePattern)) {
                 continue;
             }
+            if (!everyUser && !ofOwnUser(txn)) {
+                continue;
+            }
             rows.add(new Row(Arrays.asList(
                 transactionDisplayId(txn),
-                currentUserName(),
+                txn.getUser() != null ? txn.getUser() : currentUserName(),
                 sessionNumberOf(txn),
                 txn.getName(),
                 ShowResultHelpers.createdOn(Instant.ofEpochMilli(txn.getStartTime())),
@@ -1367,7 +1402,7 @@ final class ShowSessionExecutor {
 
     /** The database a scope schema belongs to — Schema itself carries no back-reference to its database. */
     private String databaseNameOf(final Schema schema) {
-        for (final Database db : catalog.getAllDatabases()) {
+        for (final Database db : catalog.readAllDatabases()) {
             for (final Schema candidate : db.getAllSchemas()) {
                 if (candidate == schema) {
                     return db.getName();
@@ -1380,15 +1415,7 @@ final class ShowSessionExecutor {
     /** The name of the PRIMARY KEY constraint a foreign key points at, or null when it cannot be resolved. */
     /** The referenced table's first primary-key column — the target of a bare {@code REFERENCES parent}. */
     private String firstPrimaryKeyColumn(final Schema schema, final String referencedTable) {
-        final String bare = QualifiedName.parse(referencedTable).last();
-        Table target = schema.hasTable(bare) ? schema.getTable(bare) : null;
-        if (target == null) {
-            try {
-                target = catalog.resolveTable(referencedTable);
-            } catch (final RuntimeException gone) {
-                return null;
-            }
-        }
+        final Table target = StreamSources.named(catalog, schema, referencedTable);
         if (target == null) {
             return null;
         }
@@ -1406,15 +1433,7 @@ final class ShowSessionExecutor {
      */
     private String referencedKeyName(final Schema schema, final String referencedTable,
                                      final List<String> referencedColumns) {
-        final String bare = QualifiedName.parse(referencedTable).last();
-        Table target = schema.hasTable(bare) ? schema.getTable(bare) : null;
-        if (target == null) {
-            try {
-                target = catalog.resolveTable(referencedTable);
-            } catch (final RuntimeException e) {
-                return null;   // the referenced table is gone or lives outside this catalog
-            }
-        }
+        final Table target = StreamSources.named(catalog, schema, referencedTable);
         return target != null ? target.referencedKeyName(referencedColumns) : null;
     }
 
@@ -1422,7 +1441,7 @@ final class ShowSessionExecutor {
     private List<Schema> schemasInScope(final String scopeKind, final String scopeName) {
         final List<Schema> schemas = new ArrayList<>();
         if ("ACCOUNT".equals(scopeKind)) {
-            for (final Database db : catalog.getAllDatabases()) {
+            for (final Database db : catalog.readAllDatabases()) {
                 schemas.addAll(db.getAllSchemas());
             }
         } else if ("DATABASE".equals(scopeKind)) {

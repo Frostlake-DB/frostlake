@@ -76,27 +76,27 @@ public class MissingUserHintTest extends MeasuredCellsTestSupport {
     @BeforeEach
     public void aPersonOfTheAccount() {
         if (!isLiveSnowflake()) {
-            answer("CREATE USER hint_person");
+            engine.execute("CREATE USER hint_person");
             for (final String role : ROLES) {
-                answer("GRANT ROLE " + role + " TO USER hint_person");
+                engine.execute("GRANT ROLE " + role + " TO USER hint_person");
             }
             engine.getSessionContext().clearActiveRoles();
             engine.setCurrentUser("HINT_PERSON");
         }
-        answer("USE ROLE ACCOUNTADMIN");
-        answer("USE SECONDARY ROLES NONE");
+        engine.execute("USE ROLE ACCOUNTADMIN");
+        engine.execute("USE SECONDARY ROLES NONE");
     }
 
     @AfterEach
     public void backToTheAdministrator() {
-        answer("USE ROLE ACCOUNTADMIN");
+        engine.execute("USE ROLE ACCOUNTADMIN");
         if (!isLiveSnowflake()) {
             engine.setCurrentUser("SYSTEM");
         }
     }
 
     private void assertEvery(final String expected, final String role, final String... statements) {
-        answer("USE ROLE " + role);
+        engine.execute("USE ROLE " + role);
         for (final String statement : statements) {
             assertAnswer(expected, statement);
         }
@@ -135,20 +135,20 @@ public class MissingUserHintTest extends MeasuredCellsTestSupport {
     @Test
     public void thePrivilegeDecidesAndNotTheRolesName() {
         try {
-            answer("CREATE OR REPLACE ROLE hint_grants");
-            answer("GRANT MANAGE GRANTS ON ACCOUNT TO ROLE hint_grants");
-            answer("GRANT ROLE hint_grants TO ROLE ACCOUNTADMIN");
-            answer("CREATE OR REPLACE ROLE hint_tags");
-            answer("GRANT APPLY TAG ON ACCOUNT TO ROLE hint_tags");
-            answer("GRANT ROLE hint_tags TO ROLE ACCOUNTADMIN");
+            engine.execute("CREATE OR REPLACE ROLE hint_grants");
+            engine.execute("GRANT MANAGE GRANTS ON ACCOUNT TO ROLE hint_grants");
+            engine.execute("GRANT ROLE hint_grants TO ROLE ACCOUNTADMIN");
+            engine.execute("CREATE OR REPLACE ROLE hint_tags");
+            engine.execute("GRANT APPLY TAG ON ACCOUNT TO ROLE hint_tags");
+            engine.execute("GRANT ROLE hint_tags TO ROLE ACCOUNTADMIN");
             assertEvery(MISSING, "hint_grants", OVER_GRANTS);
             assertEvery(WITHOUT_APPLY_TAG, "hint_grants", OVER_TAGS);
             assertEvery(WITHOUT_MANAGE_GRANTS, "hint_tags", OVER_GRANTS);
             assertEvery(MISSING, "hint_tags", OVER_TAGS);
         } finally {
-            answer("USE ROLE ACCOUNTADMIN");
-            answer("DROP ROLE IF EXISTS hint_grants");
-            answer("DROP ROLE IF EXISTS hint_tags");
+            engine.execute("USE ROLE ACCOUNTADMIN");
+            engine.execute("DROP ROLE IF EXISTS hint_grants");
+            engine.execute("DROP ROLE IF EXISTS hint_tags");
         }
     }
 }

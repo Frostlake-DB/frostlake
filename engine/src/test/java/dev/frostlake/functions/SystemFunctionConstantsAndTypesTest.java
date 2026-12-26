@@ -28,35 +28,35 @@ public class SystemFunctionConstantsAndTypesTest extends MeasuredCellsTestSuppor
     @Test
     public void theTypeOfEachCall() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "VARCHAR[LOB]",
@@ -107,9 +107,9 @@ public class SystemFunctionConstantsAndTypesTest extends MeasuredCellsTestSuppor
                 "VARCHAR[LOB]",
                 "SELECT SYSTEM$TYPEOF(SYSTEM$WAIT(0))");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }
@@ -117,41 +117,40 @@ public class SystemFunctionConstantsAndTypesTest extends MeasuredCellsTestSuppor
     @Test
     public void changeTimesStreamsAndWaits() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tsrc (n VARCHAR, i INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO tsrc VALUES ('e1', 1), ('e9', 2)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e1 ALLOWED_VALUES 'a', 'b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG e9");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tt (a INT)");
-            answer(
+            engine.execute(
                 "ALTER TABLE tt SET TAG e1 = 'a'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE STREAM tsm ON TABLE tsrc");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl (i INT, v VARCHAR) CLUSTER BY (i)");
-            answer(
+            engine.execute(
                 "INSERT INTO tcl VALUES (1, 'a'), (2, 'b')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl2 (i INT, v VARCHAR) CLUSTER BY LINEAR(i, v)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tcl3 (i INT, v VARCHAR) CLUSTER BY (UPPER(v), i)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE VIEW vcl AS SELECT * FROM tcl");
-            answer(
+            engine.execute(
                 "SET tagname = 'e1'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tem (i INT)");
-            answer(
+            engine.execute(
                 "SET tblname = 'tsrc'");
             assertAnswer(
                 "true",
                 "SELECT SYSTEM$LAST_CHANGE_COMMIT_TIME('tsrc') > 0");
-            answer(
-                "SELECT SYSTEM$LAST_CHANGE_COMMIT_TIME('tem') > 0");
+            assertEngineAnswer("false", "SELECT SYSTEM$LAST_CHANGE_COMMIT_TIME('tem') > 0");
             assertAnswer(
                 "REFUSED SQL compilation error: | argument 0 to function SYSTEM$LAST_CHANGE_COMMIT_TIME needs to "
                     + "be constant, found 'UPPER(TSRC.N)'",
@@ -290,9 +289,9 @@ public class SystemFunctionConstantsAndTypesTest extends MeasuredCellsTestSuppor
                 "waited 0 seconds ;; waited 0 seconds",
                 "SELECT SYSTEM$WAIT(0) FROM tsrc");
         } finally {
-            answer(
+            engine.execute(
                 "UNSET tagname");
-            answer(
+            engine.execute(
                 "UNSET tblname");
         }
     }

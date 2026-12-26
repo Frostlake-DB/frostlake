@@ -16,6 +16,11 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.storage.RowsAtPoint;
+
+import java.util.HashMap;
+import java.util.Map;
+
 /**
  * A point in a table's history a view is read at: an AT or BEFORE written after the view, whose tables are then read
  * as of it (live-verified), or one end of a CHANGES clause over a view. A time names the snapshot taken by then, a
@@ -38,6 +43,8 @@ final class ViewTimePoint {
     final long ownOrdinal;
     /** Whether the point is a statement's own moment read BEFORE it, without its changes. */
     final boolean withoutStatement;
+    /** The versions of the tables read at the point, by their stored names (see {@code QueryExecutor.versionAt}). */
+    final Map<String, RowsAtPoint> versions = new HashMap<>();
 
     ViewTimePoint(final long millis, final long sequence, final boolean before, final String text) {
         this(millis, sequence, before, text, -1L, false);

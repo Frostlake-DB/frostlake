@@ -96,16 +96,4 @@ public class ObjectAggAccumulator implements AggregateFunction.Accumulator, Decf
         }
         return ArrayFunctionHelper.toCanonicalVariant(obj);
     }
-
-    @Override
-    public void reset() {
-        entries.clear();
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        for (final Map.Entry<String, Object> entry : ((ObjectAggAccumulator) other).entries.entrySet()) {
-            put(entry.getKey(), entry.getValue());
-        }
-    }
 }

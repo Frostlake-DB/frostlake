@@ -40,6 +40,7 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.UUID;
 import java.util.concurrent.Callable;
+import java.util.concurrent.ConcurrentHashMap;
 
 /**
  * The {@code /api/v2} surface: Snowflake's REST APIs for resource management, served as translations into the
@@ -71,7 +72,12 @@ public final class RestApiHandler implements HttpHandler {
     private final RestContext context;
     private final RestRouter router;
     /** The session kept for each Authorization value, by session id. */
-    private final Map<String, String> tokenSessions = new HashMap<>();
+    private final Map<String, String> tokenSessions = new ConcurrentHashMap<>();
+    /**
+     * What the calls of one Authorization value take in turn while its session is looked up, judged and started: for
+     * each value that has a call there, how many calls. The map's own monitor is held for a look alone.
+     */
+    private final Map<String, int[]> tokenTurns = new HashMap<>();
 
     /**
      * @param engine the engine the statements run on
@@ -155,7 +161,7 @@ public final class RestApiHandler implements HttpHandler {
             async = call.flag("asyncExec", false);
         } catch (final RestException refusal) {
             if (owned) {
-                engine.removeSession(session.getSessionId());
+                engine.endSession(session);
             }
             throw refusal;
         }
@@ -176,7 +182,7 @@ public final class RestApiHandler implements HttpHandler {
                 } finally {
                     SessionRole.restore(displaced);
                     if (owned) {
-                        engine.removeSession(session.getSessionId());
+                        engine.endSession(session);
                     }
                 }
             }
@@ -186,7 +192,8 @@ public final class RestApiHandler implements HttpHandler {
     /**
      * The session a call runs in when it is not one of its own: the one {@code X-Sfc-Session} names, else the one
      * kept for the call's {@code Authorization} value (started on the value's first call, and again once it has
-     * expired); null for a call with neither.
+     * expired); null for a call with neither. Where sessions are signed in to, the value has to hold on every call: one
+     * whose user has been disabled or dropped, or has another password by now, opens nothing.
      */
     private SessionContext keptSession(final Map<String, String> headers) {
         final ConcurrentDatabaseEngine engine = context.engine();
@@ -201,16 +208,40 @@ public final class RestApiHandler implements HttpHandler {
         if (token == null || token.isBlank()) {
             return null;
         }
-        synchronized (tokenSessions) {
-            final String id = tokenSessions.get(token);
-            SessionContext session = id == null ? null : engine.getSession(id);
-            if (session == null) {
-                session = SessionAdmission.open(engine, token, null);
-                if (session != null) {
-                    tokenSessions.put(token, session.getSessionId());
+        // Ending a session waits for the request it runs, and a sign-in for the engine: only the calls of this very
+        // value wait meanwhile, so that it starts one session, and every other value's calls go on.
+        final int[] turn;
+        synchronized (tokenTurns) {
+            final int[] taken = tokenTurns.get(token);
+            turn = taken != null ? taken : new int[1];
+            turn[0]++;
+            tokenTurns.put(token, turn);
+        }
+        try {
+            synchronized (turn) {
+                final String id = tokenSessions.get(token);
+                SessionContext session = id == null ? null : engine.getSession(id);
+                if (session != null && !engine.credentialsHold(session)) {
+                    // The user's password or login name has changed since: the value is judged anew.
+                    engine.endSession(session);
+                    session = null;
+                }
+                if (session == null) {
+                    session = SessionAdmission.open(engine, token, null);
+                    if (session != null) {
+                        tokenSessions.put(token, session.getSessionId());
+                    } else {
+                        tokenSessions.remove(token);
+                    }
+                }
+                return session;
+            }
+        } finally {
+            synchronized (tokenTurns) {
+                if (--turn[0] == 0) {
+                    tokenTurns.remove(token);
                 }
             }
-            return session;
         }
     }
 

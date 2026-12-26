@@ -24,8 +24,8 @@
       {"sql": "SELECT f_unquoted()", "expect": {"value": "1"}}
     ]},
     {"name": "unquoted-expression-and-query-bodies-stay-rejected", "steps": [
-      {"sql": "CREATE FUNCTION f_bad_expr() RETURNS INT AS 1+1", "expect": {"error": {}}},
-      {"sql": "CREATE FUNCTION f_bad_query() RETURNS INT AS SELECT 1", "expect": {"error": {}}}
+      {"sql": "CREATE FUNCTION f_bad_expr() RETURNS INT AS 1+1", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "CREATE FUNCTION f_bad_query() RETURNS INT AS SELECT 1", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "first-return-wins", "steps": [
       {"sql": "CREATE FUNCTION f_two() RETURNS INT AS $$ BEGIN RETURN 1; RETURN 2; END $$"},
@@ -53,7 +53,7 @@
     ]},
     {"name": "body-without-return-yields-null", "steps": [
       {"sql": "CREATE FUNCTION f_noret() RETURNS INT AS $$ BEGIN LET x INT := 1; END $$"},
-      {"sql": "SELECT f_noret()", "expect": {"value": "NULL"}}
+      {"sql": "SELECT f_noret()", "expect": {"value": null}}
     ]},
     {"name": "parameter-is-referenced-bare", "steps": [
       {"sql": "CREATE FUNCTION f_param(n INT) RETURNS INT AS $$ BEGIN RETURN n + 1; END $$"},
@@ -83,7 +83,7 @@
     ]},
     {"name": "strict-null-handling-short-circuits-the-block", "steps": [
       {"sql": "CREATE FUNCTION f_strict(n INT) RETURNS VARCHAR RETURNS NULL ON NULL INPUT AS $$ BEGIN IF (n IS NULL) THEN RETURN 'was-null'; END IF; RETURN 'not-null'; END $$"},
-      {"sql": "SELECT f_strict(NULL)", "expect": {"value": "NULL"}}
+      {"sql": "SELECT f_strict(NULL)", "expect": {"value": null}}
     ]},
     {"name": "return-value-is-cast-to-the-declared-type", "steps": [
       {"sql": "CREATE FUNCTION f_str_to_int() RETURNS INT AS $$ BEGIN RETURN '7'; END $$"},
@@ -192,7 +192,7 @@
       {"sql": "CREATE PROCEDURE p_continues() RETURNS INT LANGUAGE SQL AS\n$$\nDECLARE\n  a INT;\nBEGIN\n  a := f_val();\n  RETURN 55;\nEND\n$$"},
       {"sql": "CALL p_continues()", "expect": {"value": "55"}}
     ]},
-    {"name": "no-udf-may-call-a-block-bodied-udf", "steps": [
+    {"name": "no-udf-may-call-a-block-bodied-udf", "tags": ["any-refusal"], "steps": [
       {"sql": "CREATE FUNCTION f_blk(n INT) RETURNS INT AS $$ BEGIN RETURN n * 2; END $$"},
       {"sql": "CREATE FUNCTION f_plain_udf(n INT) RETURNS INT AS 'n * 3'"},
       {"sql": "CREATE FUNCTION f_expr_calls(n INT) RETURNS INT AS 'f_blk(n) + 1'", "expect": {"error": {}}},
@@ -235,7 +235,7 @@
     ]},
     {"name": "procedure-body-must-still-be-a-block", "steps": [
       {"sql": "CREATE PROCEDURE p_plain(a INTEGER) RETURNS INTEGER LANGUAGE SQL AS 'SELECT a + 1'",
-       "expect": {"error": {}}}
+       "expect": {"error": {"messageContains": "syntax error"}}}
     ]}
   ]
 }

@@ -17,7 +17,10 @@
 package dev.frostlake.procedural;
 
 import dev.frostlake.query.MeasuredCellsTestSupport;
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.Test;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
  * A CALL of a procedure the CALL defines for itself, {@code (WITH p AS PROCEDURE … CALL p())}, standing as a value: in a
@@ -218,5 +221,59 @@ public class AnonymousProcedureValueTest extends MeasuredCellsTestSupport {
                 + "CALL p()); RETURN x || 'z'; END",
                 "7z"},
         });
+    }
+
+    /** What a block returns of the call is a text, as what a query answers of it and what a variable takes of it is. */
+    @Test
+    public void aBlockReturnsTheAnswerAsAText() {
+        final String[][] answers = {
+            {"INT", "7", "7"},
+            {"DATE", "''2024-01-02''::DATE", "2024-01-02"},
+            {"NUMBER(10,2)", "1.5", "1.50"},
+            {"TIME", "''03:04:05''::TIME", "03:04:05"},
+        };
+        for (final String[] answer : answers) {
+            final String call = "(WITH p AS PROCEDURE () RETURNS " + answer[0] + " LANGUAGE SQL AS 'BEGIN RETURN "
+                + answer[1] + "; END' CALL p())";
+            final ResultSet returned = engine.executeQuery("BEGIN RETURN " + call + "; END");
+            assertEquals(answer[2], returned.getRows().get(0).getValue(0), call);
+            assertEquals("VARCHAR", returned.getColumns().get(0).getDataType().getName(), call);
+        }
+    }
+
+    /** The CALL is matched by the types of its arguments, whatever text their values read. */
+    @Test
+    public void theArgumentsTypesMatchTheProcedure() {
+        final String head = "(WITH p AS PROCEDURE (a INT) RETURNS INT LANGUAGE SQL AS 'BEGIN RETURN a; END' CALL p(";
+        final String refusal = "SQL compilation error: error line 0 at position -1 | Invalid argument types for "
+            + "function 'P': ";
+        final String[][] refused = {
+            {"CURRENT_DATE", "(DATE)"},
+            {"'2024-01-02'::DATE", "(DATE)"},
+            {"TRUE", "(BOOLEAN)"},
+        };
+        for (final String[] argument : refused) {
+            assertEngineAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 13 : "
+                + refusal + argument[1], "BEGIN RETURN " + head + argument[0] + ")); END");
+            assertEngineAnswer("REFUSED " + refusal + argument[1], "SELECT " + head + argument[0] + "))");
+        }
+        assertEngineAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 40 : " + refusal
+            + "(DATE)", "DECLARE d DATE; BEGIN d := NULL; RETURN " + head + ":d)); END");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 0 at position -1 | too many arguments for function "
+            + "[P(1, 2)] expected 1, got 2", "SELECT " + head + "1, 2))");
+        assertAnswer("12", "BEGIN RETURN " + head + "'12')); END");
+        assertAnswer("12", "BEGIN RETURN " + head + "12)); END");
+        assertEngineAnswer("INTEGER", "SELECT (WITH p AS PROCEDURE (a VARIANT) RETURNS VARCHAR LANGUAGE SQL AS "
+            + "'BEGIN RETURN TYPEOF(a); END' CALL p(1))");
+        assertEngineAnswer("1.5", "SELECT (WITH p AS PROCEDURE (a VARCHAR) RETURNS VARCHAR LANGUAGE SQL AS "
+            + "'BEGIN RETURN a; END' CALL p(1.50))");
+    }
+
+    /** A value that runs a body of its own keeps its own type, not the one that body declares it returns. */
+    @Test
+    public void aFunctionsReturnTypeIsNotTheBlocks() {
+        engine.execute("CREATE FUNCTION fd() RETURNS DATE LANGUAGE SQL AS 'BEGIN RETURN ''2024-01-02''::DATE; END'");
+        assertAnswer("2024-01-02x", "BEGIN RETURN fd() || 'x'; END");
+        assertAnswer("2024-01-02", "BEGIN RETURN fd(); END");
     }
 }

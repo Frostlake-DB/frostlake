@@ -66,7 +66,7 @@ final class TablePartitioning {
                                 final List<Table> scopeTables) {
         int width = 0;
         for (final Table table : scopeTables) {
-            width += table.getColumns().size();
+            width += table.columnCount();
         }
         final List<ParserRuleContext> keys = new ArrayList<>();
         final List<FrostlakeParser.OrderItemContext> order = new ArrayList<>();
@@ -231,13 +231,13 @@ final class TablePartitioning {
         int offset = 0;
         for (final Table table : scopeTables) {
             if (owner == null || owner == table) {
-                for (int i = 0; i < table.getColumns().size(); i++) {
-                    if (table.getColumns().get(i).getName().equalsIgnoreCase(column)) {
+                for (int i = 0; i < table.columnCount(); i++) {
+                    if (table.columnsView().get(i).getName().equalsIgnoreCase(column)) {
                         return offset + i;
                     }
                 }
             }
-            offset += table.getColumns().size();
+            offset += table.columnCount();
         }
         return -1;
     }

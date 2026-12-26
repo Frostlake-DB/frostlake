@@ -41,4 +41,10 @@ public class StAsWkb extends BuiltInFunction {
     public int getMinArgCount() { return 1; }
     @Override
     public int getMaxArgCount() { return 1; }
+
+    @Override
+    public boolean takesGeoOnly() { return true; }
+
+    @Override
+    public boolean refusesMissingArgumentsByType() { return true; }
 }

@@ -28,21 +28,25 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void oneBracketDeeperInAClause() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FY (id INT)");
-        answer(
+        engine.execute(
             "INSERT INTO FY VALUES (5)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 35 unexpected 'AS'. | syntax error line 1 at position 40 unexpected ')'.",
             "SELECT CASE WHEN HASH(* REPLACE (1 AS id)) = 1 THEN 1 END FROM FZ");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 40 unexpected 'REPLACE'. | syntax "
                 + "error line 1 at position 49 unexpected '1'. | syntax error line 1 at position 70 unexpected 'y'.",
             "SELECT 1 FROM FZ WHERE CASE WHEN HASH(* REPLACE (1 AS id)) = 1 THEN x y END");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 29 unexpected 'y'.",
             "SELECT CAST(HASH(* REPLACE x y) AS INT) FROM FZ");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'REPLACE'. | syntax "
@@ -94,9 +98,14 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 61 unexpected 'REPLACE'. | syntax "
                 + "error line 1 at position 70 unexpected 'id'. | syntax error line 1 at position 73 unexpected ')'.",
             "SELECT 1 FROM FZ WHERE EXISTS (SELECT 1 FROM FZ WHERE HASH(* REPLACE (id)) = 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 61 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 72 unexpected '='.",
             "SELECT 1 FROM FZ WHERE EXISTS (SELECT 1 FROM FZ WHERE HASH(* REPLACE x) = 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 40 unexpected 'id'. | syntax error line 1 at position 76 unexpected 'AS'. | "
+                + "syntax error line 1 at position 82 unexpected ')'.",
             "SELECT 1 FROM FZ WHERE id = (SELECT MAX(id) FROM FZ WHERE HASH(* REPLACE (1 AS id)) = 1)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'REPLACE'. | syntax "
@@ -127,38 +136,55 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
                 + "error line 1 at position 42 unexpected '1'. | syntax error line 1 at position 52 unexpected "
                 + "'<EOF>'.",
             "SELECT 1 FROM FZ ORDER BY HASH(* REPLACE (1 AS id)),");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 37 unexpected '('. | syntax error line 1 at position 45 unexpected ')'.",
             "SELECT a FROM (SELECT HASH(* REPLACE (1 AS id)) a FROM FZ)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 37 unexpected '('. | syntax error line 1 at position 41 unexpected '2'.",
             "SELECT a FROM (SELECT HASH(* REPLACE (1, 2)) a FROM FZ)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 37 unexpected '('. | syntax error line 1 at position 61 unexpected 'y'.",
             "SELECT a FROM (SELECT HASH(* REPLACE (1)) a FROM FZ) WHERE x y");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 37 unexpected ''x''. | syntax error line 1 at position 61 unexpected 'b'.",
             "SELECT a FROM (SELECT HASH(* REPLACE 'x') a FROM FZ) WHERE a b");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 37 unexpected 'AS'. | syntax error line 1 at position 41 unexpected ')'.",
             "SELECT a FROM (SELECT HASH(* REPLACE AS k) a FROM FZ) WHERE x y");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax "
                 + "error line 1 at position 43 unexpected 'FROM'. | syntax error line 1 at position 60 unexpected "
                 + "'y'.",
             "SELECT a FROM (SELECT HASH(* REPLACE, 1) a FROM FZ) WHERE x y");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 33 unexpected '('. | syntax error line 1 at position 43 unexpected ')'.",
             "WITH c AS (SELECT HASH(* REPLACE (SELECT 1)) h FROM FZ) SELECT * FROM c");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 33 unexpected 'x'. | syntax error line 1 at position 34 unexpected '}'.",
             "SELECT a FROM (SELECT {* REPLACE x} a FROM FZ) WHERE a b");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 29 unexpected '('. | syntax error line 1 at position 30 unexpected '1'. | "
+                + "syntax error line 1 at position 38 unexpected '}'.",
             "WITH c AS (SELECT {* REPLACE (1 AS id)} h FROM FZ) SELECT * FROM c");
     }
 
     @Test
     public void superGroupsAndWindows() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FY (id INT)");
-        answer(
+        engine.execute(
             "INSERT INTO FY VALUES (5)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 41 unexpected 'REPLACE'. | syntax "
@@ -236,13 +262,13 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void enclosedQueriesAndSubqueries() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FY (id INT)");
-        answer(
+        engine.execute(
             "INSERT INTO FY VALUES (5)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 47 unexpected 'REPLACE'. | syntax "
@@ -295,27 +321,39 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected 'SELECT'. | syntax "
                 + "error line 1 at position 75 unexpected ')'.",
             "SELECT 1 FROM FZ WHERE id IN (SELECT id FROM FZ WHERE HASH(* REPLACE x) = 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 40 unexpected 'id'. | syntax error line 1 at position 77 unexpected ')'.",
             "SELECT 1 FROM FZ WHERE id = (SELECT MAX(id) FROM FZ WHERE HASH(* REPLACE (id)) = 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 40 unexpected 'id'. | syntax error line 1 at position 73 unexpected 'x'.",
             "SELECT 1 FROM FZ WHERE id = (SELECT MAX(id) FROM FZ WHERE HASH(* REPLACE x) = 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 33 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 62 unexpected '*'. | syntax error line 1 at position 75 unexpected 'AS'. | "
+                + "syntax error line 1 at position 81 unexpected ')'.",
             "SELECT 1 FROM FZ WHERE id > ALL (SELECT id FROM FZ WHERE HASH(* REPLACE (1 AS id)) = 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 35 unexpected 'id'. | syntax error line 1 at position 71 unexpected 'AS'. | "
+                + "syntax error line 1 at position 77 unexpected ')'.",
             "SELECT 1 FROM FZ WHERE (SELECT MAX(id) FROM FZ WHERE HASH(* REPLACE (1 AS id)) = 1) = id");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax error "
+                + "line 1 at position 18 unexpected '('.",
             "SELECT (SELECT MAX(id) FROM FZ WHERE HASH(* REPLACE (1 AS id)) = 1) FROM FZ");
     }
 
     @Test
     public void trailingCommasCasesAndCasts() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FY (id INT)");
-        answer(
+        engine.execute(
             "INSERT INTO FY VALUES (5)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 33 unexpected 'REPLACE'. | syntax "
@@ -335,11 +373,17 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 30 unexpected 'REPLACE'. | syntax "
                 + "error line 1 at position 48 unexpected '<EOF>'.",
             "SELECT 1 FROM FZ WHERE HASH(* REPLACE x) = 1 AND");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 32 unexpected 'x'. | syntax error line 1 at position 33 unexpected ')'.",
             "SELECT CASE WHEN HASH(* REPLACE x) = 1 THEN 1 END FROM FZ");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 36 unexpected ')'. | syntax error line 1 at position 42 unexpected 'THEN'.",
             "SELECT CASE WHEN HASH(* REPLACE (id)) = 1 THEN 1 END FROM FZ");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 19 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 28 unexpected '1'. | syntax error line 1 at position 35 unexpected ')'.",
             "SELECT CASE HASH(* REPLACE (1 AS id)) WHEN 1 THEN 1 END FROM FZ");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 35 unexpected 'REPLACE'. | syntax "
@@ -368,21 +412,25 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aDerivedTablesOrACtesItem() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FZ (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO FZ VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE FY (id INT)");
-        answer(
+        engine.execute(
             "INSERT INTO FY VALUES (5)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 37 unexpected '('. | syntax error line 1 at position 40 unexpected ')'.",
             "SELECT a FROM (SELECT HASH(* REPLACE (id)) a FROM FZ)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax "
                 + "error line 1 at position 37 unexpected 'x'.",
             "SELECT a FROM (SELECT HASH(* REPLACE x) a FROM FZ)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 37 unexpected '('. | syntax error line 1 at position 47 unexpected '2'.",
             "SELECT a FROM (SELECT HASH(* REPLACE (1 AS id, 2 AS b)) a FROM FZ)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'REPLACE'. | syntax "
@@ -409,9 +457,13 @@ public class StarModifierDeeperPlacesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'REPLACE'. | syntax "
                 + "error line 1 at position 33 unexpected 'x'.",
             "WITH c AS (SELECT HASH(* REPLACE x) h FROM FZ) SELECT * FROM c");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 33 unexpected '('. | syntax error line 1 at position 41 unexpected ')'.",
             "SELECT a FROM (SELECT {* REPLACE (1 AS id)} a FROM FZ)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 25 unexpected 'REPLACE'. | syntax error "
+                + "line 1 at position 33 unexpected '('. | syntax error line 1 at position 36 unexpected ')'.",
             "SELECT a FROM (SELECT {* REPLACE (id)} a FROM FZ)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected 'REPLACE'. | syntax "

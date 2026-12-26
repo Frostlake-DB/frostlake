@@ -29,7 +29,7 @@ public class UnclosedLiteralAndUnknownCharacterLinesTest extends MeasuredCellsTe
 
     @Test
     public void aCharacterNoTokenOpensWith() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected '# '.",
@@ -125,7 +125,7 @@ public class UnclosedLiteralAndUnknownCharacterLinesTest extends MeasuredCellsTe
 
     @Test
     public void unclosedLiteralsInABlockAndInAScript() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 29 unexpected 'y'. | parse error "
@@ -241,7 +241,7 @@ public class UnclosedLiteralAndUnknownCharacterLinesTest extends MeasuredCellsTe
 
     @Test
     public void theOperatorCharactersThatAreTokens() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected '~'.",
@@ -253,7 +253,7 @@ public class UnclosedLiteralAndUnknownCharacterLinesTest extends MeasuredCellsTe
 
     @Test
     public void whatIsReadAfterAnUnclosedLiteral() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | parse error line 1 at position 13 near '<EOF>'.",
@@ -391,7 +391,7 @@ public class UnclosedLiteralAndUnknownCharacterLinesTest extends MeasuredCellsTe
 
     @Test
     public void whereTheReadingGoesOnAfterTheCharacter() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected '# '.",
@@ -465,7 +465,7 @@ public class UnclosedLiteralAndUnknownCharacterLinesTest extends MeasuredCellsTe
 
     @Test
     public void keyListsOperatorsAndMoreLiterals() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '# '.",

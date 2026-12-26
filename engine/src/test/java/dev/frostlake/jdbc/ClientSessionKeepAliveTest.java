@@ -40,6 +40,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class ClientSessionKeepAliveTest {
 
+    /** How long a session may idle before the sweep of the heartbeat test expires it. */
+    private static final long IDLE_TIMEOUT_MS = 1500L;
+
+    /** How long both sessions idle before the heartbeat: longer than {@link #IDLE_TIMEOUT_MS}. */
+    private static final long IDLE_PAUSE_MS = 1600L;
+
     private static DatabaseHttpServer server;
     private static String jdbcUrl;
 
@@ -139,9 +145,11 @@ public class ClientSessionKeepAliveTest {
             run(kept, "SET marker = 'kept'");
             run(idle, "SET marker = 'idle'");
             final String keptSession = transport(kept).getSessionId();
-            Thread.sleep(120);
+            // The sweep below expires what has idled 1.5 s: the idle session has idled longer, and the kept one,
+            // whose heartbeat comes after the pause, has the whole 1.5 s left to reach the sweep.
+            Thread.sleep(IDLE_PAUSE_MS);
             assertTrue(transport(kept).sendHeartbeat());
-            server.getEngine().expireIdleSessions(100);
+            server.getEngine().expireIdleSessions(IDLE_TIMEOUT_MS);
             try (Statement statement = kept.createStatement();
                  ResultSet rows = statement.executeQuery("SELECT $marker")) {
                 assertTrue(rows.next());

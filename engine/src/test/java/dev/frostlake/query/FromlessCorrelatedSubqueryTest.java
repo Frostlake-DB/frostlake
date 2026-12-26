@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.Row;
 
 import org.junit.jupiter.api.BeforeEach;
@@ -31,11 +33,12 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * A FROM-less subquery reads the outer row by a bare name in its WHERE, as it does in its items: under EXISTS, NOT
- * EXISTS or IN, beside a qualified name, through an OR or a nested subquery, over a table, a derived table, a CTE or
- * a subquery's own relation, and in an UPDATE or DELETE. The names its own items publish still come first, the items
- * of a FROM-less query around it are still no outer row, a name nothing answers is still an invalid identifier, and
- * a shape the account cannot plan is still refused as an unsupported subquery. Every cell is live-verified.
+ * EXISTS or IN, beside a qualified name, through an OR or a nested subquery, over a table, a derived table, a CTE or a
+ * subquery's own relation, and in an UPDATE or DELETE. The names its own items publish still come first, the items of a
+ * FROM-less query around it are still no outer row, and a name nothing answers is still an invalid identifier. The
+ * cells asserted as the engine's answer are its own; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class FromlessCorrelatedSubqueryTest extends BaseDatabaseTest {
 
     @BeforeEach
@@ -138,18 +141,18 @@ public class FromlessCorrelatedSubqueryTest extends BaseDatabaseTest {
     }
 
     @Test
-    public void aShapeTheAccountCannotPlanIsStillRefused() {
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE b) ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 24");
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.b AND fz.s = 'a') ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 24");
-        assertRefused("SELECT id FROM fz WHERE NOT EXISTS (SELECT 1 WHERE b) ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 28");
-        assertRefused("SELECT id, EXISTS (SELECT 1 WHERE b) FROM fz ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 11");
-        assertRefused("SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE id = 5 LIMIT 1) ORDER BY id",
-            "Unsupported subquery type cannot be evaluated at line 1, position 24");
-        assertRefused("SELECT v, (SELECT 1 WHERE v = 1) FROM q ORDER BY v",
-            "Unsupported subquery type cannot be evaluated at line 1, position 11");
+    public void anyOtherFromlessShapeIsAnswered() {
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE b) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE fz.b AND fz.s = 'a') ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "7",
+            "SELECT id FROM fz WHERE NOT EXISTS (SELECT 1 WHERE b) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|false",
+            "SELECT id, EXISTS (SELECT 1 WHERE b) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5",
+            "SELECT id FROM fz WHERE EXISTS (SELECT 1 WHERE id = 5 LIMIT 1) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "1|1 ;; 2|null",
+            "SELECT v, (SELECT 1 WHERE v = 1) FROM q ORDER BY v");
     }
 }

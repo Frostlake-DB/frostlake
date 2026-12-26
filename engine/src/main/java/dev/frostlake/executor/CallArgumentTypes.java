@@ -89,6 +89,7 @@ import java.util.Set;
  *   TIMESTAMP_TZ       NUMBER, FLOAT, BOOLEAN, BINARY, OBJECT, ARRAY
  *   TIME               NUMBER, FLOAT, BOOLEAN, DATE, BINARY, OBJECT, ARRAY
  *   BINARY             VARCHAR, NUMBER, FLOAT, BOOLEAN, DATE, TIME, TIMESTAMP_*, OBJECT, ARRAY
+ *   DECFLOAT           BOOLEAN, DATE, TIME, TIMESTAMP_*, BINARY, OBJECT, ARRAY
  *   VARIANT            VARCHAR, DATE, TIME, TIMESTAMP_*, BINARY
  *   OBJECT             NUMBER, FLOAT, VARCHAR, BOOLEAN, DATE, TIME, TIMESTAMP_*, BINARY, ARRAY
  *   ARRAY              NUMBER, FLOAT, VARCHAR, BOOLEAN, DATE, TIME, TIMESTAMP_*, OBJECT, BINARY
@@ -123,9 +124,9 @@ final class CallArgumentTypes {
         refuse("TIME", "FIXED", "FLOAT", "DECFLOAT", "BOOLEAN", "DATE", "BINARY", "OBJECT", "ARRAY");
         refuse("BINARY", "TEXT", "FIXED", "FLOAT", "DECFLOAT", "BOOLEAN", "DATE", "TIME", "NTZ", "LTZ", "TZ", "OBJECT",
             "ARRAY", "VARIANT");
-        // A DECFLOAT parameter takes a DECFLOAT and nothing else (live-verified: CALL p(2) is refused).
-        refuse("DECFLOAT", "TEXT", "FIXED", "FLOAT", "BOOLEAN", "DATE", "TIME", "NTZ", "LTZ", "TZ", "BINARY", "OBJECT",
-            "ARRAY", "VARIANT");
+        // A DECFLOAT parameter takes a number, a text and a VARIANT, converted as the value arrives (live-verified:
+        // CALL p(2), CALL p('1.5')).
+        refuse("DECFLOAT", "BOOLEAN", "DATE", "TIME", "NTZ", "LTZ", "TZ", "BINARY", "OBJECT", "ARRAY");
         refuse("VARIANT", "TEXT", "DATE", "TIME", "NTZ", "LTZ", "TZ", "BINARY");
         refuse("OBJECT", "FIXED", "FLOAT", "DECFLOAT", "TEXT", "BOOLEAN", "DATE", "TIME", "NTZ", "LTZ", "TZ", "BINARY",
             "ARRAY");

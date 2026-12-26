@@ -50,14 +50,6 @@ final class DecfloatMoments {
         }
     }
 
-    void merge(final DecfloatMoments other) {
-        values.addAll(other.values);
-    }
-
-    void reset() {
-        values.clear();
-    }
-
     private BigDecimal variance(final DecfloatPowerSums sums, final boolean sample) {
         final long n = values.size();
         return Decfloats.divide(sums.spread(), BigDecimal.valueOf(sample ? n * (n - 1) : n * n));

@@ -25,6 +25,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.executor.StatementTokens;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.model.ArtifactRepository;
@@ -204,7 +205,7 @@ public final class ContainerServicesHandler {
             throw new RuntimeException(SqlCompilationError.of("invalid value [" + value.getText()
                 + "] for parameter '" + name + "'"));
         }
-        return Long.valueOf(value.getText());
+        return Long.valueOf(WrittenInteger.longOfParameter(value.getText(), name));
     }
 
     private static Boolean bool(final FrostlakeParser.ContainerValueContext value, final String name) {

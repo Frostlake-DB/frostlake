@@ -16,7 +16,7 @@
        "expect": {"rows": [["false", "false", "false", "false", "false", "false", "false"]]}}
     ]},
     {"name": "a-numeric-string-is-not-a-valid-token", "steps": [
-      {"sql": "SELECT TO_BOOLEAN('2')", "expect": {"error": {}}}
+      {"sql": "SELECT TO_BOOLEAN('2')", "expect": {"error": {"messageContains": "Boolean value '2' is not recognized"}}}
     ]},
     {"name": "null-passes-through", "steps": [
       {"sql": "SELECT TO_BOOLEAN(NULL)", "expect": {"rows": [[null]]}}

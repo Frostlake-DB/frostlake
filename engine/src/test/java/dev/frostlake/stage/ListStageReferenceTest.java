@@ -108,6 +108,15 @@ public class ListStageReferenceTest extends BaseDatabaseTest {
         assertEquals("fl_list_stage_reference/j.csv", answer("LIST @~/fl_list_stage_reference"));
     }
 
+    /** A pattern that is no regular expression is refused, over a stage with files and over an empty one. */
+    @Test
+    public void aPatternThatIsNoRegularExpressionIsRefused() {
+        engine.execute("CREATE STAGE stg");
+        assertEquals("Invalid regular expression pattern '*.csv'.", answer("LIST @stg PATTERN = '*.csv'"));
+        assertEquals("Invalid regular expression pattern '*.csv'.", answer("LIST @st PATTERN = '*.csv'"));
+        assertEquals("", answer("LIST @stg PATTERN = '.*csv'"));
+    }
+
     @Test
     public void patternMatchesThePathUnderTheStagesFolder() {
         assertEquals("st/other/g.csv | st/sub/f.csv", answer("LIST @st PATTERN = '.*g.*'"));

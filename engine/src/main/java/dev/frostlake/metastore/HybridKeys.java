@@ -20,7 +20,6 @@ import dev.frostlake.executor.ValueComparisons;
 import dev.frostlake.metastore.model.ForeignKeyConstraint;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
-import dev.frostlake.metastore.model.UniqueConstraint;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.SqlTypeNames;
@@ -55,10 +54,50 @@ public final class HybridKeys {
         }
     }
 
+    /** The refusal of a hybrid table's foreign key to a table of another database, or to one that is not hybrid. */
+    public static final String AMONG_HYBRID_TABLES =
+        "FOREIGN KEY constraints are supported only among hybrid tables that belong to the same database.";
+
     /** Refuse a hybrid table declared without a PRIMARY KEY: {@code A hybrid table must contain primary key.} */
     public static void requirePrimaryKey(final Table table) {
         if (table.isHybrid() && table.getPrimaryKeys().isEmpty()) {
             throw new RuntimeException("A hybrid table must contain primary key.");
+        }
+    }
+
+    /**
+     * Refuse a hybrid table whose foreign key names a table of another database: such keys hold only among hybrid
+     * tables that belong to the same database (documented).
+     *
+     * @param table        the table, its keys' parents kept by their full names
+     * @param databaseName the database the table lives in
+     */
+    public static void requireParentsInDatabase(final Table table, final String databaseName) {
+        if (!table.isHybrid()) {
+            return;
+        }
+        for (final ForeignKeyConstraint key : table.getForeignKeys()) {
+            requireParentInDatabase(table, databaseName, key.getReferencedTable());
+        }
+        for (final TableColumn column : table.getColumns()) {
+            if (column.getReferencedTable() != null) {
+                requireParentInDatabase(table, databaseName, column.getReferencedTable());
+            }
+        }
+    }
+
+    /**
+     * Refuse a foreign key of a hybrid table that names a table of another database.
+     *
+     * @param table        the table that holds the key
+     * @param databaseName the database the table lives in
+     * @param parentName   the key's parent, by its full name
+     */
+    public static void requireParentInDatabase(final Table table, final String databaseName,
+                                               final String parentName) {
+        final String[] parent = QualifiedName.parse(parentName).parts();
+        if (table.isHybrid() && parent.length == 3 && !parent[0].equals(databaseName)) {
+            throw new RuntimeException(AMONG_HYBRID_TABLES);
         }
     }
 
@@ -67,32 +106,13 @@ public final class HybridKeys {
         return "Primary key already exists";
     }
 
-    /** The refusal of a row whose UNIQUE column repeats a value the table holds. */
+    /**
+     * The refusal of a row whose UNIQUE key repeats a value the table holds, the index named by the key's columns in
+     * turn, joined by an underscore, as a foreign key's is.
+     */
     public static String uniqueViolated(final Table table, final String column) {
         return "Duplicate key value violates unique constraint \"SYS_INDEX_" + table.getName() + "_UNIQUE_" + column
             + "\"";
-    }
-
-    /**
-     * The refusal of a row whose UNIQUE key repeats one the table holds, the index named by the key's columns in
-     * turn as a foreign key's is.
-     */
-    public static String uniqueViolated(final Table table, final UniqueConstraint key) {
-        return uniqueViolated(table, String.join("_", key.getColumnNames()));
-    }
-
-    /**
-     * The UNIQUE keys a hybrid table holds rows to: every UNIQUE constraint, a key over several columns held as one,
-     * but not one over primary-key columns alone, which the primary key holds.
-     */
-    public static List<UniqueConstraint> uniqueKeys(final Table table) {
-        final List<UniqueConstraint> keys = new ArrayList<>();
-        for (final UniqueConstraint key : table.getUniqueConstraints()) {
-            if (!table.getPrimaryKeys().containsAll(key.getColumnNames())) {
-                keys.add(key);
-            }
-        }
-        return keys;
     }
 
     /**
@@ -107,7 +127,8 @@ public final class HybridKeys {
             if (value == null) {
                 return null;
             }
-            values.add(ValueComparisons.canonicalGroupKeyValue(value));
+            // A whole number most keys are is in that form already.
+            values.add(value instanceof Long ? value : ValueComparisons.canonicalGroupKeyValue(value));
         }
         return values;
     }

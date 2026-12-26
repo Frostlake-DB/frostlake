@@ -39,7 +39,7 @@
       {"sql": "SELECT '<' || a || '>' AS a, '<' || b || '>' AS b FROM (SELECT 1 AS a, 2 AS b UNION ALL BY NAME SELECT 9 AS a)",
        "expect": {"rows": [["<1>", "<2>"], ["<9>", null]], "ordered": true}}
     ]},
-    {"name": "only-by-name-is-accepted", "steps": [
+    {"name": "only-by-name-is-accepted", "tags": ["any-refusal"], "steps": [
       {"sql": "SELECT 1 AS a UNION BY FOO SELECT 2 AS a", "expect": {"error": {}}}
     ]},
     {"name": "a-positional-union-still-works", "steps": [

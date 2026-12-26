@@ -30,12 +30,12 @@ public class TableQueryStatementTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE TABLE tt (a INT, b INT)");
         engine.execute("INSERT INTO tt VALUES (3, 4), (1, 2)");
         engine.execute("CREATE OR REPLACE VIEW v_tt AS SELECT a FROM tt");
-        answer("TABLE tt");
+        assertEngineAnswer("3|4 ;; 1|2", "TABLE tt");
         assertAnswer("1|2 ;; 3|4", "TABLE tt ORDER BY a");
         assertAnswer("3|4 ;; 1|2", "TABLE tt ORDER BY a DESC");
         assertAnswer("1|2 ;; 3|4", "TABLE test_db.test_schema.tt ORDER BY 1");
         assertAnswer("1|2", "TABLE tt ORDER BY a LIMIT 1");
-        answer("TABLE tt LIMIT 1");
+        assertEngineAnswer("3|4", "TABLE tt LIMIT 1");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected 'WHERE'.",
             "TABLE tt WHERE a = 1");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected '('.", "TABLE(tt)");
@@ -52,7 +52,7 @@ public class TableQueryStatementTest extends MeasuredCellsTestSupport {
         assertAnswer("1 ;; 3", "TABLE v_tt ORDER BY 1");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 9 unexpected 'AS'.",
             "TABLE tt AS x");
-        answer("TABLE tt FETCH FIRST 1 ROW ONLY");
+        assertEngineAnswer("3|4", "TABLE tt FETCH FIRST 1 ROW ONLY");
         assertAnswer("2", "INSERT INTO tt2 TABLE tt");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 20 unexpected 'tt'.",
             "SELECT * FROM TABLE tt");

@@ -16,6 +16,7 @@
 
 package dev.frostlake.metastore.model;
 
+import java.util.Collections;
 import java.util.Locale;
 import java.util.Map;
 import java.util.TreeMap;
@@ -27,7 +28,8 @@ import java.util.TreeMap;
  */
 public final class ObjectParameters {
 
-    private final Map<String, String> values = new TreeMap<>();
+    /** The settings, none until the first is set. */
+    private Map<String, String> values = Collections.emptyMap();
 
     /** The value set on the object, or null when it inherits the parameter. */
     public synchronized String get(final String name) {
@@ -41,6 +43,9 @@ public final class ObjectParameters {
 
     /** Sets the parameter on the object. */
     public synchronized void set(final String name, final String value) {
+        if (values.isEmpty()) {
+            values = new TreeMap<>();
+        }
         values.put(name.toUpperCase(Locale.ROOT), value);
     }
 
@@ -60,7 +65,6 @@ public final class ObjectParameters {
         synchronized (other) {
             copied = new TreeMap<>(other.values);
         }
-        values.clear();
-        values.putAll(copied);
+        values = copied.isEmpty() ? Collections.<String, String>emptyMap() : copied;
     }
 }

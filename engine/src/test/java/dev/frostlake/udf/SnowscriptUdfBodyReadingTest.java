@@ -33,7 +33,7 @@ public class SnowscriptUdfBodyReadingTest extends MeasuredCellsTestSupport {
     @Test
     public void bodiesTheBlockDoesNotRead() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "REFUSED Compilation of SQL UDF failed: SQL compilation error: | syntax error line 1 at position "
@@ -106,7 +106,8 @@ public class SnowscriptUdfBodyReadingTest extends MeasuredCellsTestSupport {
                 "REFUSED Unsupported expression for Snowscript UDF: NOSUCH(TO_DATE('2020-01-02'))",
                 "CREATE OR REPLACE FUNCTION eu(a INT) RETURNS INT AS $$ BEGIN RETURN nosuch(DATE '2020-01-02'); "
                     + "END $$");
-            answer(
+            assertEngineAnswer(
+                "REFUSED Unsupported expression for Snowscript UDF: NOSUCH(TO_TIMESTAMP('2020-01-02 03:04:05'))",
                 "CREATE OR REPLACE FUNCTION eu(a INT) RETURNS INT AS $$ BEGIN RETURN nosuch(TIMESTAMP '2020-01-02 "
                     + "03:04:05'); END $$");
             assertAnswer(
@@ -131,7 +132,7 @@ public class SnowscriptUdfBodyReadingTest extends MeasuredCellsTestSupport {
                 "REFUSED Unsupported feature '^'.",
                 "CREATE OR REPLACE FUNCTION eu(a INT) RETURNS INT AS $$ BEGIN RETURN nosuch(a ^ 2 ^ 3); END $$");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu(INT)");
         }
     }
@@ -139,7 +140,7 @@ public class SnowscriptUdfBodyReadingTest extends MeasuredCellsTestSupport {
     @Test
     public void moreSignsNamesAndLiterals() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "Function EU successfully created.",
@@ -230,11 +231,11 @@ public class SnowscriptUdfBodyReadingTest extends MeasuredCellsTestSupport {
                     + "8 unexpected 'RETURN'. | syntax error line 1 at position 19 unexpected 'a'.",
                 "CREATE OR REPLACE FUNCTION eu(a INT) RETURNS INT AS $$ BEGIN RETURN ABS(a.b.c); END $$");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu2(INT)");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS nb_v");
         }
     }

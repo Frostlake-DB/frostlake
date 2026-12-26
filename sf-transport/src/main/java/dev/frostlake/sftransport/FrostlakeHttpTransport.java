@@ -43,7 +43,9 @@ import java.util.Map;
  *
  * <p>A transport made over an engine ({@link #FrostlakeHttpTransport(DatabaseEngine)}) and passed in the connection
  * properties under {@code httpTransport} answers for that engine whatever host the URL names. Either way the engine
- * answers as its HTTP endpoint does (see {@link SnowflakeDirectEndpoint}).
+ * answers as its HTTP endpoint does (see {@link SnowflakeDirectEndpoint}). The transport creates no engine: a host no
+ * engine is registered under - one no {@code jdbc:frostlake:direct:<name>} connection opened yet, or a misspelt one -
+ * is refused at login, the message naming the engines registered.
  */
 public final class FrostlakeHttpTransport implements HttpTransport, AutoCloseable {
 

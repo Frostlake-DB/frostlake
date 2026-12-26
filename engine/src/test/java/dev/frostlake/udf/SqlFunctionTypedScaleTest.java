@@ -30,21 +30,21 @@ public class SqlFunctionTypedScaleTest extends MeasuredCellsTestSupport {
     @Test
     public void theScaleTheCallIsTypedWith() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), s VARCHAR)");
-            answer(
+            engine.execute(
                 "INSERT INTO tq VALUES (1.5, 'ab')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(n NUMBER) RETURNS VARCHAR AS $$ 'num' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fo(s VARCHAR) RETURNS VARCHAR AS $$ 'var' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fw(n NUMBER) RETURNS NUMBER AS $$ n + 0.5 $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fw(s VARCHAR) RETURNS VARCHAR AS $$ s || '!' $$");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fx(n NUMBER) RETURNS NUMBER AS 'n + 0.5'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fy(n NUMBER(10,2)) RETURNS NUMBER(12,4) AS $$ n * 2 $$");
             assertAnswer(
                 "num|var|2.00|ab!",
@@ -86,17 +86,17 @@ public class SqlFunctionTypedScaleTest extends MeasuredCellsTestSupport {
                 "2.00|NUMBER(11,2)[SB2]",
                 "SELECT c, SYSTEM$TYPEOF(c) FROM tr");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fo(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fo(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fw(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fw(VARCHAR)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fx(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fy(NUMBER)");
         }
     }
@@ -104,23 +104,24 @@ public class SqlFunctionTypedScaleTest extends MeasuredCellsTestSupport {
     @Test
     public void bodiesArgumentsAndAggregates() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE tq (n NUMBER(10,2), m NUMBER(10,4), i INT, s VARCHAR)");
-            answer(
+            engine.execute(
                 "INSERT INTO tq VALUES (1.5, 1.25, 2, 'ab')");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fx(n NUMBER) RETURNS NUMBER AS 'n + 0.5'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fz(a NUMBER, b NUMBER) RETURNS NUMBER AS 'a * b'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fc(n NUMBER) RETURNS NUMBER AS '(n + 0.5)::NUMBER(10,3)'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fd(n NUMBER) RETURNS NUMBER AS 'n / 2'");
-            answer(
+            assertEngineAnswer(
+                "REFUSED Declared return type 'FLOAT' is incompatible with actual return type 'NUMBER(38,1)'",
                 "CREATE OR REPLACE FUNCTION ff(n NUMBER) RETURNS FLOAT AS 'n + 0.5'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fq(n NUMBER) RETURNS NUMBER AS '(SELECT n + 0.5)'");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE FUNCTION fi(n NUMBER) RETURNS NUMBER AS 'IFF(n > 1, n, 0)'");
             assertAnswer(
                 "1.7500|NUMBER(11,4)[SB2]",
@@ -168,19 +169,19 @@ public class SqlFunctionTypedScaleTest extends MeasuredCellsTestSupport {
                 "2.0",
                 "SELECT fx(s::NUMBER(5,1)) FROM (SELECT '1.5' AS s)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fx(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fz(NUMBER, NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fc(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fd(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ff(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fq(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fi(NUMBER)");
         }
     }

@@ -16,6 +16,7 @@
 
 package dev.frostlake.jdbc;
 
+import dev.frostlake.PeriodicJob;
 import dev.frostlake.executor.SessionZone;
 import dev.frostlake.http.BasicCredentials;
 import dev.frostlake.http.SessionAdmission;
@@ -728,12 +729,12 @@ class HttpClient {
             }
             cancelHeartbeat();
             heartbeatSeconds = seconds;
-            heartbeat = HEARTBEATS.scheduleAtFixedRate(new Runnable() {
+            heartbeat = HEARTBEATS.scheduleAtFixedRate(new PeriodicJob("The session's heartbeat", new Runnable() {
                 @Override
                 public void run() {
                     sendHeartbeat();
                 }
-            }, seconds, seconds, TimeUnit.SECONDS);
+            }), seconds, seconds, TimeUnit.SECONDS);
         }
     }
 

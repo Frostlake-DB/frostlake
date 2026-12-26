@@ -35,6 +35,7 @@ public final class RoutineEnvironment implements Serializable {
     public static final String DEFAULT_ARTIFACT_REPOSITORY = "snowflake.snowpark.pypi_shared_repository";
 
     private List<String> packages = new ArrayList<>();
+    private boolean packagesDeclared;
     private String artifactRepository;
     private List<String> artifactRepositoryPackages;
     private String targetPath;
@@ -50,6 +51,15 @@ public final class RoutineEnvironment implements Serializable {
     /** Records the packages the PACKAGES clause names. */
     public void setPackages(final List<String> packages) {
         this.packages = packages == null ? new ArrayList<String>() : new ArrayList<>(packages);
+    }
+
+    /** Whether the routine writes a PACKAGES clause, one naming no package included; false in an older snapshot. */
+    public boolean isPackagesDeclared() {
+        return packagesDeclared;
+    }
+
+    public void setPackagesDeclared(final boolean packagesDeclared) {
+        this.packagesDeclared = packagesDeclared;
     }
 
     /** The artifact repository as written, or null when the routine names none. */
@@ -178,6 +188,7 @@ public final class RoutineEnvironment implements Serializable {
     public RoutineEnvironment copy() {
         final RoutineEnvironment copy = new RoutineEnvironment();
         copy.setPackages(packages);
+        copy.setPackagesDeclared(packagesDeclared);
         copy.setArtifactRepository(artifactRepository);
         copy.setArtifactRepositoryPackages(artifactRepositoryPackages);
         copy.setTargetPath(targetPath);

@@ -19,7 +19,9 @@
       {"sql": "ALTER TABLE pol_t DROP ALL ROW ACCESS POLICIES"},
       {"sql": "ALTER TABLE pol_t DROP ALL ROW ACCESS POLICIES"},
       {"sql": "ALTER TABLE pol_t ADD ROW ACCESS POLICY rap1 ON (dept)"},
-      {"sql": "ALTER TABLE pol_t DROP ROW ACCESS POLICY rap1"}
+      {"sql": "ALTER TABLE pol_t DROP ROW ACCESS POLICY rap1"},
+      {"sql": "DROP ROW ACCESS POLICY rap1"},
+      {"sql": "SHOW ROW ACCESS POLICIES LIKE 'RAP1' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}}
     ]},
     {"name": "drop-all-detaches-a-views-policy", "steps": [
       {"sql": "CREATE TABLE pol_t (id INT, dept VARCHAR)"},
@@ -99,7 +101,9 @@
       {"sql": "ALTER TABLE pol_t ADD ROW ACCESS POLICY rap1 ON (dept)"},
       {"sql": "ALTER TABLE pol_t DROP ROW ACCESS POLICY test_db.test_schema.rap1"},
       {"sql": "ALTER TABLE pol_t ADD ROW ACCESS POLICY rap1 ON (dept)"},
-      {"sql": "ALTER TABLE pol_t DROP ROW ACCESS POLICY rap1"}
+      {"sql": "ALTER TABLE pol_t DROP ROW ACCESS POLICY rap1"},
+      {"sql": "DROP ROW ACCESS POLICY rap1"},
+      {"sql": "SHOW ROW ACCESS POLICIES LIKE 'RAP1' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 0}}
     ]},
     {"name": "a-type-mismatch-is-refused-and-names-both-types", "steps": [
       {"sql": "CREATE TABLE typ_t (s VARCHAR, s20 VARCHAR(20), n NUMBER, m NUMBER(10,2), d DATE, b BOOLEAN, ts TIMESTAMP, lt TIMESTAMP_LTZ, f FLOAT)"},
@@ -129,7 +133,9 @@
       {"sql": "ALTER TABLE typ_t ADD ROW ACCESS POLICY rap1 ON (s20)"},
       {"sql": "ALTER TABLE typ_t DROP ALL ROW ACCESS POLICIES"},
       {"sql": "CREATE ROW ACCESS POLICY rap_n AS (v NUMBER) RETURNS BOOLEAN -> TRUE"},
-      {"sql": "ALTER TABLE typ_t ADD ROW ACCESS POLICY rap_n ON (m)"}
+      {"sql": "ALTER TABLE typ_t ADD ROW ACCESS POLICY rap_n ON (m)"},
+      {"sql": "INSERT INTO typ_t (s20, m) VALUES ('a', 1.5)"},
+      {"sql": "SELECT s20, m FROM typ_t", "expect": {"rows": [["a", "1.50"]]}}
     ]},
     {"name": "number-and-float-do-not-match", "steps": [
       {"sql": "CREATE TABLE typ_t (s VARCHAR, s20 VARCHAR(20), n NUMBER, m NUMBER(10,2), d DATE, b BOOLEAN, ts TIMESTAMP, lt TIMESTAMP_LTZ, f FLOAT)"},

@@ -18,6 +18,7 @@ package dev.frostlake.storage;
 
 import dev.frostlake.metastore.model.StoredRead;
 import dev.frostlake.types.DataType;
+import dev.frostlake.types.NumericType;
 import dev.frostlake.values.ValueRange;
 
 public class ResultSetColumn {
@@ -164,7 +165,8 @@ public class ResultSetColumn {
         this.storedRead = storedRead;
         this.literalConstant = literalConstant;
         this.name = name;
-        this.dataType = dataType;
+        // A result column never names an integer alias: every one of them is the NUMBER(38,0) a client is told.
+        this.dataType = NumericType.withoutIntegerAlias(dataType);
         this.tableName = tableName;
         this.staticType = staticType;
         this.nullable = nullable;

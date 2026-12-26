@@ -30,4 +30,12 @@ public interface NamedStageLocator {
      * @return the stage, or null when no named stage has that name
      */
     NamedStage namedStage(final String[] parts);
+
+    /**
+     * Whether the session may use the stage's files: USAGE on an external stage, READ on an internal one (documented).
+     *
+     * @param stage a stage {@link #namedStage} found
+     * @return whether it may
+     */
+    boolean mayRead(final NamedStage stage);
 }

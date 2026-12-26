@@ -21,6 +21,7 @@ import org.junit.jupiter.api.Test;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.util.concurrent.atomic.AtomicBoolean;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.fail;
@@ -100,20 +101,29 @@ public class StatementTimeoutTest extends BaseJdbcTest {
         }
         final Statement canceled = connection.createStatement();
         try {
+            // A cancel that comes before the statement runs cancels nothing, so the canceller repeats it until
+            // the statement has ended.
+            final AtomicBoolean done = new AtomicBoolean();
             final Thread canceller = new Thread(new Runnable() {
                 @Override
                 public void run() {
                     try {
-                        Thread.sleep(1500);
-                        canceled.cancel();
+                        while (!done.get()) {
+                            canceled.cancel();
+                            Thread.sleep(100);
+                        }
                     } catch (final InterruptedException | SQLException ignored) {
                         // the assertion below reports a statement that ran to its end
                     }
                 }
             });
             canceller.start();
-            refused(canceled, "SELECT SYSTEM$WAIT(4)", "SQL execution canceled", 604);
-            canceller.join(10000);
+            try {
+                refused(canceled, "SELECT SYSTEM$WAIT(30)", "SQL execution canceled", 604);
+            } finally {
+                done.set(true);
+                canceller.join(10000);
+            }
             assertEquals("3", one(canceled, "SELECT 3"));
         } finally {
             canceled.close();

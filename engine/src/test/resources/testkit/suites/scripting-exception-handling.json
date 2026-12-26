@@ -26,7 +26,7 @@
     ]},
     {"name": "unhandled-exception-propagates", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER NOT NULL)"},
-      {"sql": "BEGIN\n    INSERT INTO test VALUES (1);\n    INSERT INTO test VALUES (NULL);\nEND;", "expect": {"error": {}}}
+      {"sql": "BEGIN\n    INSERT INTO test VALUES (1);\n    INSERT INTO test VALUES (NULL);\nEND;", "expect": {"error": {"messageContains": "NULL result in a non-nullable column"}}}
     ]},
     {"name": "handler-with-multiple-statements", "steps": [
       {"sql": "CREATE TABLE test (id INTEGER NOT NULL)"},

@@ -32,9 +32,9 @@ import java.util.List;
 /**
  * The items of a grouped select that a SEQ call numbers by the rows the query answers (live-verified). An item that
  * calls SEQ1, SEQ2, SEQ4 or SEQ8 outside an aggregate and a window is numbered over the rows answered, in the order
- * they are answered - after the ORDER BY, a DISTINCT and the row limits - unless the ORDER BY reads it, by its alias,
- * its position or its own text: then it is numbered over the groups the HAVING keeps, in the order they were formed,
- * before the rows are sorted. An item that is a group key shows the value its group was formed by, and a SEQ inside
+ * they are answered - after the ORDER BY and the row limits - unless the ORDER BY reads it, by its alias, its
+ * position or its own text, or the select is DISTINCT: then it is numbered over the groups the HAVING keeps, in the
+ * order they were formed, before the rows are sorted. An item that is a group key shows the value its group was formed by, and a SEQ inside
  * an aggregate numbers the scan the grouping read; neither is numbered again here.
  */
 final class GroupedSeqItems {
@@ -92,7 +92,9 @@ final class GroupedSeqItems {
             if (names(keys, i, text, alias)) {
                 continue;
             }
-            if (statement != null && statement.orderByClause() != null
+            // Under a DISTINCT the number is part of the row the DISTINCT compares, so it is given before the rows
+            // are sorted too.
+            if (select.DISTINCT() != null || statement != null && statement.orderByClause() != null
                     && names(orderKeys(statement.orderByClause()), i, text, alias)) {
                 ordered.add(Integer.valueOf(i));
             } else {

@@ -16,6 +16,7 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
 
@@ -40,9 +41,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  *       the condition that reads the lateral side alone (or no column); a conjunct that reads a column of
  *       the left side is judged afterwards over the paired rows, null-extended ones included, and so can
  *       drop a left row outright;</li>
- *   <li>a LEFT join written WITHOUT ON, and a FULL or RIGHT one, answer as the inner join.</li>
+ *   <li>a LEFT join of a lateral subquery written WITHOUT ON null-extends a left row the subquery answers no
+ *       row for, as with {@code ON TRUE}, whether the subquery reads a table or none; a FULL join written
+ *       without ON keeps that row alike;</li>
+ *   <li>a RIGHT one, a FULL one with an ON, and a LEFT joined table function, answer as the inner join.</li>
  * </ul>
  */
+@AnyCorrelatedSubqueries
 public class LateralJoinOnConditionTest extends BaseDatabaseTest {
 
     private static final String LATERAL = " FROM lat_f f LEFT JOIN LATERAL (SELECT v FROM lat_g WHERE lat_g.k = f.a) l";
@@ -144,11 +149,51 @@ public class LateralJoinOnConditionTest extends BaseDatabaseTest {
             rows("SELECT f.a, l.v" + LATERAL + " ON f.a > 1 OR l.v = 11 ORDER BY 1, 2"));
     }
 
-    /** LEFT without ON, FULL and RIGHT all answer as the inner join: an empty lateral side drops its left row. */
+    /** A LEFT join of a lateral subquery without ON keeps a left row the subquery answers no row for. */
+    @Test
+    public void aLeftJoinWithoutOnKeepsTheRowsThatMatchNothing() {
+        assertEquals("1:10 1:11 2:20 3:30 3:31 4:NULL", rows("SELECT f.a, l.v" + LATERAL + " ORDER BY 1, 2"),
+            "no ON: a = 4 is null-extended");
+        engine.execute("CREATE OR REPLACE TABLE lat_gd (dept VARCHAR, sal INT)");
+        engine.execute("INSERT INTO lat_gd VALUES ('a', 1), ('a', 3), ('b', 5), (NULL, 7)");
+        assertEquals("1:1 1:3 3:1 3:3 5:5 7:NULL", rows("""
+            SELECT g.sal, l.x FROM lat_gd g
+              LEFT JOIN LATERAL (SELECT h.sal AS x FROM lat_gd h WHERE h.dept = g.dept) l ORDER BY 1, 2
+            """), "the row with a NULL key pairs with nothing, itself included");
+        assertEquals("1:10 1:11 3:30 3:31 5:NULL 7:NULL", rows("""
+            SELECT g.sal, l.v FROM lat_gd g
+              LEFT JOIN LATERAL (SELECT v FROM lat_g WHERE lat_g.k = g.sal) l ORDER BY 1, 2
+            """));
+        assertEquals("4:NULL", rows("SELECT f.a, l.v" + LATERAL + " WHERE l.v IS NULL"),
+            "the null-extended row feeds the WHERE");
+        assertEquals("1:2 2:1 3:2 4:0",
+            rows("SELECT f.a, COUNT(l.v)" + LATERAL + " GROUP BY f.a ORDER BY 1"));
+    }
+
+    /** A FULL join of a lateral subquery without ON keeps the left row too; a RIGHT one drops it. */
+    @Test
+    public void aFullJoinWithoutOnKeepsTheRowsThatMatchNothing() {
+        assertEquals("1:10 1:11 2:20 3:30 3:31 4:NULL", rows("""
+            SELECT f.a, l.v FROM lat_f f
+              FULL JOIN LATERAL (SELECT v FROM lat_g WHERE lat_g.k = f.a) l ORDER BY 1, 2
+            """));
+        assertEquals("1:10 1:11 2:20 3:30 3:31", rows("""
+            SELECT f.a, l.v FROM lat_f f
+              RIGHT JOIN LATERAL (SELECT v FROM lat_g WHERE lat_g.k = f.a) l ORDER BY 1, 2
+            """));
+    }
+
+    /** A body reading no table is null-extended alike where it answers no row. */
+    @Test
+    public void aLeftJoinedBodyWithoutFromKeepsTheRowsItAnswersNothingFor() {
+        assertEquals("1:NULL 2:NULL 3:1 4:1", rows("""
+            SELECT f.a, l.z FROM lat_f f LEFT JOIN LATERAL (SELECT 1 AS z WHERE f.a > 2) l ORDER BY 1, 2
+            """));
+    }
+
+    /** FULL with an ON and RIGHT answer as the inner join: an empty lateral side drops its left row. */
     @Test
     public void everyOtherOuterSpellingIsTheInnerJoin() {
-        assertEquals("1:10 1:11 2:20 3:30 3:31", rows("SELECT f.a, l.v" + LATERAL + " ORDER BY 1, 2"),
-            "no ON: a = 4 is dropped");
         assertEquals("1:11 2:20 3:30 3:31", rows("""
             SELECT f.a, l.v FROM lat_f f
               FULL JOIN LATERAL (SELECT v FROM lat_g WHERE lat_g.k = f.a) l ON l.v > 10 ORDER BY 1, 2

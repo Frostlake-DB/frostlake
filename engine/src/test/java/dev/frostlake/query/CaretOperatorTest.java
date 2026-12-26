@@ -29,7 +29,7 @@ public class CaretOperatorTest extends MeasuredCellsTestSupport {
     @Test
     public void aCaretBetweenTwoValues() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "REFUSED Unsupported feature '^'.",
@@ -59,7 +59,7 @@ public class CaretOperatorTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 11 unexpected '^'.",
                 "SELECT 2 ^ ^ 2");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu(INT)");
         }
     }
@@ -67,7 +67,7 @@ public class CaretOperatorTest extends MeasuredCellsTestSupport {
     @Test
     public void whereverAStatementWritesOne() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "REFUSED Unsupported feature '^'.",
@@ -140,11 +140,11 @@ public class CaretOperatorTest extends MeasuredCellsTestSupport {
                 "REFUSED Unsupported feature '^'.",
                 "SELECT 2 ^ 2;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu(INT)");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS eu2(INT)");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS nb_v");
         }
     }

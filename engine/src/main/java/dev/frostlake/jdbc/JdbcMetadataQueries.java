@@ -223,6 +223,10 @@ final class JdbcMetadataQueries {
         + "\"fk_name\" AS FK_NAME, \"pk_name\" AS PK_NAME, 7 AS DEFERRABILITY "
         + "FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE 1=1";
 
+    private static final String TABLE_PRIVILEGES_PROJECTION =
+        "SELECT TABLE_CATALOG AS TABLE_CAT, TABLE_SCHEMA AS TABLE_SCHEM, TABLE_NAME, GRANTOR, GRANTEE, "
+        + "PRIVILEGE_TYPE AS PRIVILEGE, IS_GRANTABLE FROM ";
+
     private static final String PROCEDURES_PROJECTION =
         "SELECT PROCEDURE_CATALOG AS PROCEDURE_CAT, PROCEDURE_SCHEMA AS PROCEDURE_SCHEM, "
         + "PROCEDURE_NAME, 'user-defined procedure' AS REMARKS, 2 AS PROCEDURE_TYPE, "
@@ -399,6 +403,34 @@ final class JdbcMetadataQueries {
             appendNoMatchGuard(sql, database);
         }
         sql.append(" ORDER BY FUNCTION_CAT, FUNCTION_SCHEM, FUNCTION_NAME");
+        return query(connection, sql.toString());
+    }
+
+    /**
+     * {@code DatabaseMetaData.getTablePrivileges(...)}: the seven JDBC columns over each catalog's
+     * INFORMATION_SCHEMA.TABLE_PRIVILEGES, in the order JDBC gives them. No table pattern lists nothing, as the
+     * account's driver answers it.
+     */
+    static ResultSet tablePrivileges(final Connection connection, final String catalog,
+                                     final String schemaPattern, final String tableNamePattern)
+            throws SQLException {
+        final List<String> catalogs = catalogsInScope(connection, catalog);
+        final StringBuilder sql = new StringBuilder();
+        for (int i = 0; i < catalogs.size(); i++) {
+            final String database = catalogs.get(i);
+            if (i > 0) {
+                sql.append(" UNION ALL ");
+            }
+            sql.append(TABLE_PRIVILEGES_PROJECTION).append(qualifier(database))
+                .append("TABLE_PRIVILEGES WHERE 1=1");
+            appendPattern(sql, "TABLE_SCHEMA", schemaPattern);
+            appendPattern(sql, "TABLE_NAME", tableNamePattern);
+            if (tableNamePattern == null) {
+                sql.append(" AND 1=0");
+            }
+            appendNoMatchGuard(sql, database);
+        }
+        sql.append(" ORDER BY TABLE_CAT, TABLE_SCHEM, TABLE_NAME, PRIVILEGE, GRANTEE");
         return query(connection, sql.toString());
     }
 

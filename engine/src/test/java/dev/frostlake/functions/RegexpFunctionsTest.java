@@ -32,6 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class RegexpFunctionsTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -66,12 +77,7 @@ public class RegexpFunctionsTest extends BaseDatabaseTest {
 
     @Test
     public void replaceInvalidPatternThrows() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT REGEXP_REPLACE('x', '[', 'y')");
-            }
-        });
+        assertEquals("Invalid regular expression: '[', missing ]: [", refusal("SELECT REGEXP_REPLACE('x', '[', 'y')"));
     }
 
     @Test

@@ -41,12 +41,26 @@ final class ColumnScopeWalk extends AstPrinterVisitor {
     @Override
     public String visitWindowFunction(final WindowFunctionExpression expr) {
         shapes.rejectWindowCall(expr, this);
-        return super.visitWindowFunction(expr);
+        final String walked = super.visitWindowFunction(expr);
+        walkWithinGroup(expr.getWithinGroupKeys());
+        return walked;
+    }
+
+    /** The keys of a WITHIN GROUP read the query's relations as an argument does: no name of theirs may miss. */
+    private void walkWithinGroup(final List<Expression> keys) {
+        if (keys != null) {
+            for (final Expression key : keys) {
+                key.accept(this);
+            }
+        }
     }
 
     @Override
     public String visitColumnReference(final ColumnReferenceExpression expr) {
-        context.validateColumnReferenceScope(expr);
+        final ColumnReferenceExpression written = expr instanceof PriorExpression
+            ? ((PriorExpression) expr).writtenReference() : expr instanceof ConnectByRootExpression
+            ? ((ConnectByRootExpression) expr).writtenReference() : null;
+        context.validateColumnReferenceScope(written != null ? written : expr);
         return super.visitColumnReference(expr);
     }
 
@@ -96,6 +110,7 @@ final class ColumnScopeWalk extends AstPrinterVisitor {
             }
             walked = "";
         }
+        walkWithinGroup(expr.getWithinGroupKeys());
         // The call's own shape as written, once the names inside it are walked (see CallShapeRules).
         shapes.rejectCall(written, this);
         return walked;

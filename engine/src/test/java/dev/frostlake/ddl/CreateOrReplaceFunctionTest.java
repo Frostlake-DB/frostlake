@@ -22,13 +22,26 @@ import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
+import java.sql.ResultSet;
 import java.sql.SQLException;
 
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
     private static final Logger logger = LoggerFactory.getLogger(CreateOrReplaceFunctionTest.class);
+
+    /** The one cell a statement answers, as text. */
+    private String cell(final String sql) throws SQLException {
+        try (ResultSet rs = statement.executeQuery(sql)) {
+            assertTrue(rs.next(), sql);
+            final String value = rs.getString(1);
+            assertFalse(rs.next(), sql);
+            return value;
+        }
+    }
 
     @Test
     public void testCreateOrReplaceFunctionFirstTime() throws SQLException {
@@ -37,7 +50,7 @@ public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
         // Should create successfully without error
         statement.execute("CREATE OR REPLACE FUNCTION add_numbers(a INTEGER, b INTEGER) RETURNS INTEGER AS 'a + b'");
 
-        logger.info("Function created successfully");
+        assertEquals("5", cell("SELECT add_numbers(2, 3)"));
     }
 
     @Test
@@ -50,7 +63,7 @@ public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
         // Replace with new implementation - should not throw error
         statement.execute("CREATE OR REPLACE FUNCTION multiply_numbers(a INTEGER, b INTEGER) RETURNS INTEGER AS 'a * b * 2'");
 
-        logger.info("Function replaced successfully");
+        assertEquals("12", cell("SELECT multiply_numbers(2, 3)"));
     }
 
     @Test
@@ -60,13 +73,15 @@ public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
         statement.execute("CREATE FUNCTION subtract_numbers(a INTEGER, b INTEGER) RETURNS INTEGER AS 'a - b'");
 
         // Trying to create again without OR REPLACE should fail
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("CREATE FUNCTION subtract_numbers(a INTEGER, b INTEGER) RETURNS INTEGER AS 'b - a'");
-                
             }
         });
+        assertEquals("SQL compilation error:\nObject 'SUBTRACT_NUMBERS' already exists.", refused.getMessage());
+        assertEquals(2002, refused.getErrorCode());
+        assertEquals("3", cell("SELECT subtract_numbers(5, 2)"));
     }
 
     @Test
@@ -78,7 +93,7 @@ public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
         // This should not throw error
         statement.execute("CREATE FUNCTION IF NOT EXISTS divide_numbers(a INTEGER, b INTEGER) RETURNS INTEGER AS 'b / a'");
 
-        logger.info("IF NOT EXISTS succeeded without error");
+        assertEquals("4.000000", cell("SELECT divide_numbers(8, 2)"));
     }
 
     @Test
@@ -97,6 +112,7 @@ public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
         });
         assertTrue(exception.getMessage().contains("options IF NOT EXISTS and OR REPLACE are incompatible"),
             "unexpected message: " + exception.getMessage());
+        assertEquals("10", cell("SELECT double_number(5)"));
     }
 
     @Test
@@ -110,7 +126,7 @@ public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
         // Replace it
         statement.execute("CREATE OR REPLACE FUNCTION test_schema.square(n INTEGER) RETURNS INTEGER AS 'n * n * n'");
 
-        logger.info("Function in different schema replaced successfully");
+        assertEquals("27", cell("SELECT test_schema.square(3)"));
     }
 
     @Test
@@ -121,6 +137,6 @@ public class CreateOrReplaceFunctionTest extends BaseJdbcTest {
         statement.execute("CREATE OR REPLACE FUNCTION test_func(x INTEGER) RETURNS INTEGER AS 'x * 2'");
         statement.execute("CREATE OR REPLACE FUNCTION test_func(x INTEGER) RETURNS INTEGER AS 'x * 3'");
 
-        logger.info("Multiple replacements succeeded");
+        assertEquals("15", cell("SELECT test_func(5)"));
     }
 }

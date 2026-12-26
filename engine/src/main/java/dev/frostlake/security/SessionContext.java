@@ -75,6 +75,10 @@ public class SessionContext {
      * never becomes readable as {@code $name}.
      */
     private final SessionSettings ownSettings = new SessionSettings();
+    /** The renames of roles and users, oldest first: a session follows the ones made since its last statement. */
+    private final List<PrincipalRename> renames = new ArrayList<PrincipalRename>();
+    /** How many renames there are, read without the list's lock. */
+    private volatile int renameCount;
     /** The settings of the session whose request runs on this thread, when a front-end bound one. */
     private final ThreadLocal<SessionSettings> boundSettings = new ThreadLocal<SessionSettings>();
     /** The owner of the owner's-rights procedure running on this thread (see {@link #getExecutableOwner}). */
@@ -163,6 +167,11 @@ public class SessionContext {
     public String getExecutingUser() {
         final String user = getCurrentUser();
         return "SYSTEM".equals(user) ? getDisplayUser() : user;
+    }
+
+    /** The user a session nobody signed in to runs as, as CURRENT_USER() names it there. */
+    String getUnsignedUser() {
+        return displayUser != null ? displayUser : currentUser;
     }
 
     /** Display name returned by CURRENT_USER() — may differ from the internal security user. */
@@ -372,6 +381,81 @@ public class SessionContext {
         }
     }
 
+    /**
+     * Carries a renamed role into the roles this session uses, so it goes on acting with the role.
+     *
+     * @param from the role's name before
+     * @param to   its name now
+     */
+    public void renameRole(final String from, final String to) {
+        // The engine's own roles, which a session that has set none takes, and the running session's own.
+        ownRoles.renameRole(from, to);
+        final SessionSettings bound = boundSettings.get();
+        if (bound != null && bound.getRoles() != null) {
+            bound.getRoles().renameRole(from, to);
+        }
+        noteRename(false, from, to);
+    }
+
+    /**
+     * Carries a renamed user into the sessions that run as the user: the running one now, every other session at its
+     * next statement.
+     *
+     * @param from the user's name before, as the catalog kept it
+     * @param to   its name now
+     */
+    public void renameUser(final String from, final String to) {
+        final String held = from.toUpperCase(Locale.ROOT);
+        if (held.equals(currentUser)) {
+            setCurrentUser(to);
+        }
+        if (held.equals(displayUser)) {
+            setDisplayUser(to);
+        }
+        final SessionSettings bound = boundSettings.get();
+        if (bound != null && from.equals(bound.getUser())) {
+            bound.setUser(to);
+        }
+        noteRename(true, from, to);
+    }
+
+    /** Keeps a rename for the other sessions to follow; the running session has followed it. */
+    private void noteRename(final boolean user, final String from, final String to) {
+        synchronized (renames) {
+            final SessionSettings bound = boundSettings.get();
+            final boolean current = bound != null && bound.getRenamesFollowed() == renames.size();
+            renames.add(new PrincipalRename(user, from, to));
+            renameCount = renames.size();
+            if (current) {
+                bound.setRenamesFollowed(renameCount);
+            }
+        }
+    }
+
+    /**
+     * Brings a session up to the renames of roles and users made since its last statement, so it goes on acting with
+     * a role, and as a user, another session renamed. A session's first statement starts from the names as they are.
+     */
+    private void followRenames(final SessionSettings settings) {
+        if (settings.getRenamesFollowed() == renameCount) {
+            return;
+        }
+        synchronized (renames) {
+            final int followed = settings.getRenamesFollowed();
+            for (int i = Math.max(followed, 0); followed >= 0 && i < renames.size(); i++) {
+                final PrincipalRename rename = renames.get(i);
+                if (rename.isUser()) {
+                    if (rename.getFrom().equals(settings.getUser())) {
+                        settings.setUser(rename.getTo());
+                    }
+                } else if (settings.getRoles() != null) {
+                    settings.getRoles().renameRole(rename.getFrom(), rename.getTo());
+                }
+            }
+            settings.setRenamesFollowed(renames.size());
+        }
+    }
+
     public void clearActiveRoles() {
         final Set<String> active = ownedRoles().activeRoles();
         active.clear();
@@ -441,6 +525,9 @@ public class SessionContext {
      */
     public void bindSettings(final SessionSettings settings) {
         boundSettings.set(settings);
+        if (settings != null) {
+            followRenames(settings);
+        }
         // What the thread's statements create from here on is the bound session's.
         StatementSession.bind(settings == null ? null : Long.valueOf(settings.getSessionNumber()));
     }
@@ -622,7 +709,7 @@ public class SessionContext {
     }
 
     public Map<String, Object> getAllSessionParameters() {
-        return new HashMap<>(settings().parameters());
+        return settings().setParameters();
     }
 
     /** Every session variable SET defined, in creation order — what SHOW VARIABLES lists. */
@@ -694,13 +781,16 @@ public class SessionContext {
 
     private static void restore(final Map<String, Object> held, final Map<String, Object> logged,
                                 final Set<String> unkept) {
-        final Iterator<String> names = held.keySet().iterator();
-        while (names.hasNext()) {
-            final String name = names.next();
-            if (!logged.containsKey(name) && !unkept.contains(name)) {
-                names.remove();
+        // The walk holds the map's own lock, which a read of the session's parameters beside it takes too.
+        synchronized (held) {
+            final Iterator<String> names = held.keySet().iterator();
+            while (names.hasNext()) {
+                final String name = names.next();
+                if (!logged.containsKey(name) && !unkept.contains(name)) {
+                    names.remove();
+                }
             }
+            held.putAll(logged);
         }
-        held.putAll(logged);
     }
 }

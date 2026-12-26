@@ -9,7 +9,7 @@
       {"sql": "ALTER TABLE t SET TAG cost_center = 'engineering'"},
       {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't', 'TABLE')", "expect": {"value": "engineering"}},
       {"sql": "ALTER TABLE t UNSET TAG cost_center"},
-      {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't', 'TABLE')", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't', 'TABLE')", "expect": {"rows": [[null]]}}
     ]},
     {"name": "set-and-unset-tag-on-column", "steps": [
       {"sql": "CREATE TAG cost_center"},
@@ -17,7 +17,7 @@
       {"sql": "ALTER TABLE t ALTER COLUMN name SET TAG cost_center = 'pii'"},
       {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't.name', 'COLUMN')", "expect": {"value": "pii"}},
       {"sql": "ALTER TABLE t ALTER COLUMN name UNSET TAG cost_center"},
-      {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't.name', 'COLUMN')", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't.name', 'COLUMN')", "expect": {"rows": [[null]]}}
     ]},
     {"name": "set-tag-on-view", "steps": [
       {"sql": "CREATE TAG cost_center"},
@@ -68,11 +68,11 @@
     {"name": "allowed-values-enforced", "steps": [
       {"sql": "CREATE TAG sensitivity ALLOWED_VALUES 'PUBLIC', 'CONFIDENTIAL'"},
       {"sql": "CREATE TABLE t (id INTEGER, name VARCHAR)"},
-      {"sql": "ALTER TABLE t SET TAG sensitivity = 'SECRET'", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE t SET TAG sensitivity = 'SECRET'", "expect": {"error": {"messageContains": "Value 'SECRET' is not allowed by the specified allowed_values for tag 'SENSITIVITY'"}}}
     ]},
     {"name": "set-undefined-tag-fails", "steps": [
       {"sql": "CREATE TABLE t (id INTEGER, name VARCHAR)"},
-      {"sql": "ALTER TABLE t SET TAG no_such_tag = 'x'", "expect": {"error": {}}}
+      {"sql": "ALTER TABLE t SET TAG no_such_tag = 'x'", "expect": {"error": {"messageContains": "NO_SUCH_TAG' does not exist or not authorized"}}}
     ]},
     {"name": "system-get-tag-reads-value", "steps": [
       {"sql": "CREATE TAG cost_center"},
@@ -82,7 +82,7 @@
       {"sql": "ALTER TABLE t ALTER COLUMN name SET TAG cost_center = 'pii'"},
       {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't', 'TABLE')", "expect": {"value": "engineering"}},
       {"sql": "SELECT SYSTEM$GET_TAG('cost_center', 't.name', 'COLUMN')", "expect": {"value": "pii"}},
-      {"sql": "SELECT SYSTEM$GET_TAG('sensitivity', 't', 'TABLE')", "expect": {"rows": [["NULL"]]}}
+      {"sql": "SELECT SYSTEM$GET_TAG('sensitivity', 't', 'TABLE')", "expect": {"rows": [[null]]}}
     ]},
     {"name": "tag-references-is-not-a-view-and-tags-read-back-through-get-tag", "steps": [
       {"sql": "CREATE TAG cost_center"},

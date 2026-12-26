@@ -18,12 +18,15 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.MethodOrderer;
 import org.junit.jupiter.api.Order;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.TestMethodOrder;
 
 import java.util.Locale;
+import java.util.Set;
+import java.util.TreeSet;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
@@ -168,6 +171,11 @@ public class TopLimitTest extends BaseDatabaseTest {
     public void testTopLargerThanData() {
         final ResultSet result = engine.executeQuery("SELECT TOP 100 * FROM numbers");
         assertEquals(20, result.getRowCount(), "Should return all 20 rows when TOP exceeds data");
+        final Set<Object> ids = new TreeSet<>();
+        for (final Row row : result.getRows()) {
+            ids.add(row.getValue(0));
+        }
+        assertEquals("[1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20]", ids.toString());
     }
 
     @Test
@@ -206,6 +214,9 @@ public class TopLimitTest extends BaseDatabaseTest {
         final ResultSet result = engine.executeQuery("SELECT * FROM numbers ORDER BY id FETCH FIRST 3 ONLY");
 
         assertEquals(3, result.getRowCount(), "FETCH FIRST 3 ONLY should return 3 rows");
+        assertEquals(1L, result.getRows().get(0).getValue(0));
+        assertEquals(2L, result.getRows().get(1).getValue(0));
+        assertEquals(3L, result.getRows().get(2).getValue(0));
     }
 
     @Test
@@ -314,5 +325,7 @@ public class TopLimitTest extends BaseDatabaseTest {
             """);
 
         assertEquals(1, result.getRowCount(), "Should return 1 aggregated row");
+        // The odd ids sum to 1000 and the even ones to 1100; descending, "odd" comes first.
+        assertEquals("odd|1000", rowsInAnyOrder(result));
     }
 }

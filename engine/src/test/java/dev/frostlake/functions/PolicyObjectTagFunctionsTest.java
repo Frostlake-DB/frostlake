@@ -32,11 +32,11 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
 
     @Test
     public void outsideAPolicy() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED Invalid system$get_tag_on_current_table function invocation.It can only be invoked from a "
@@ -87,11 +87,11 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void inAViewAndAFunction() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 2), (3, 4)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG tg2");
             assertAnswer(
                 "REFUSED Invalid system$get_tag_on_current_table function invocation.It can only be invoked from "
@@ -109,20 +109,20 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unknown function FT.",
                 "SELECT ft()");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ft()");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vt");
         }
     }
 
     @Test
     public void inABlock() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED Invalid system$get_tag_on_current_table function invocation.It can only be invoked from a "
@@ -152,11 +152,11 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void inARoutinesBodyAndAView() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 2), (3, 4)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG tg2");
             assertAnswer(
                 "REFUSED Invalid system$get_tag_on_current_table function invocation.It can only be invoked from "
@@ -191,28 +191,28 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
                 "CREATE OR REPLACE VIEW vt3 AS SELECT a FROM t WHERE SYSTEM$GET_TAG_ON_CURRENT_TABLE('tg2') IS "
                     + "NULL");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pt2()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ft3()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ft4()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS ft5()");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vt2");
-            answer(
+            engine.execute(
                 "DROP VIEW IF EXISTS vt3");
         }
     }
 
     @Test
     public void theCountAndTheKindOfTheArgument() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 7 | too many arguments for function "
@@ -238,11 +238,11 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void aPolicyReadsTheTagOfWhatItProtects() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 2), (3, 4)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG tg2");
             assertAnswer(
                 "Masking policy MP1 successfully created.",
@@ -339,26 +339,25 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
             assertAnswer(
                 "Statement executed successfully.",
                 "ALTER TABLE tp MODIFY COLUMN a SET TAG tg2 = 'x'");
-            answer(
-                "SELECT a FROM tp");
+            assertEngineAnswer("1", "SELECT a FROM tp");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tm");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tr");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS tp");
-            answer(
+            engine.execute(
                 "DROP MASKING POLICY IF EXISTS mp1");
-            answer(
+            engine.execute(
                 "DROP MASKING POLICY IF EXISTS mp2");
-            answer(
+            engine.execute(
                 "DROP ROW ACCESS POLICY IF EXISTS rp1");
-            answer(
+            engine.execute(
                 "DROP ROW ACCESS POLICY IF EXISTS rp2");
-            answer(
+            engine.execute(
                 "DROP PROJECTION POLICY IF EXISTS pp1");
-            answer(
+            engine.execute(
                 "DROP PROJECTION POLICY IF EXISTS pp2");
         }
     }
@@ -366,11 +365,11 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
     @Test
     public void theKindsOfPolicyAndTheTagsTheyName() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE t (a INT, b INT)");
-            answer(
+            engine.execute(
                 "INSERT INTO t VALUES (1, 2), (3, 4)");
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TAG tg2");
             assertAnswer(
                 "REFUSED Invalid system$get_tag_on_current_table function invocation.It can only be invoked from "
@@ -411,17 +410,17 @@ public class PolicyObjectTagFunctionsTest extends MeasuredCellsTestSupport {
                 "CREATE OR REPLACE MASKING POLICY mp5 AS (v INT) RETURNS INT -> "
                     + "IFF(SYSTEM$GET_TAG_ON_CURRENT_COLUMN('nosuch_tag') = 'x', v, NULL)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP AGGREGATION POLICY IF EXISTS ap1");
-            answer(
+            engine.execute(
                 "DROP AGGREGATION POLICY IF EXISTS ap2");
-            answer(
+            engine.execute(
                 "DROP ROW ACCESS POLICY IF EXISTS rp3");
-            answer(
+            engine.execute(
                 "DROP MASKING POLICY IF EXISTS mp3");
-            answer(
+            engine.execute(
                 "DROP MASKING POLICY IF EXISTS mp4");
-            answer(
+            engine.execute(
                 "DROP MASKING POLICY IF EXISTS mp5");
         }
     }

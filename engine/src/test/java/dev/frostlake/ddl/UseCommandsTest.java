@@ -20,7 +20,8 @@ import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.ExecutionResult;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -28,12 +29,18 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class UseCommandsTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     @Test
     public void testUseDatabase() {
         engine.execute("CREATE DATABASE use_test_db");
         final ExecutionResult result = engine.execute("USE DATABASE use_test_db");
 
         assertTrue(result.isSuccess(), "USE DATABASE should succeed");
+        assertEquals("USE_TEST_DB", answerOf("SELECT CURRENT_DATABASE()"));
     }
 
     @Test
@@ -42,6 +49,7 @@ public class UseCommandsTest extends BaseDatabaseTest {
         final ExecutionResult result = engine.execute("USE SCHEMA use_test_schema");
 
         assertTrue(result.isSuccess(), "USE SCHEMA should succeed");
+        assertEquals("USE_TEST_SCHEMA", answerOf("SELECT CURRENT_SCHEMA()"));
     }
 
     @Test
@@ -54,12 +62,9 @@ public class UseCommandsTest extends BaseDatabaseTest {
         // Create table in new context
         engine.execute("CREATE TABLE test_table (id INTEGER)");
 
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.execute("SELECT * FROM test_table");
-            }
-        }, "Should be able to query table in current schema");
+        assertEquals("ANOTHER_DB.ANOTHER_SCHEMA",
+            answerOf("SELECT CURRENT_DATABASE() || '.' || CURRENT_SCHEMA()"));
+        assertEquals("0", answerOf("SELECT COUNT(*) FROM another_db.another_schema.test_table"));
     }
 
     @Test
@@ -69,25 +74,29 @@ public class UseCommandsTest extends BaseDatabaseTest {
 
         engine.execute("USE SCHEMA schema1");
         engine.execute("CREATE TABLE users (id INTEGER)");
+        engine.execute("INSERT INTO users VALUES (1)");
 
         engine.execute("USE SCHEMA schema2");
         engine.execute("CREATE TABLE products (id INTEGER)");
+        engine.execute("INSERT INTO products VALUES (2)");
 
-        // Verify each schema has its own table
+        // Each schema has its own table, and only its own.
         engine.execute("USE SCHEMA schema1");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT * FROM users");
-            }
-        }, "Should find users in schema1");
+        assertEquals("1", answerOf("SELECT id FROM users"));
+        assertNotFound("SELECT * FROM products");
 
         engine.execute("USE SCHEMA schema2");
-        assertDoesNotThrow(new Executable() {
+        assertEquals("2", answerOf("SELECT id FROM products"));
+        assertNotFound("SELECT * FROM users");
+    }
+
+    private void assertNotFound(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
             @Override
-            public void execute() throws Throwable {
-                engine.executeQuery("SELECT * FROM products");
+            public void execute() {
+                engine.executeQuery(sql);
             }
-        }, "Should find products in schema2");
+        });
+        assertTrue(refused.getMessage().contains("does not exist or not authorized."), refused.getMessage());
     }
 }

@@ -62,6 +62,7 @@ public class LateralBeforeJoinOrderTest extends BaseDatabaseTest {
             ORDER BY label_id
             """);
         assertEquals(2, rs.getRows().size());
+        assertEquals("c1|l1|first ;; c1|l2|second", rowsInAnyOrder(rs));
     }
 
     @Test

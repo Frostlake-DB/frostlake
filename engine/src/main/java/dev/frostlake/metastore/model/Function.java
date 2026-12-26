@@ -36,6 +36,7 @@ public class Function extends SqlObject implements Routine {
     private final String body;
     private final boolean isTableFunction;
     private final UdfLanguage language;
+    private transient volatile Object bodyPlan;
     private final String handler;
     private final String runtimeVersion;
     private NullHandling nullHandling = NullHandling.CALLED_ON_NULL_INPUT;
@@ -109,6 +110,25 @@ public class Function extends SqlObject implements Routine {
 
     public String getBody() {
         return body;
+    }
+
+    /**
+     * What the engine settled about the body when it was first called, kept with the function it holds for: neither
+     * the body nor the parameters change while the function lives.
+     *
+     * @return the plan, or null before the first call
+     */
+    public Object getBodyPlan() {
+        return bodyPlan;
+    }
+
+    /**
+     * Keeps what the engine settled about the body (see {@link #getBodyPlan}).
+     *
+     * @param plan the plan
+     */
+    public void setBodyPlan(final Object plan) {
+        this.bodyPlan = plan;
     }
 
     public boolean isTableFunction() {

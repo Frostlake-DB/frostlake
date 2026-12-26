@@ -263,4 +263,12 @@ public class LaterStatementLinesTest extends BaseDatabaseTest {
         assertEquals(lines(at(10, ";"), at(32, "<EOF>")), refusal("SELECT 1 +; BEGIN; SELECT 1 FROM"));
         assertEquals(lines(at(10, ";"), at(35, "y")), refusal("SELECT 1 +; BEGIN WORK; SELECT 1 x y"));
     }
+
+    @Test
+    public void aBracketAfterATableWithNoColumnsIsAStatementOfItsOwn() {
+        // The list written behind the semicolon is read as a query in brackets, which holds none.
+        assertEquals(lines(at(15, ";"), at(18, "a")), refusal("CREATE TABLE t ; (a INT)"));
+        assertEquals(lines(at(15, ";")), refusal("CREATE TABLE t ; (SELECT 1)"));
+        assertEquals(lines(at(1, "a")), refusal("(a INT)"));
+    }
 }

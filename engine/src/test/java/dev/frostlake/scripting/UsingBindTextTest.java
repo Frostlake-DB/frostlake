@@ -31,9 +31,9 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aCursorsInfinityAndOtherFloats() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 106 : Numeric value 'inf' "
@@ -152,7 +152,9 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
                 + "is not recognized",
             "DECLARE x FLOAT DEFAULT 'inf'::FLOAT; c CURSOR FOR SELECT id FROM fz WHERE id < ? ORDER BY id DESC; "
                 + "r INT DEFAULT 0; BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 99 : Numeric value '1e+308' "
+                + "is not recognized",
             "DECLARE x FLOAT DEFAULT 1e308; c CURSOR FOR SELECT id FROM fz WHERE id < ?; r INT DEFAULT 0; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -172,9 +174,9 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theTextOfEachType() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "VARCHAR(4)[LOB]",
@@ -196,7 +198,8 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "VARCHAR(29)[LOB]",
             "DECLARE x TIMESTAMP_NTZ DEFAULT '2024-01-15 10:20:30.5'; c CURSOR FOR SELECT SYSTEM$TYPEOF(?) AS v; "
                 + "r VARCHAR; BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "2024-01-15 10:20:30.500000000",
             "DECLARE x TIMESTAMP_NTZ DEFAULT '2024-01-15 10:20:30.5'; c CURSOR FOR SELECT ? AS v; r VARCHAR; "
                 + "BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -231,16 +234,20 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "12345678901234567890",
             "DECLARE x NUMBER(38,0) DEFAULT 12345678901234567890; c CURSOR FOR SELECT ? AS v; r VARCHAR; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "VARCHAR(10)[LOB]",
             "DECLARE x VARIANT DEFAULT PARSE_JSON('{\"a\": 1}'); c CURSOR FOR SELECT SYSTEM$TYPEOF(?) AS v; r "
                 + "VARCHAR; BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "{ | \"a\": 1 | }",
             "DECLARE x VARIANT DEFAULT PARSE_JSON('{\"a\": 1}'); c CURSOR FOR SELECT ? AS v; r VARCHAR; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "VARCHAR(8)[LOB]",
             "DECLARE x ARRAY DEFAULT ARRAY_CONSTRUCT(1, 2); c CURSOR FOR SELECT SYSTEM$TYPEOF(?) AS v; r VARCHAR; "
                 + "BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "[ | 1, | 2 | ]",
             "DECLARE x ARRAY DEFAULT ARRAY_CONSTRUCT(1, 2); c CURSOR FOR SELECT ? AS v; r VARCHAR; BEGIN OPEN c "
                 + "USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -283,7 +290,8 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "it's",
             "DECLARE x VARCHAR DEFAULT 'it''s'; c CURSOR FOR SELECT ? AS v; r VARCHAR; BEGIN OPEN c USING (x); "
                 + "FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "VARCHAR[LOB]",
             "DECLARE x INT; c CURSOR FOR SELECT SYSTEM$TYPEOF(?) AS v; r VARCHAR; BEGIN OPEN c USING (x); FETCH c "
                 + "INTO r; RETURN r; END;");
         assertAnswer(
@@ -294,7 +302,8 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "VARCHAR(36)[LOB]",
             "DECLARE x TIMESTAMP_TZ DEFAULT '2024-01-15 10:20:30 +02:00'; c CURSOR FOR SELECT SYSTEM$TYPEOF(?) AS "
                 + "v; r VARCHAR; BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "2024-01-15 10:20:30.000000000 +02:00",
             "DECLARE x TIMESTAMP_TZ DEFAULT '2024-01-15 10:20:30 +02:00'; c CURSOR FOR SELECT ? AS v; r VARCHAR; "
                 + "BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -329,7 +338,9 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "5",
             "DECLARE x BOOLEAN DEFAULT TRUE; c CURSOR FOR SELECT id FROM fz WHERE b = ?; r INT DEFAULT 0; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        // The bound text is shifted as a text is, into a TIMESTAMP_NTZ, and the VARCHAR takes that one's text.
+        assertAnswer(
+            "2024-01-16 00:00:00.000",
             "DECLARE x DATE DEFAULT '2024-01-15'; c CURSOR FOR SELECT DATEADD(day, 1, ?) AS v; r VARCHAR; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -348,9 +359,9 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aDynamicTextsUsing() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
         assertAnswer(
             "VARCHAR(3)[LOB]",
@@ -396,13 +407,15 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whereAStatementWantsMoreThanAText() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (n NUMBER(10,2), d DATE, s VARCHAR)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 94 : SQL compilation error: | "
+                + "Invalid row count '?' in limit clause",
             "DECLARE x INT DEFAULT 1; c CURSOR FOR SELECT id FROM fz ORDER BY id LIMIT ?; r VARCHAR; BEGIN OPEN c "
                 + "USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -410,10 +423,13 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
                 + "error: | Invalid row count '?' in limit clause",
             "DECLARE x INT DEFAULT 1; BEGIN LET rs RESULTSET := (EXECUTE IMMEDIATE 'SELECT id FROM fz ORDER BY id "
                 + "LIMIT ?' USING (x)); RETURN TABLE(rs); END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 49 unexpected '?'.",
             "DECLARE x INT DEFAULT 1; c CURSOR FOR SELECT TOP ? id FROM fz ORDER BY id; r VARCHAR; BEGIN OPEN c "
                 + "USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 103 : SQL compilation error: "
+                + "| Invalid row count '?' in result offset clause",
             "DECLARE x INT DEFAULT 1; c CURSOR FOR SELECT id FROM fz ORDER BY id LIMIT 2 OFFSET ?; r VARCHAR; "
                 + "BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -484,7 +500,9 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
                 + "VARCHAR(1), VARCHAR(1))",
             "DECLARE x BOOLEAN DEFAULT TRUE; c CURSOR FOR SELECT IFF(?, 't', 'f') AS v; r VARCHAR; BEGIN OPEN c "
                 + "USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 101 : SQL compilation error: "
+                + "| Invalid data type [VARCHAR(4)] for predicate [?]",
             "DECLARE x BOOLEAN DEFAULT TRUE; c CURSOR FOR SELECT id FROM fz WHERE ? ORDER BY id; r VARCHAR; BEGIN "
                 + "OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -504,7 +522,9 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
                 + "error: | Function EXTRACT does not support VARCHAR(10) argument type",
             "DECLARE x DATE DEFAULT '2024-01-15'; c CURSOR FOR SELECT YEAR(?) AS v; r VARCHAR; BEGIN OPEN c USING "
                 + "(x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 86 : Numeric value "
+                + "'2024-01-15' is not recognized",
             "DECLARE x DATE DEFAULT '2024-01-15'; c CURSOR FOR SELECT ? + 1 AS v; r VARCHAR; BEGIN OPEN c USING "
                 + "(x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -520,7 +540,8 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "29",
             "DECLARE x TIMESTAMP_LTZ DEFAULT '2024-01-15 10:20:30'; c CURSOR FOR SELECT LENGTH(?) AS v; r "
                 + "VARCHAR; BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "2024-01-15 10:20:30.500",
             "DECLARE x TIMESTAMP_NTZ(3) DEFAULT '2024-01-15 10:20:30.5'; c CURSOR FOR SELECT ? AS v; r VARCHAR; "
                 + "BEGIN OPEN c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -571,7 +592,8 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
             "6162",
             "DECLARE x BINARY DEFAULT TO_BINARY('ab', 'UTF-8'); c CURSOR FOR SELECT ? AS v; r VARCHAR; BEGIN OPEN "
                 + "c USING (x); FETCH c INTO r; RETURN r; END;");
-        answer(
+        assertEngineAnswer(
+            "{ | \"a\": 1 | }",
             "DECLARE x OBJECT DEFAULT OBJECT_CONSTRUCT('a', 1); c CURSOR FOR SELECT ? AS v; r VARCHAR; BEGIN OPEN "
                 + "c USING (x); FETCH c INTO r; RETURN r; END;");
         assertAnswer(
@@ -590,11 +612,11 @@ public class UsingBindTextTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aWriteThroughADynamicText() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE fz (id INT, b BOOLEAN)");
-        answer(
+        engine.execute(
             "INSERT INTO fz VALUES (5, TRUE), (7, FALSE)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tn (n NUMBER(10,2), d DATE, s VARCHAR)");
         assertAnswer(
             "done",

@@ -154,7 +154,8 @@ public class JavaInstanceHandlerTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED SQL compilation error: | Unknown function FNOMETHOD.",
             "SELECT fnomethod(1)");
-        answer(
+        assertRefusedHolding(
+            "java.lang.ClassNotFoundException: G",
             "CREATE OR REPLACE FUNCTION fnoclass(x NUMBER) RETURNS NUMBER LANGUAGE JAVA HANDLER = 'G.f' AS $$ "
                 + "class H { public int f(int x) { return x; } } $$");
         assertAnswer(

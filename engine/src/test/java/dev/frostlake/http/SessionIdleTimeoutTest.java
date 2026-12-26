@@ -46,6 +46,12 @@ public class SessionIdleTimeoutTest {
     private static final ObjectMapper MAPPER = new ObjectMapper();
     private static final long FOUR_HOURS_MS = 4L * 60 * 60 * 1000;
 
+    /** How long a session may idle before the sweep of the heartbeat test expires it. */
+    private static final long IDLE_TIMEOUT_MS = 1500L;
+
+    /** How long both sessions idle before the heartbeat: longer than {@link #IDLE_TIMEOUT_MS}. */
+    private static final long IDLE_PAUSE_MS = 1600L;
+
     private final HttpClient client = HttpClient.newHttpClient();
     private DatabaseHttpServer server;
     private String baseUrl;
@@ -133,14 +139,17 @@ public class SessionIdleTimeoutTest {
         startServer(configWithTimeout(null));
         final String kept = newSession();
         final String idle = newSession();
-        Thread.sleep(120);
+        // The sweep below expires what has idled 1.5 s: the idle session has idled longer, and the kept one, whose
+        // heartbeat comes after the pause, has the whole 1.5 s left to reach the sweep.
+        Thread.sleep(IDLE_PAUSE_MS);
         final HttpResponse<String> beat = post("/api/sessions/" + kept + "/heartbeat", "");
         assertEquals(200, beat.statusCode());
         final JsonNode answer = MAPPER.readTree(beat.body());
         assertTrue(answer.get("success").asBoolean());
         assertEquals(kept, answer.get("sessionId").asText());
 
-        assertEquals(1, server.getEngine().expireIdleSessions(100), "only the session that sent no heartbeat idled out");
+        assertEquals(1, server.getEngine().expireIdleSessions(IDLE_TIMEOUT_MS),
+            "only the session that sent no heartbeat idled out");
         assertNotNull(server.getEngine().getSession(kept));
         assertNull(server.getEngine().getSession(idle));
         assertEquals(404, post("/api/sessions/" + idle + "/heartbeat", "").statusCode());

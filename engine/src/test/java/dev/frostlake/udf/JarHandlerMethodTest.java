@@ -120,8 +120,8 @@ public class JarHandlerMethodTest extends MeasuredCellsTestSupport {
                     + "('@jhm_st/jh.jar') HANDLER = 'JhNoSuch.f'",
                     "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: "
                         + "JhNoSuch | \tat java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | "
-                        + "\tat java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function "
+                        + "\tat java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function "
                         + "JH_NOCLASS with handler JhNoSuch.f"},
                 {"CREATE OR REPLACE FUNCTION jh_inst(x NUMBER) RETURNS NUMBER LANGUAGE JAVA IMPORTS = "
                     + "('@jhm_st/jh.jar') HANDLER = 'JhInst.inst'",
@@ -142,8 +142,8 @@ public class JarHandlerMethodTest extends MeasuredCellsTestSupport {
                     "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: "
                         + "no.such.pkg.JhOk | \tat "
                         + "java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function JH_PKG "
+                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function JH_PKG "
                         + "with handler no.such.pkg.JhOk.ok"},
                 {"CREATE OR REPLACE PROCEDURE jp_ok(x NUMBER) RETURNS VARCHAR LANGUAGE JAVA "
                     + "RUNTIME_VERSION = '11' PACKAGES = ('com.snowflake:snowpark:latest') IMPORTS = "
@@ -176,8 +176,8 @@ public class JarHandlerMethodTest extends MeasuredCellsTestSupport {
                     + "('@jhm_st/jh.jar') HANDLER = 'JpNoSuch.run'",
                     "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: "
                         + "JpNoSuch | \tat java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | "
-                        + "\tat java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function "
+                        + "\tat java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function "
                         + "JP_NOCLASS with handler JpNoSuch.run"},
             });
             engine.execute("PUT file://" + replaced.toAbsolutePath()
@@ -193,8 +193,8 @@ public class JarHandlerMethodTest extends MeasuredCellsTestSupport {
                 {"CALL jp_ok(1)",
                     "REFUSED User Error Report:  | Java Stack Trace: | java.lang.ClassNotFoundException: "
                         + "JpOk | \tat java.base/java.net.URLClassLoader.findClass(URLClassLoader.java:476) | \tat "
-                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:589) | \tat "
-                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:522) |  in function JP_OK "
+                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:594) | \tat "
+                        + "java.base/java.lang.ClassLoader.loadClass(ClassLoader.java:527) |  in function JP_OK "
                         + "with handler JpOk.run"},
             });
         } finally {

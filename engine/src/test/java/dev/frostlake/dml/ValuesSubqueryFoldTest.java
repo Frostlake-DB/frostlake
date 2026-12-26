@@ -44,7 +44,9 @@ public class ValuesSubqueryFoldTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [SCALED_ROUND_INT_DIVIDE(0, 2)] in VALUES "
                 + "clause",
             "INSERT INTO sink VALUES ((SELECT MIN(id) FROM dz)/2)");
-        answer("INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz WHERE id > 0))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [1 / (CAST((SELECT MIN(DZ.ID) AS "
+                + "\"MIN(ID)\" FROM DZ AS DZ WHERE DZ.ID > 0) AS NUMBER(38,0)))] in VALUES clause",
+            "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz WHERE id > 0))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / (TO_NUMBER('a', 18, 5))] in VALUES "
                 + "clause",
             "INSERT INTO sink VALUES (1/(SELECT 'a'))");
@@ -52,7 +54,9 @@ public class ValuesSubqueryFoldTest extends MeasuredCellsTestSupport {
         assertAnswer("1|0", "SELECT COUNT(*), COUNT(x) FROM sink");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 3] in VALUES clause",
             "INSERT INTO sink VALUES (1/(SELECT COUNT(*) FROM dz))");
-        answer("INSERT INTO sink VALUES (1/(SELECT SUM(id) FROM dz))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [1 / (SELECT SUM(CAST(DZ.ID AS "
+                + "NUMBER(38,0))) AS \"SUM(ID)\" FROM DZ AS DZ)] in VALUES clause",
+            "INSERT INTO sink VALUES (1/(SELECT SUM(id) FROM dz))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 2] in VALUES clause",
             "INSERT INTO sink VALUES (1/(SELECT 2))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 5] in VALUES clause",
@@ -92,14 +96,16 @@ public class ValuesSubqueryFoldTest extends MeasuredCellsTestSupport {
         assertAnswer("1", "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dze))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 3] in VALUES clause",
             "INSERT INTO sink VALUES (1/(SELECT COUNT(id) FROM dz))");
-        answer("INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dzv))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 0] in VALUES clause",
+            "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dzv))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 1.5] in VALUES clause",
             "INSERT INTO sink VALUES (1/(SELECT MIN(n) FROM dzn))");
         assertAnswer("1", "INSERT INTO sink VALUES (2/(SELECT MAX(id) FROM dz))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [7 / 2] in VALUES clause",
             "INSERT INTO sink VALUES ((SELECT 7)/2)");
         assertAnswer("1", "INSERT INTO sink VALUES ((SELECT MAX(id) FROM dz)/(SELECT 2))");
-        answer("INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz LIMIT 1))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 0] in VALUES clause",
+            "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz LIMIT 1))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [(1 / 0) * 2] in VALUES clause",
             "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz) * 2)");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [SQRT(4.0)] in VALUES clause",
@@ -117,12 +123,18 @@ public class ValuesSubqueryFoldTest extends MeasuredCellsTestSupport {
             "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM test_db.test_schema.dz))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [7 / 2] in VALUES clause",
             "SELECT $1 FROM VALUES ((SELECT 7)/2)");
-        answer("INSERT INTO sink VALUES (1/(SELECT 2 FROM dz LIMIT 1))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [1 / (CAST((SELECT 2 AS \"2\" FROM "
+                + "TABLE (GENERATOR(ROWCOUNT => 1, rowCount => 1))) AS NUMBER(1,0)))] in VALUES clause",
+            "INSERT INTO sink VALUES (1/(SELECT 2 FROM dz LIMIT 1))");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / (CAST(1 / 3 AS NUMBER(7,6)))] in "
                 + "VALUES clause",
             "INSERT INTO sink VALUES (1/(SELECT 1/3))");
-        answer("INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz GROUP BY id LIMIT 1))");
-        answer("INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz) / 2)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [1 / (CAST((SELECT MIN(DZ.ID) AS "
+                + "\"MIN(ID)\" FROM DZ AS DZ GROUP BY DZ.ID LIMIT 1 OFFSET 0) AS NUMBER(38,0)))] in VALUES clause",
+            "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz GROUP BY id LIMIT 1))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid expression [(CAST(1 / 0 AS NUMBER(13,12))) / 2] "
+                + "in VALUES clause",
+            "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz) / 2)");
         assertAnswer("REFUSED SQL compilation error: | Invalid expression [1 / 0] in VALUES clause",
             "INSERT INTO sink VALUES (1/(SELECT MIN(id) FROM dz)), (1/(SELECT 2.5))");
         assertAnswer("2", "INSERT INTO sink VALUES (1/(SELECT NULL)), (2)");

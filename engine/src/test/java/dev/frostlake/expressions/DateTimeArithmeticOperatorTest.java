@@ -36,6 +36,17 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  */
 public class DateTimeArithmeticOperatorTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     @Override
     protected void setupTest() {
         engine.execute("CREATE TABLE t (d DATE, ts TIMESTAMP, d2 DATE)");
@@ -120,18 +131,8 @@ public class DateTimeArithmeticOperatorTest extends BaseDatabaseTest {
 
     @Test
     public void nonDateStringArithmeticStillErrors() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT 'hello' + 5");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT 'hello' - 'world'");
-            }
-        });
+        assertEquals("Numeric value 'hello' is not recognized", refusal("SELECT 'hello' + 5"));
+        assertEquals("Numeric value 'hello' is not recognized", refusal("SELECT 'hello' - 'world'"));
     }
 
     @Test

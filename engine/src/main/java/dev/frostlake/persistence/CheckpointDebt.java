@@ -16,10 +16,17 @@
 
 package dev.frostlake.persistence;
 
+import java.util.ArrayList;
+import java.util.Collections;
+import java.util.LinkedHashSet;
+import java.util.List;
+import java.util.Set;
+
 /**
  * What a statement read that its write-ahead log record cannot read again. The log replays a statement from its text,
- * so a restart would read the stage's files as they are then, which a purge or an overwrite has changed, and call a
- * function written in a handler language again, which may answer otherwise. A statement that read either owes a
+ * so a restart would call a function written in a handler language again, which may answer otherwise, and read a stage's
+ * files as they are then, where the log could not take what the statement read of them (see
+ * {@link dev.frostlake.executor.RecordedReads}). A statement that read such a thing owes a
  * checkpoint once it is logged, which keeps what it wrote as it wrote it (see DatabaseEngine). The debt is noted on
  * the calling thread, where the statement runs.
  */
@@ -28,6 +35,9 @@ public final class CheckpointDebt {
     private static final ThreadLocal<Boolean> OWED = new ThreadLocal<Boolean>();
 
     private static final ThreadLocal<Boolean> OWED_UNLOGGED = new ThreadLocal<Boolean>();
+
+    /** The view streams the thread's statement re-bound, each by its name in full, in the order it did. */
+    private static final ThreadLocal<Set<String>> REBOUND = new ThreadLocal<Set<String>>();
 
     private CheckpointDebt() {
     }
@@ -56,6 +66,39 @@ public final class CheckpointDebt {
      */
     public static void oweUnlogged() {
         OWED_UNLOGGED.set(Boolean.TRUE);
+    }
+
+    /**
+     * Notes that the statement running on this thread re-bound a view stream, as {@link #oweUnlogged} does, and which:
+     * a checkpoint waits for the transactions open now, and the log keeps the re-bind until then.
+     *
+     * @param database the stream's database
+     * @param schema   the stream's schema
+     * @param stream   the stream's name
+     */
+    public static void oweRebind(final String database, final String schema, final String stream) {
+        oweUnlogged();
+        Set<String> rebound = REBOUND.get();
+        if (rebound == null) {
+            rebound = new LinkedHashSet<String>();
+            REBOUND.set(rebound);
+        }
+        rebound.add(quoted(database) + "." + quoted(schema) + "." + quoted(stream));
+    }
+
+    private static String quoted(final String name) {
+        return '"' + name.replace("\"", "\"\"") + '"';
+    }
+
+    /**
+     * The view streams the statement running on this thread re-bound, forgotten here.
+     *
+     * @return their names in full, each part in double quotes
+     */
+    public static List<String> takeRebound() {
+        final Set<String> rebound = REBOUND.get();
+        REBOUND.remove();
+        return rebound == null ? Collections.<String>emptyList() : new ArrayList<String>(rebound);
     }
 
     /**

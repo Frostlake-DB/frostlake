@@ -1,6 +1,6 @@
 {
   "suite": "functions-higher-order",
-  "description": "Snowflake higher-order functions with lambda arguments: TRANSFORM(<arr>, x -> ...), FILTER(<arr>, x -> <bool>) and REDUCE(<arr>, <init>, (acc, x) -> ...). The lambda body is applied per element with the parameter bound as VARIANT, so arithmetic over it is FLOAT - x + 1 over [1,2,3] yields [2.000000000000000e+00,3.000000000000000e+00,4.000000000000000e+00]. A lambda parameter may DECLARE a type, which is not decoration: it CASTS the bound element and therefore changes that arithmetic, live-verified - TRANSFORM([1,2], a -> a * 2) is [2.000000000000000e+00,4.000000000000000e+00] while TRANSFORM([1,2], a INT -> a * 2) is [2,4]. TRANSFORM and FILTER take a ONE-parameter lambda; the index-carrying two-parameter form is not Snowflake syntax and is refused, while REDUCE's two-parameter lambda stays valid. Converted 1:1 from functions/HigherOrderFunctionTest (now retired); the Java class read the ARRAY cell's toString with whitespace stripped. TO_VARCHAR prints a DOUBLE element in the fifteen-decimal exponent form, and that spelling is what carries the FLOAT claim.",
+  "description": "Snowflake higher-order functions with lambda arguments: TRANSFORM(<arr>, x -> ...), FILTER(<arr>, x -> <bool>) and REDUCE(<arr>, <init>, (acc, x) -> ...). The lambda body is applied per element with the parameter bound as VARIANT, so arithmetic over it is FLOAT - x + 1 over [1,2,3] yields [2.000000000000000e+00,3.000000000000000e+00,4.000000000000000e+00]. A lambda parameter may DECLARE a type, which is not decoration: it CASTS the bound element and therefore changes that arithmetic, live-verified - TRANSFORM([1,2], a -> a * 2) is [2.000000000000000e+00,4.000000000000000e+00] while TRANSFORM([1,2], a INT -> a * 2) is [2,4]. FILTER takes a one-parameter lambda and TRANSFORM one or two, the second the element's index counted from 0; REDUCE takes two, the accumulator and the element; any other lambda is refused naming its type. Converted 1:1 from functions/HigherOrderFunctionTest (now retired); the Java class read the ARRAY cell's toString with whitespace stripped. TO_VARCHAR prints a DOUBLE element in the fifteen-decimal exponent form, and that spelling is what carries the FLOAT claim.",
   "tags": [
     "functions",
     "converted"
@@ -85,18 +85,34 @@
       ]
     },
     {
-      "name": "index-carrying-lambdas-are-rejected",
+      "name": "transform-takes-an-index-filter-does-not",
       "steps": [
         {
           "sql": "SELECT FILTER([10, 20, 30], (x, i) -> i > 0)",
           "expect": {
-            "error": {}
+            "error": {
+              "messageContains": "Invalid argument types for function 'FILTER': (ARRAY, FUNCTION(VARIANT,ANY))"
+            }
           }
         },
         {
-          "sql": "SELECT TRANSFORM([10, 20], (x, i) -> x + i)",
+          "sql": "SELECT REPLACE(TO_VARCHAR(TRANSFORM([10, 20, 30], (x, i) -> i)), ' ', '')",
           "expect": {
-            "error": {}
+            "value": "[0,1,2]"
+          }
+        },
+        {
+          "sql": "SELECT REPLACE(TO_VARCHAR(TRANSFORM([10, 20], (x INT, i INT) -> x * i)), ' ', '')",
+          "expect": {
+            "value": "[0,20]"
+          }
+        },
+        {
+          "sql": "SELECT TRANSFORM([10, 20], (x, i, j) -> x)",
+          "expect": {
+            "error": {
+              "messageContains": "Invalid argument types for function 'TRANSFORM': (ARRAY, FUNCTION(VARIANT,ANY,ANY))"
+            }
           }
         }
       ]

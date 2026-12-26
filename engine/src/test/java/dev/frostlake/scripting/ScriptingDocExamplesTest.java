@@ -432,7 +432,7 @@ public class ScriptingDocExamplesTest extends BaseDatabaseTest {
         // Live-verified: `my_loop: LOOP … BREAK my_loop; END LOOP my_loop;` is a syntax error on a real
         // account — there is no labelled loop, labelled BREAK/CONTINUE or trailing label. Only the bare
         // forms exist, and they act on the innermost enclosing loop.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 4 at position 9 unexpected ':'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("""
@@ -449,7 +449,7 @@ public class ScriptingDocExamplesTest extends BaseDatabaseTest {
                     END;
                     """);
             }
-        });
+        }).getMessage());
         assertEquals(5L, asLong(scalar("""
             DECLARE
               counter INTEGER DEFAULT 0;

@@ -8,7 +8,7 @@
     ]},
     {"name": "either-false-is-false-and-a-boolean-argument-is-rejected", "steps": [
       {"sql": "SELECT BOOLAND(1, 0)", "expect": {"value": "false"}},
-      {"sql": "SELECT BOOLAND(true, false)", "expect": {"error": {}}}
+      {"sql": "SELECT BOOLAND(true, false)", "expect": {"error": {"messageContains": "Invalid argument types for function 'BOOLAND': (BOOLEAN, BOOLEAN)"}}}
     ]},
     {"name": "false-with-null-is-false", "steps": [
       {"sql": "SELECT BOOLAND(0, NULL)", "expect": {"value": "false"}}

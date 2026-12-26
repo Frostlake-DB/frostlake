@@ -26,7 +26,8 @@ import org.junit.jupiter.api.Test;
  * A statement a Python handler issues through session.sql that the account refuses raises Snowpark's
  * snowflake.snowpark.exceptions.SnowparkSQLException, its error_code '1304', its sfqid the failed statement's query
  * ID, which LAST_QUERY_ID() then names, and its text {@code (1304): <query id>: <code> (<state>): <message>}, the code
- * in six digits. Uncaught, the call's refusal ends on that line (all live-verified).
+ * in six digits; its conn_error is the connector's snowflake.connector.errors.ProgrammingError for the refusal.
+ * Uncaught, the call's refusal ends on that line (all live-verified).
  */
 public class PythonSnowparkSqlExceptionTest extends MeasuredCellsTestSupport {
 
@@ -129,5 +130,49 @@ public class PythonSnowparkSqlExceptionTest extends MeasuredCellsTestSupport {
             + "AS INT) # message=str:100038 (22018): Numeric value 'x' is not recognized # raw_message=str:Numeric "
             + "value 'x' is not recognized # args=(\"100038 (22018): Numeric value 'x' is not recognized\",)" + dir,
             "CALL pa960('SELECT CAST(''x'' AS INT)')");
+    }
+
+    @Test
+    public void theExceptionsConnErrorIsTheConnectorsProgrammingError() {
+        engine.execute("USE SCHEMA test_db.test_schema");
+        engine.execute("CREATE OR REPLACE PROCEDURE pc960(q VARCHAR) RETURNS VARCHAR LANGUAGE PYTHON "
+            + "RUNTIME_VERSION = '3.11' PACKAGES = ('snowflake-snowpark-python') HANDLER = 'run' AS $$\n"
+            + "from snowflake.snowpark.exceptions import SnowparkSQLException\n"
+            + "from snowflake.connector.errors import ProgrammingError\n"
+            + "def run(session, q):\n"
+            + "    try:\n"
+            + "        session.sql(q).collect()\n"
+            + "        return 'ok'\n"
+            + "    except SnowparkSQLException as e:\n"
+            + "        c = e.conn_error\n"
+            + "        out = [','.join(k.__module__ + '.' + k.__name__ for k in type(c).__mro__)]\n"
+            + "        out.append('isinstance=' + str(isinstance(c, ProgrammingError)))\n"
+            + "        out.append('str=' + str(c))\n"
+            + "        out.append('repr=' + repr(c))\n"
+            + "        out.append('args=' + repr(c.args))\n"
+            + "        for a in ('errno', 'sqlstate', 'query', 'msg', 'raw_msg'):\n"
+            + "            v = getattr(c, a)\n"
+            + "            out.append(a + '=' + type(v).__name__ + ':' + repr(v))\n"
+            + "        out.append('sfqid=' + str(c.sfqid == e.sfqid and c.sfqid is not None))\n"
+            + "        return ' # '.join(out)\n"
+            + "$$");
+        final String mro = "snowflake.connector.errors.ProgrammingError,snowflake.connector.errors.DatabaseError,"
+            + "snowflake.connector.errors.Error,builtins.Exception,builtins.BaseException,builtins.object";
+        assertAnswer(mro + " # isinstance=True # str=100051 (22012): Division by zero # repr=100051 (22012): "
+            + "Division by zero # args=('Division by zero',) # errno=int:100051 # sqlstate=str:'22012' # "
+            + "query=str:'SELECT 1/0' # msg=str:'100051 (22012): Division by zero' # raw_msg=str:'Division by zero' # "
+            + "sfqid=True", "CALL pc960('SELECT 1/0')");
+        assertAnswer(mro + " # isinstance=True # str=100038 (22018): Numeric value 'x' is not recognized # "
+            + "repr=100038 (22018): Numeric value 'x' is not recognized # args=(\"Numeric value 'x' is not "
+            + "recognized\",) # errno=int:100038 # sqlstate=str:'22018' # query=str:\"SELECT CAST('x' AS INT)\" # "
+            + "msg=str:\"100038 (22018): Numeric value 'x' is not recognized\" # raw_msg=str:\"Numeric value 'x' is "
+            + "not recognized\" # sfqid=True", "CALL pc960('SELECT CAST(''x'' AS INT)')");
+        assertAnswer(mro + " # isinstance=True # str=001003 (42000): SQL compilation error: | syntax error line 1 at "
+            + "position 0 unexpected 'SELEC'. # repr=001003 (42000): SQL compilation error: | syntax error line 1 at "
+            + "position 0 unexpected 'SELEC'. # args=(\"SQL compilation error:\\nsyntax error line 1 at position 0 "
+            + "unexpected 'SELEC'.\",) # errno=int:1003 # sqlstate=str:'42000' # query=str:'SELEC 1' # "
+            + "msg=str:\"001003 (42000): SQL compilation error:\\nsyntax error line 1 at position 0 unexpected "
+            + "'SELEC'.\" # raw_msg=str:\"SQL compilation error:\\nsyntax error line 1 at position 0 unexpected "
+            + "'SELEC'.\" # sfqid=True", "CALL pc960('SELEC 1')");
     }
 }

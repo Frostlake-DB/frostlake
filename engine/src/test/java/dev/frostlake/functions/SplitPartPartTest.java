@@ -32,9 +32,9 @@ public class SplitPartPartTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aFractionWrittenOrReadFromAColumn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1.6, 1.6, 2, '1.6')");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 3 to function SPLIT_PART needs to be an integer, found: "
@@ -119,9 +119,9 @@ public class SplitPartPartTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theOtherCountsRoundAFraction() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1.6, 1.6, 2, '1.6')");
         assertAnswer(
             "a,b,c",
@@ -166,9 +166,9 @@ public class SplitPartPartTest extends MeasuredCellsTestSupport {
 
     @Test
     public void castsCallsAndExpressions() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1.6, 1.6, 2, '1.6')");
         assertAnswer(
             "b",
@@ -242,9 +242,9 @@ public class SplitPartPartTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aggregatesColumnsAndNulls() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1.6, 1.6, 2, '1.6')");
         assertAnswer(
             "b",
@@ -301,9 +301,9 @@ public class SplitPartPartTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whereTheRefusalStandsAndOtherTypes() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (n NUMBER(4,2), f FLOAT, i INT, s VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1.6, 1.6, 2, '1.6')");
         assertAnswer(
             "b",
@@ -350,9 +350,9 @@ public class SplitPartPartTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatIsComputedFromLiterals() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tq (n2 NUMBER(4,2), n3 NUMBER(4,2), i INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tq VALUES (0.02, 0.03, 2)");
         assertAnswer(
             "b",
@@ -415,9 +415,9 @@ public class SplitPartPartTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theValueStatisticsLeaveAndOtherTypes() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tq (n2 NUMBER(4,2), n3 NUMBER(4,2), i INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tq VALUES (0.02, 0.03, 2)");
         assertAnswer(
             "b",

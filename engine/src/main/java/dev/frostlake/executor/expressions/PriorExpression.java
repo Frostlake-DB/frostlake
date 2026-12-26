@@ -34,9 +34,23 @@ public class PriorExpression extends ColumnReferenceExpression {
 
     private final String baseColumnName;
 
-    public PriorExpression(final String baseColumnName) {
+    private final ColumnReferenceExpression written;
+
+    /**
+     * The parent row's copy of a column.
+     *
+     * @param baseColumnName the column's name
+     * @param written        the reference as written after {@code PRIOR}, its qualifier and its place included
+     */
+    public PriorExpression(final String baseColumnName, final ColumnReferenceExpression written) {
         super(PRIOR_PREFIX + baseColumnName);
         this.baseColumnName = baseColumnName;
+        this.written = written;
+    }
+
+    /** The reference as written after {@code PRIOR}, whose names the query's relations must carry. */
+    public ColumnReferenceExpression writtenReference() {
+        return written;
     }
 
     /** The column name as written after {@code PRIOR}, for error messages. */

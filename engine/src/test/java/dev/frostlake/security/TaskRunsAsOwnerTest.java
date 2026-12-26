@@ -92,8 +92,8 @@ public class TaskRunsAsOwnerTest extends BaseDatabaseTest {
         }
         engine.execute("EXECUTE TASK ro_zero");
         engine.execute("EXECUTE TASK ro_who");
-        assertEquals("FAILED|SQL access control error:\nInsufficient privileges to operate on table 'RO_PAYROLL'. "
-            + "Your primary role RO_LOW must have SELECT granted on TABLE TEST_DB.TEST_SCHEMA.RO_PAYROLL.",
+        assertEquals("FAILED|SQL compilation error:\nObject 'RO_PAYROLL' does not exist or not authorized. "
+            + "Your primary role RO_LOW must have at least one privilege granted on TABLE RO_PAYROLL.",
             lastRun("RO_ZERO"));
         assertEquals("999", String.valueOf(engine.executeQuery("SELECT salary FROM ro_payroll").getRows().get(0)
             .getValue(0)));

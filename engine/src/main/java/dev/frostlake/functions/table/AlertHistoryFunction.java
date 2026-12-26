@@ -31,23 +31,15 @@ import dev.frostlake.types.BooleanType;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 
-import java.nio.charset.StandardCharsets;
 import java.time.Duration;
 import java.time.Instant;
-import java.time.LocalDateTime;
-import java.time.OffsetDateTime;
-import java.time.ZoneOffset;
-import java.time.ZonedDateTime;
-import java.time.format.DateTimeParseException;
 import java.time.temporal.ChronoUnit;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Collections;
 import java.util.Comparator;
 import java.util.List;
-import java.util.Locale;
 import java.util.Map;
-import java.util.UUID;
 
 /**
  * The INFORMATION_SCHEMA.ALERT_HISTORY table function: one row per evaluation of an alert in the account, plus
@@ -79,15 +71,22 @@ public class AlertHistoryFunction extends TableFunction {
         // Every argument is optional; values are checked where they are read.
     }
 
+    /** Arguments written without names fill the range's start and end, then RESULT_LIMIT and ALERT_NAME. */
+    @Override
+    public ResultSet execute(final List<Object> positionalArgs) {
+        return execute(inDeclaredOrder(positionalArgs, "SCHEDULED_TIME_RANGE_START", "SCHEDULED_TIME_RANGE_END",
+            "RESULT_LIMIT", "ALERT_NAME"));
+    }
+
     @Override
     public ResultSet execute(final Map<String, Object> namedArgs) {
         final String alertName = text(namedArgs.get("ALERT_NAME"));
-        final Instant start = instant(namedArgs.get("SCHEDULED_TIME_RANGE_START"));
-        final Instant end = instant(namedArgs.get("SCHEDULED_TIME_RANGE_END"));
+        final HistoryTimeRange range = new HistoryTimeRange("ALERT_HISTORY", "SCHEDULED_TIME_RANGE", namedArgs,
+            HistoryTimeRange.KEPT_FOR);
         final int limit = limit(namedArgs.get("RESULT_LIMIT"));
         final List<Object[]> entries = new ArrayList<>();
         final Instant horizon = Instant.now().plus(LOOK_AHEAD);
-        for (final Database database : catalog.getAllDatabases()) {
+        for (final Database database : catalog.readAllDatabases()) {
             for (final Schema schema : database.getAllSchemas()) {
                 for (final Alert alert : schema.getAlerts()) {
                     if (alertName != null && !alertName.equalsIgnoreCase(alert.getName())) {
@@ -112,9 +111,8 @@ public class AlertHistoryFunction extends TableFunction {
         });
         final List<Row> rows = new ArrayList<>();
         for (final Object[] entry : entries) {
-            // Bounded at the millisecond the row shows, so a bound read back from SCHEDULED_TIME meets its own row.
             final Instant scheduled = ((Instant) entry[0]).truncatedTo(ChronoUnit.MILLIS);
-            if (start != null && scheduled.isBefore(start) || end != null && scheduled.isAfter(end)) {
+            if (!range.holds(scheduled)) {
                 continue;
             }
             if (rows.size() >= limit) {
@@ -132,16 +130,14 @@ public class AlertHistoryFunction extends TableFunction {
      */
     private static Row row(final Instant scheduled, final String databaseName, final String schemaName,
                            final Alert alert, final AlertExecution execution) {
-        final boolean acted = execution != null
-            && ("TRIGGERED".equals(execution.getState()) || "ACTION_FAILED".equals(execution.getState()));
         return new Row(Arrays.<Object>asList(
             alert.getName(),
             databaseName,
             schemaName,
             alert.getCondition(),
-            execution == null ? null : queryId("CONDITION", databaseName, schemaName, alert, scheduled),
+            execution == null ? null : execution.getConditionQueryId(),
             alert.getAction(),
-            acted ? queryId("ACTION", databaseName, schemaName, alert, scheduled) : null,
+            execution == null ? null : execution.getActionQueryId(),
             execution == null ? "SCHEDULED" : execution.getState(),
             execution == null || execution.failed() ? null : Long.valueOf(0L),
             execution == null ? null : execution.getErrorMessage(),
@@ -149,14 +145,8 @@ public class AlertHistoryFunction extends TableFunction {
             execution == null || execution.getCompletedTime() == null ? null
                 : ShowResultHelpers.createdOn(execution.getCompletedTime()),
             execution == null ? "SCHEDULE" : execution.getScheduledFrom(),
-            alert.getRunbook(), Boolean.FALSE, null));
-    }
-
-    /** A stable query id for one of a run's two queries. */
-    private static String queryId(final String part, final String databaseName, final String schemaName,
-                                  final Alert alert, final Instant scheduled) {
-        return UUID.nameUUIDFromBytes((part + ":" + databaseName + "." + schemaName + "." + alert.getName() + ":"
-            + scheduled.toEpochMilli()).getBytes(StandardCharsets.UTF_8)).toString();
+            alert.getRunbook(), Boolean.valueOf(execution != null && execution.isAutoSuspended()),
+            execution == null ? null : execution.getConfig()));
     }
 
     private static List<ResultSetColumn> columns() {
@@ -206,35 +196,5 @@ public class AlertHistoryFunction extends TableFunction {
         }
         // A limit below one is taken, and answers no rows.
         return (int) Math.max(0L, limit);
-    }
-
-    /** A time-range bound as an instant: a timestamp value, or ISO-8601 text; a local time is read as UTC. */
-    private static Instant instant(final Object value) {
-        if (value == null) {
-            return null;
-        }
-        if (value instanceof Instant) {
-            return (Instant) value;
-        }
-        if (value instanceof OffsetDateTime) {
-            return ((OffsetDateTime) value).toInstant();
-        }
-        if (value instanceof ZonedDateTime) {
-            return ((ZonedDateTime) value).toInstant();
-        }
-        if (value instanceof LocalDateTime) {
-            return ((LocalDateTime) value).toInstant(ZoneOffset.UTC);
-        }
-        final String text = text(value).trim().replace(' ', 'T');
-        try {
-            return OffsetDateTime.parse(text).toInstant();
-        } catch (final DateTimeParseException notOffset) {
-            try {
-                return LocalDateTime.parse(text).toInstant(ZoneOffset.UTC);
-            } catch (final DateTimeParseException notLocal) {
-                throw new RuntimeException("Invalid argument for ALERT_HISTORY: '" + text(value).toUpperCase(Locale.ROOT)
-                    + "' is not a timestamp.");
-            }
-        }
     }
 }

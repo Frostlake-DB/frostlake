@@ -18,6 +18,7 @@ package dev.frostlake.query;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import org.slf4j.Logger;
@@ -86,6 +87,7 @@ public class GroupingSetsTest extends BaseDatabaseTest {
             "SELECT region, SUM(amount) FROM sales GROUP BY ROLLUP(region)");
         // ROLLUP(region) → (region), () — 2+1=3 rows
         assertEquals(3, rs.getRowCount(), "ROLLUP(region) should produce 3 rows");
+        assertEquals("East|300.0 ;; West|450.0 ;; null|750.0", rowsInAnyOrder(rs));
     }
 
     @Test
@@ -159,6 +161,9 @@ public class GroupingSetsTest extends BaseDatabaseTest {
 
         // (region,product)=4, (region)=2, ()=1 → 7 rows (same as ROLLUP)
         assertEquals(7, rs.getRowCount(), "GROUPING SETS should produce 7 rows");
+        assertEquals("East|A|100.0 ;; East|B|200.0 ;; East|null|300.0 ;; West|A|150.0 ;; West|B|300.0 ;; "
+            + "West|null|450.0 ;; null|null|750.0",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -206,11 +211,18 @@ public class GroupingSetsTest extends BaseDatabaseTest {
     public void testGroupingSetsTwoDistinctSets() {
         final ResultSet rs = engine.executeQuery(
             "SELECT region, product, SUM(amount) FROM sales " +
-            "GROUP BY GROUPING SETS((region), (product))");
-        // (region): East=300, West=450 → 2 rows
-        // (product): A=250, B=500 → 2 rows
-        // Total: 4 rows
-        assertEquals(4, rs.getRowCount());
+            "GROUP BY GROUPING SETS((region), (product)) ORDER BY region, product");
+        // (region): East=300, West=450 with a NULL product; (product): A=250, B=500 with a NULL region.
+        // A plain GROUP BY region, product would also give four rows, but none of them NULL.
+        final StringBuilder rows = new StringBuilder();
+        for (final Row row : rs.getRows()) {
+            if (rows.length() > 0) {
+                rows.append('|');
+            }
+            rows.append(row.getValue(0)).append(',').append(row.getValue(1)).append(',')
+                .append(((Number) row.getValue(2)).doubleValue());
+        }
+        assertEquals("East,null,300.0|West,null,450.0|null,A,250.0|null,B,500.0", rows.toString());
     }
 
     // ── GROUPING() function ───────────────────────────────────────────────────
@@ -233,6 +245,7 @@ public class GroupingSetsTest extends BaseDatabaseTest {
             }
         }
         assertEquals(1, grandTotalRows, "Exactly 1 grand total row");
+        assertEquals("East|300.0|0 ;; West|450.0|0 ;; null|750.0|1", rowsInAnyOrder(rs));
     }
 
     // ── Aggregation correctness ───────────────────────────────────────────────
@@ -241,6 +254,7 @@ public class GroupingSetsTest extends BaseDatabaseTest {
     public void testRollupCountAggregation() {
         final ResultSet rs = engine.executeQuery(
             "SELECT region, COUNT(*) FROM sales GROUP BY ROLLUP(region)");
+        assertEquals("East|2 ;; West|2 ;; null|4", rowsInAnyOrder(rs));
         // East=2, West=2, grand=4
         for (int i = 0; i < rs.getRowCount(); i++) {
             final Object reg = rs.getRows().get(i).getValue(0);
@@ -256,7 +270,7 @@ public class GroupingSetsTest extends BaseDatabaseTest {
             "SELECT region, SUM(amount) FROM sales " +
             "GROUP BY CUBE(region) HAVING SUM(amount) > 400");
         // West=450, grand_total=750 both > 400; East=300 filtered out
-        assertTrue(rs.getRowCount() >= 1);
+        assertEquals("West|450.0 ;; null|750.0", rowsInAnyOrder(rs));
         for (int i = 0; i < rs.getRowCount(); i++) {
             final double amt = ((Number) rs.getRows().get(i).getValue(1)).doubleValue();
             assertTrue(amt > 400, "HAVING should filter out East=300");

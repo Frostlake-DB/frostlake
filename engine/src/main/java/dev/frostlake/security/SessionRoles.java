@@ -73,6 +73,30 @@ public final class SessionRoles {
         this.currentRole = currentRole;
     }
 
+    /**
+     * Carries a renamed role into the session: as its primary role, among the roles it acts with and among the
+     * secondary roles it asked for by name.
+     *
+     * @param from the role's name before
+     * @param to   its name now
+     */
+    public void renameRole(final String from, final String to) {
+        if (from.equals(currentRole)) {
+            currentRole = to;
+        }
+        if (activeRoles.remove(from)) {
+            activeRoles.add(to);
+        }
+        if (secondaryRolesValue == null || "ALL".equals(secondaryRolesValue)) {
+            return;
+        }
+        final StringBuilder asked = new StringBuilder();
+        for (final String role : secondaryRolesValue.split(",")) {
+            asked.append(asked.length() > 0 ? "," : "").append(role.equals(from) ? to : role);
+        }
+        secondaryRolesValue = asked.toString();
+    }
+
     /** The activated roles, as the session holds them; callers copy before they hand them out. */
     public Set<String> activeRoles() {
         return activeRoles;

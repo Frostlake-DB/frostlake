@@ -63,6 +63,13 @@ final class LateralInputFilter {
     private final ExpressionEvaluator evaluator;
     private final List<Expression> conjuncts = new ArrayList<>();
     private final List<SourcePosition> origins = new ArrayList<>();
+    /** The conditions taken, as the WHERE writes them, and the place of each among its top-level conditions. */
+    private final List<FrostlakeParser.BooleanExprContext> taken = new ArrayList<>();
+    private final List<Integer> places = new ArrayList<>();
+    /** How many top-level conditions the WHERE writes. */
+    private int written;
+    /** Whether a run of the stage has tested its left rows since the WHERE last asked (see {@link #tookRun}). */
+    private boolean ran;
 
     private LateralInputFilter(final ExpressionEvaluator evaluator) {
         this.evaluator = evaluator;
@@ -94,7 +101,9 @@ final class LateralInputFilter {
         final List<FrostlakeParser.BooleanExprContext> written = new ArrayList<>();
         collectConjuncts(select.whereClause().booleanExpr(), written);
         final Set<String> offered = offeredNames(scope, scopeTables);
-        for (final FrostlakeParser.BooleanExprContext conjunct : written) {
+        filter.written = written.size();
+        for (int place = 0; place < written.size(); place++) {
+            final FrostlakeParser.BooleanExprContext conjunct = written.get(place);
             final int[] names = new int[1];
             if (!readsTheLeftAlone(conjunct, executor, offered, scope, scopeTables, lateralTable, names)
                     || names[0] == 0) {
@@ -104,11 +113,49 @@ final class LateralInputFilter {
                 filter.conjuncts.add(ExpressionEvaluator.parse(executor.getOriginalText(conjunct)));
                 filter.origins.add(new SourcePosition(conjunct.getStart().getLine(),
                     conjunct.getStart().getCharPositionInLine()));
+                filter.taken.add(conjunct);
+                filter.places.add(Integer.valueOf(place));
             } catch (final RuntimeException unparsed) {
                 // A conjunct that does not parse on its own is left to the WHERE clause.
             }
         }
         return filter.conjuncts.isEmpty() ? null : filter;
+    }
+
+    /** @return the conditions taken, as the WHERE writes them */
+    List<FrostlakeParser.BooleanExprContext> taken() {
+        return taken;
+    }
+
+    /** @return the place of each condition taken among the WHERE's top-level conditions, from 0 */
+    List<Integer> places() {
+        return places;
+    }
+
+    /** @return how many top-level conditions the WHERE writes */
+    int written() {
+        return written;
+    }
+
+    /**
+     * Notes that a run of the stage tests every left row it calls the function for: each row it hands on has
+     * passed every condition taken.
+     */
+    void runs() {
+        ran = true;
+    }
+
+    /**
+     * Whether a run of the stage has tested its left rows since this was last asked. The WHERE that follows the
+     * stage asks once for each of its own runs, so a run of it that no run of the stage came before reads the
+     * conditions as it always did.
+     *
+     * @return whether the rows now reaching the WHERE passed the conditions taken
+     */
+    boolean tookRun() {
+        final boolean took = ran;
+        ran = false;
+        return took;
     }
 
     /**
@@ -118,17 +165,21 @@ final class LateralInputFilter {
      * @return false when a condition on the left relations removes it
      */
     boolean accepts(final Row leftRow) {
-        for (int i = 0; i < conjuncts.size(); i++) {
-            final SourcePosition displaced = ExpressionSource.beginNested(origins.get(i));
-            try {
+        // Each condition is read at its own place within the origin in force, which is put back once for the row:
+        // set again, where clearing it would have the next row's first reading make it anew.
+        final SourcePosition around = ExpressionSource.origin();
+        try {
+            for (int i = 0; i < conjuncts.size(); i++) {
+                ExpressionSource.begin(around);
+                ExpressionSource.beginNested(origins.get(i));
                 if (!SqlTruth.isTrue(evaluator.evaluate(conjuncts.get(i), leftRow))) {
                     return false;
                 }
-            } finally {
-                ExpressionSource.end(displaced);
             }
+            return true;
+        } finally {
+            ExpressionSource.begin(around);
         }
-        return true;
     }
 
     /** The top-level AND operands of a condition; a parenthesized conjunction stays one conjunct. */

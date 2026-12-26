@@ -161,6 +161,19 @@ public final class EqualityCorrelation {
             + ") AS \"$INNER\" JOIN " + outerRelation + " ON " + conjunct + " LIMIT 1";
     }
 
+    /**
+     * @param index         which of the equalities
+     * @param outerRelation the stored relation the outer row is read from, spelled for a FROM clause with the name
+     *                      the equality's outer side reads it by
+     * @return the query answering a row where some row of the subquery's relations and some row of the outer table
+     *         satisfy the equality together, whatever the subquery's other conjuncts
+     */
+    public String keyPairQuery(final int index, final String outerRelation) {
+        return "SELECT 1 FROM (SELECT " + innerKeys.get(index) + " AS \"$K\" FROM " + from + ") AS \"$INNER\" JOIN "
+            + "(SELECT " + outerKeys.get(index) + " AS \"$O\" FROM " + outerRelation
+            + ") AS \"$OUTER\" ON \"$INNER\".\"$K\" = \"$OUTER\".\"$O\" LIMIT 1";
+    }
+
     /** @return how many columns the residual reads */
     public int residualItemCount() {
         return residualItems.size();
@@ -252,6 +265,11 @@ public final class EqualityCorrelation {
         texts.addAll(residualItems);
         texts.addAll(aggregateArguments);
         return texts;
+    }
+
+    /** @return the query of the inner keys of every row of the subquery's relations, whatever its conjuncts keep */
+    public String everyKeyQuery() {
+        return "SELECT " + String.join(", ", innerKeys) + " FROM " + from;
     }
 
     /**

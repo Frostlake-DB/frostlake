@@ -26,7 +26,7 @@
       {"sql": "DROP DATABASE IF EXISTS db2"},
       {"sql": "DROP DATABASE IF EXISTS db3"}
     ]},
-    {"name": "cannot-drop-information-schema", "steps": [
+    {"name": "cannot-drop-information-schema", "tags": ["any-refusal"], "steps": [
       {"sql": "CREATE DATABASE test_drop_db"},
       {"sql": "USE DATABASE test_drop_db"},
       {"sql": "DROP SCHEMA INFORMATION_SCHEMA", "expect": {"error": {}}},
@@ -37,8 +37,8 @@
       {"sql": "DROP DATABASE IF EXISTS test_drop_db"}
     ]},
     {"name": "information-schema-is-read-only", "steps": [
-      {"sql": "CREATE TABLE INFORMATION_SCHEMA.custom_table (id INTEGER)", "expect": {"error": {}}},
-      {"sql": "DROP VIEW INFORMATION_SCHEMA.TABLES", "expect": {"error": {}}}
+      {"sql": "CREATE TABLE INFORMATION_SCHEMA.custom_table (id INTEGER)", "expect": {"error": {"messageContains": "Insufficient privileges to operate on schema 'INFORMATION_SCHEMA'"}}},
+      {"sql": "DROP VIEW INFORMATION_SCHEMA.TABLES", "expect": {"error": {"messageContains": "Insufficient privileges to operate on view 'TABLES'"}}}
     ]}
   ]
 }

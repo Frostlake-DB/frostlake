@@ -20,7 +20,9 @@ import dev.frostlake.functions.aggregate.CompensatedSum;
 
 /**
  * The running count, sum and sum of squares {@link FloatFrameMoments} walks along a partition: a run of positions
- * enters or leaves at a time, each value added, or taken back out, in the order the walk meets it.
+ * enters or leaves at a time, each value added, or taken back out, in the order the walk meets it. An infinity or a
+ * NaN, and a square that overflows, is counted apart instead (see {@link NonFiniteTally}), so the frames after it
+ * leaves read finite sums again.
  */
 final class RunningMoments {
 
@@ -31,6 +33,9 @@ final class RunningMoments {
     private double plainSum;
     private double plainSquares;
     private int count;
+    /** The infinities and NaNs among the values, and among their squares, kept out of the running sums. */
+    private final NonFiniteTally nonFiniteValues = new NonFiniteTally();
+    private final NonFiniteTally nonFiniteSquares = new NonFiniteTally();
 
     /**
      * @param terms each position's value, null where the row takes no part
@@ -53,7 +58,13 @@ final class RunningMoments {
             final Double term = terms[at];
             if (term != null) {
                 final double value = term.doubleValue();
-                add(value, value * value);
+                final double square = value * value;
+                if (!nonFiniteValues.enter(value)) {
+                    addValue(value);
+                }
+                if (!nonFiniteSquares.enter(square)) {
+                    addSquare(square);
+                }
                 count++;
             }
         }
@@ -71,18 +82,30 @@ final class RunningMoments {
             final Double term = terms[at];
             if (term != null) {
                 final double value = term.doubleValue();
-                add(-value, -(value * value));
+                final double square = value * value;
+                if (!nonFiniteValues.leave(value)) {
+                    addValue(-value);
+                }
+                if (!nonFiniteSquares.leave(square)) {
+                    addSquare(-square);
+                }
                 count--;
             }
         }
     }
 
-    private void add(final double value, final double square) {
+    private void addValue(final double value) {
         if (compensated) {
             compensatedSum.add(value);
-            compensatedSquares.add(square);
         } else {
             plainSum += value;
+        }
+    }
+
+    private void addSquare(final double square) {
+        if (compensated) {
+            compensatedSquares.add(square);
+        } else {
             plainSquares += square;
         }
     }
@@ -93,11 +116,11 @@ final class RunningMoments {
 
     /** The running sum as it stands, its last compensation left unapplied. */
     double sum() {
-        return compensated ? compensatedSum.value() : plainSum;
+        return nonFiniteValues.over(compensated ? compensatedSum.value() : plainSum);
     }
 
     /** The running sum of squares as it stands. */
     double squares() {
-        return compensated ? compensatedSquares.value() : plainSquares;
+        return nonFiniteSquares.over(compensated ? compensatedSquares.value() : plainSquares);
     }
 }

@@ -154,7 +154,7 @@ public final class RelationScopes {
     public boolean fits(final Row row) {
         int width = 0;
         for (final Table relation : relations) {
-            width += relation == null ? 0 : relation.getColumns().size();
+            width += relation == null ? 0 : relation.columnCount();
         }
         return row != null && row.getValues().size() == width;
     }
@@ -185,7 +185,7 @@ public final class RelationScopes {
             if (relation == slot.getRelation()) {
                 return row.getValue(offset + slot.getColumn());
             }
-            offset += relation == null ? 0 : relation.getColumns().size();
+            offset += relation == null ? 0 : relation.columnCount();
         }
         return null;
     }

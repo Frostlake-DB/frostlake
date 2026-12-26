@@ -87,11 +87,11 @@ public class PipeCreatePrivilegesTest {
     public void anInternalStageAsksReadAndTheTableSelectAndInsert() {
         final String create = "CREATE PIPE pi AS COPY INTO t FROM @st";
         asLoader();
-        assertTrue(refusal(create).contains("stage 'ST'"), refusal(create));
+        assertTrue(refusal(create).contains("Stage 'DB.PUBLIC.ST' does not exist"), refusal(create));
         asSystem();
         engine.execute("GRANT READ ON STAGE st TO ROLE loader");
         asLoader();
-        assertTrue(refusal(create).contains("INSERT"), refusal(create));
+        assertTrue(refusal(create).contains("at least one privilege granted on TABLE "), refusal(create));
         asSystem();
         engine.execute("GRANT INSERT ON TABLE t TO ROLE loader");
         asLoader();
@@ -108,7 +108,7 @@ public class PipeCreatePrivilegesTest {
         final String create = "CREATE PIPE pe AS COPY INTO t FROM @ext";
         engine.execute("GRANT SELECT, INSERT ON TABLE t TO ROLE loader");
         asLoader();
-        assertTrue(refusal(create).contains("stage 'EXT'"), refusal(create));
+        assertTrue(refusal(create).contains("Stage 'DB.PUBLIC.EXT' does not exist"), refusal(create));
         asSystem();
         engine.execute("GRANT USAGE ON STAGE ext TO ROLE loader");
         asLoader();

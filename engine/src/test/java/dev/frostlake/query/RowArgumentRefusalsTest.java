@@ -33,14 +33,20 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE TABLE t (a INT, b VARCHAR, d DATE)");
         engine.execute("INSERT INTO t VALUES (1, 'x', '2024-01-01'), (2, 'y', '2024-02-01')");
         engine.execute("CREATE OR REPLACE TABLE t2 (a INT, b VARCHAR)");
-        answer("SELECT EXISTS (SELECT (1, 2))");
-        answer("SELECT NOT EXISTS (SELECT (1, 2))");
+        assertEngineAnswer("true", "SELECT EXISTS (SELECT (1, 2))");
+        assertEngineAnswer("false", "SELECT NOT EXISTS (SELECT (1, 2))");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 22 | Unsupported: SELECT list element "
                 + "with multiple columns.",
             "SELECT EXISTS (SELECT (a, b) FROM t)");
-        answer("SELECT a FROM t WHERE a = (SELECT (1, 2))");
-        answer("SELECT a FROM t WHERE (SELECT (1, 2))");
-        answer("SELECT (SELECT (1, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 24 | Invalid argument types for "
+                + "function '=': (NUMBER(38,0), ROW(NUMBER(1,0), NUMBER(1,0)))",
+            "SELECT a FROM t WHERE a = (SELECT (1, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid data type [ROW(NUMBER(1,0), NUMBER(1,0))] for "
+                + "predicate [(SELECT ROW(1, 2) AS \"(1, 2)\" FROM (VALUES (null)) DUAL)]",
+            "SELECT a FROM t WHERE (SELECT (1, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 8 | Unsupported: SELECT list "
+                + "element with multiple columns.",
+            "SELECT (SELECT (1, 2))");
         assertAnswer("REFUSED SQL compilation error: | inconsistent data type for result columns for set operator "
                 + "input branches, expected ROW(NUMBER(1,0), NUMBER(1,0)), got NUMBER(38,0)",
             "SELECT a FROM t UNION SELECT (1, 2)");
@@ -50,11 +56,17 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | Unsupported: SELECT list element "
                 + "with multiple columns.",
             "SELECT (1, 2) UNION SELECT (1, 2)");
-        answer("INSERT INTO t2 SELECT (1, 2)");
-        answer("CREATE OR REPLACE VIEW vr AS SELECT (1, 2) AS r");
-        answer("SELECT * FROM vr");
-        answer("SELECT r FROM vr");
-        answer("DESCRIBE VIEW vr");
+        assertEngineAnswer("REFUSED SQL compilation error: | Insert value list does not match column list expecting 2 "
+                + "but got 1",
+            "INSERT INTO t2 SELECT (1, 2)");
+        engine.execute("CREATE OR REPLACE VIEW vr AS SELECT (1, 2) AS r");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 46 | Unsupported: SELECT list "
+                + "element with multiple columns.",
+            "SELECT * FROM vr");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 46 | Unsupported: SELECT list "
+                + "element with multiple columns.",
+            "SELECT r FROM vr");
+        assertEngineAnswer("R|ROW(ANY)|COLUMN|Y|null|N|N|null|null|null|null|null|null", "DESCRIBE VIEW vr");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 39 | Unsupported: SELECT list element "
                 + "with multiple columns.",
             "SELECT COUNT(*) FROM (SELECT (1, 2) AS r)");
@@ -64,7 +76,9 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 47 | Unsupported: SELECT list element "
                 + "with multiple columns.",
             "CREATE OR REPLACE TABLE tr AS SELECT (1, 2) AS r");
-        answer("SELECT a FROM t WHERE a IN (SELECT (1, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 24 | Invalid argument types for "
+                + "function '=': (NUMBER(38,0), ROW(NUMBER(1,0), NUMBER(1,0)))",
+            "SELECT a FROM t WHERE a IN (SELECT (1, 2))");
         assertAnswer("ROW(NUMBER(1,0), NUMBER(1,0))[UNKNOWN]", "SELECT SYSTEM$TYPEOF((1, 2))");
         assertAnswer("1 ;; 1", "SELECT GROUPING((a, b)) FROM t GROUP BY (a, b)");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
@@ -115,10 +129,17 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 29 | Invalid argument types for "
                 + "function 'LIKE_ANY': (ROW(NUMBER(38,0), VARCHAR(16777216)), NULL, VARCHAR(1))",
             "SELECT a FROM t WHERE (a, b) LIKE ANY ('x')");
-        answer("SELECT * FROM TABLE(FLATTEN((1, 2)))");
-        answer("SELECT * FROM TABLE(SPLIT_TO_TABLE((1, 2), ','))");
-        answer("SELECT * FROM TABLE(GENERATOR(ROWCOUNT => (1, 2)))");
-        answer("SELECT a FROM t PIVOT (SUM(a) FOR b IN ((1, 2)))");
+        assertEngineAnswer("REFUSED SQL compilation error: | invalid type [ROW(NUMBER(1,0), NUMBER(1,0))] for "
+                + "parameter '1'",
+            "SELECT * FROM TABLE(FLATTEN((1, 2)))");
+        assertEngineAnswer("REFUSED SQL compilation error: | invalid type [ROW(NUMBER(1,0), NUMBER(1,0))] for "
+                + "parameter '1'",
+            "SELECT * FROM TABLE(SPLIT_TO_TABLE((1, 2), ','))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 0 | SELECT with no columns",
+            "SELECT * FROM TABLE(GENERATOR(ROWCOUNT => (1, 2)))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 0 at position -1 | Invalid argument types for "
+                + "function '=': (ROW(NUMBER(1,0), NUMBER(1,0)), VARCHAR(16777216))",
+            "SELECT a FROM t PIVOT (SUM(a) FOR b IN ((1, 2)))");
         assertAnswer("1|x|1 ;; 2|y|1 ;; null|null|2",
             "SELECT a, b, COUNT(*) FROM t GROUP BY ROLLUP ((a, b)) ORDER BY 1, 2");
         assertAnswer("1|x|1 ;; 2|y|1 ;; null|null|2",
@@ -132,11 +153,15 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 13 |  Unsupported: return multiple "
                 + "columns row. Consider returning a table (from a RESULTSET) or an ARRAY.",
             "BEGIN RETURN (1, 2); END");
-        answer("SELECT a FROM t ORDER BY (b DESC, a)");
+        assertEngineAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected 'DESC'. | "
+                + "syntax error line 1 at position 35 unexpected ')'.",
+            "SELECT a FROM t ORDER BY (b DESC, a)");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected '1'. | syntax "
                 + "error line 1 at position 22 unexpected '('.",
             "SELECT a FROM t LIMIT (1, 2)");
-        answer("SELECT a FROM t SAMPLE ((1, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 24 unexpected '('. | "
+                + "syntax error line 1 at position 28 unexpected '2'.",
+            "SELECT a FROM t SAMPLE ((1, 2))");
         assertAnswer("REFUSED SQL compilation error: | syntax error line 1 at position 23 unexpected 'FROM'. | syntax "
                 + "error line 1 at position 33 unexpected ')'.",
             "SELECT ((EXTRACT('wks' FROM 2, 1))) FROM t");
@@ -153,40 +178,67 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 22 | Unsupported: SELECT list element "
                 + "with multiple columns.",
             "SELECT EXISTS (SELECT (1, 2) WHERE 1 = 0)");
-        answer("SELECT EXISTS (SELECT (1, 2), 3)");
-        answer("SELECT EXISTS (SELECT (1, 2) AS r)");
-        answer("SELECT a FROM t WHERE EXISTS (SELECT (1, 2)) ORDER BY a");
-        answer("SELECT a FROM t WHERE NOT EXISTS (SELECT (1, 2)) ORDER BY a");
-        answer("SELECT a FROM t WHERE EXISTS (SELECT (t.a, 2)) ORDER BY a");
+        assertEngineAnswer("true", "SELECT EXISTS (SELECT (1, 2), 3)");
+        assertEngineAnswer("true", "SELECT EXISTS (SELECT (1, 2) AS r)");
+        assertEngineAnswer("1 ;; 2", "SELECT a FROM t WHERE EXISTS (SELECT (1, 2)) ORDER BY a");
+        assertEngineAnswer("", "SELECT a FROM t WHERE NOT EXISTS (SELECT (1, 2)) ORDER BY a");
+        assertEngineAnswer("1 ;; 2", "SELECT a FROM t WHERE EXISTS (SELECT (t.a, 2)) ORDER BY a");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 22 | Unsupported: SELECT list element "
                 + "with multiple columns.",
             "SELECT EXISTS (SELECT (1, 2) UNION ALL SELECT (3, 4))");
-        answer("SELECT EXISTS (SELECT 1, (1, 2))");
-        answer("SELECT CASE WHEN EXISTS (SELECT (1, 2)) THEN 'y' END");
-        answer("SELECT (SELECT (1, 2) AS r)");
-        answer("SELECT 1 + (SELECT (1, 2))");
-        answer("SELECT a FROM t WHERE a > (SELECT (1, 2))");
-        answer("SELECT a FROM t WHERE (a, b) = (SELECT (1, 'x'))");
-        answer("SELECT a FROM t WHERE (a, b) IN (SELECT (1, 'x'))");
-        answer("SELECT a FROM t WHERE a = ANY (SELECT (1, 2))");
-        answer("SELECT a FROM t WHERE (SELECT (a, 2))");
-        answer("SELECT a FROM t WHERE (SELECT (1, 2) FROM t LIMIT 1)");
-        answer("INSERT INTO t1c SELECT (1, 2)");
-        answer("INSERT INTO t1c (a) SELECT (1, 2)");
-        answer("INSERT INTO t1c SELECT (a, a) FROM t");
+        assertEngineAnswer("true", "SELECT EXISTS (SELECT 1, (1, 2))");
+        assertEngineAnswer("y", "SELECT CASE WHEN EXISTS (SELECT (1, 2)) THEN 'y' END");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 8 | Unsupported: SELECT list "
+                + "element with multiple columns.",
+            "SELECT (SELECT (1, 2) AS r)");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 9 | Invalid argument types for "
+                + "function '+': (NUMBER(1,0), ROW(NUMBER(1,0), NUMBER(1,0)))",
+            "SELECT 1 + (SELECT (1, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 24 | Invalid argument types for "
+                + "function '>': (NUMBER(38,0), ROW(NUMBER(1,0), NUMBER(1,0)))",
+            "SELECT a FROM t WHERE a > (SELECT (1, 2))");
+        assertEngineAnswer("1", "SELECT a FROM t WHERE (a, b) = (SELECT (1, 'x'))");
+        assertEngineAnswer("1", "SELECT a FROM t WHERE (a, b) IN (SELECT (1, 'x'))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 24 | Invalid argument types for "
+                + "function '=': (NUMBER(38,0), ROW(NUMBER(1,0), NUMBER(1,0)))",
+            "SELECT a FROM t WHERE a = ANY (SELECT (1, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid data type [ROW(NUMBER(38,0), NUMBER(1,0))] for "
+                + "predicate [(SELECT ROW(CORRELATION(T.A), 2) AS \"(A, 2)\" FROM (VALUES (null)) DUAL)]",
+            "SELECT a FROM t WHERE (SELECT (a, 2))");
+        assertEngineAnswer("REFUSED SQL compilation error: | Invalid data type [ROW(NUMBER(1,0), NUMBER(1,0))] for "
+                + "predicate [(SELECT ROW(1, 2) AS \"(1, 2)\" FROM T AS T LIMIT 1 OFFSET 0)]",
+            "SELECT a FROM t WHERE (SELECT (1, 2) FROM t LIMIT 1)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Expression type does not match column data type, "
+                + "expecting NUMBER(38,0) but got ROW(NUMBER(1,0), NUMBER(1,0)) for column A",
+            "INSERT INTO t1c SELECT (1, 2)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Expression type does not match column data type, "
+                + "expecting NUMBER(38,0) but got ROW(NUMBER(1,0), NUMBER(1,0)) for column A",
+            "INSERT INTO t1c (a) SELECT (1, 2)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Expression type does not match column data type, "
+                + "expecting NUMBER(38,0) but got ROW(NUMBER(38,0), NUMBER(38,0)) for column A",
+            "INSERT INTO t1c SELECT (a, a) FROM t");
         assertAnswer("REFUSED SQL compilation error: | Expression type does not match column data type, expecting "
                 + "NUMBER(38,0) but got ROW(ANY) for column A",
             "INSERT INTO t1c VALUES ((1, 2))");
-        answer("CREATE OR REPLACE VIEW vr2 AS SELECT (1, 2)");
+        assertEngineAnswer("REFUSED SQL compilation error: | Missing column specification",
+            "CREATE OR REPLACE VIEW vr2 AS SELECT (1, 2)");
         assertAnswer("REFUSED SQL compilation error: | View 'VR2' does not exist or not authorized. Your primary role "
                 + "<ROLE> must have at least one privilege granted on TABLE VR2.",
             "DESCRIBE VIEW vr2");
-        answer("CREATE OR REPLACE VIEW vr3 AS SELECT a, (a, b) AS r FROM t");
-        answer("SELECT a FROM vr3 ORDER BY a");
-        answer("SELECT COUNT(*) FROM vr3");
-        answer("SELECT r FROM vr3");
-        answer("DESCRIBE VIEW vr3");
-        answer("CREATE OR REPLACE VIEW vr4 AS SELECT a FROM t WHERE EXISTS (SELECT (a, b) FROM t)");
+        engine.execute("CREATE OR REPLACE VIEW vr3 AS SELECT a, (a, b) AS r FROM t");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 50 | Unsupported: SELECT list "
+                + "element with multiple columns.",
+            "SELECT a FROM vr3 ORDER BY a");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 50 | Unsupported: SELECT list "
+                + "element with multiple columns.",
+            "SELECT COUNT(*) FROM vr3");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 50 | Unsupported: SELECT list "
+                + "element with multiple columns.",
+            "SELECT r FROM vr3");
+        assertEngineAnswer("A|NUMBER(38,0)|COLUMN|Y|null|N|N|null|null|null|null|null|null ;; "
+                + "R|ROW(ANY)|COLUMN|Y|null|N|N|null|null|null|null|null|null",
+            "DESCRIBE VIEW vr3");
+        engine.execute("CREATE OR REPLACE VIEW vr4 AS SELECT a FROM t WHERE EXISTS (SELECT (a, b) FROM t)");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
                 + "'SUM': (ROW(NUMBER(38,0), NUMBER(38,0)))",
             "SELECT AVG((a, a)) FROM t");
@@ -297,9 +349,13 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: | invalid type [ROW(NUMBER(1,0), NUMBER(1,0))] for parameter "
                 + "'INPUT'",
             "SELECT * FROM TABLE(FLATTEN(INPUT => (1, 2)))");
-        answer("SELECT * FROM TABLE(FLATTEN((a, b))), t");
-        answer("SELECT * FROM TABLE(SPLIT_TO_TABLE('a,b', (1, 2)))");
-        answer("SELECT * FROM TABLE(GENERATOR(ROWCOUNT => 2, TIMELIMIT => (1, 2)))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 29 | invalid identifier 'A'",
+            "SELECT * FROM TABLE(FLATTEN((a, b))), t");
+        assertEngineAnswer("REFUSED SQL compilation error: | invalid type [ROW(NUMBER(1,0), NUMBER(1,0))] for "
+                + "parameter '2'",
+            "SELECT * FROM TABLE(SPLIT_TO_TABLE('a,b', (1, 2)))");
+        assertEngineAnswer("REFUSED SQL compilation error: error line 1 at position 0 | SELECT with no columns",
+            "SELECT * FROM TABLE(GENERATOR(ROWCOUNT => 2, TIMELIMIT => (1, 2)))");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 0 | SELECT with no columns",
             "SELECT * FROM TABLE(GENERATOR((1, 2)))");
         assertAnswer("ROW(NUMBER(38,0), VARCHAR(16777216))[UNKNOWN] ;; ROW(NUMBER(38,0), VARCHAR(16777216))[UNKNOWN]",
@@ -323,8 +379,12 @@ public class RowArgumentRefusalsTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 6 |  variable 'X' cannot have its type "
                 + "inferred from initializer",
             "BEGIN LET x := (1, 'a'); RETURN 1; END");
-        answer("BEGIN LET x INT := (1, 2); RETURN 1; END");
-        answer("DECLARE x INT; BEGIN x := (1, 2); RETURN x; END");
+        assertEngineAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 19 : SQL "
+                + "compilation error: | invalid type [CAST(ROW(1, 2) AS NUMBER(38,0))] for parameter 'TO_NUMBER'",
+            "BEGIN LET x INT := (1, 2); RETURN 1; END");
+        assertEngineAnswer("REFUSED Uncaught exception of type 'EXPRESSION_ERROR' on line 1 at position 26 : SQL "
+                + "compilation error: | invalid type [CAST(ROW(1, 2) AS NUMBER(38,0))] for parameter 'TO_NUMBER'",
+            "DECLARE x INT; BEGIN x := (1, 2); RETURN x; END");
         assertAnswer("REFUSED SQL compilation error: error line 1 at position 13 |  Unsupported: return multiple "
                 + "columns row. Consider returning a table (from a RESULTSET) or an ARRAY.",
             "BEGIN RETURN ((1, 2)); END");

@@ -47,11 +47,11 @@ public class DynamicTableTimeTravelTest extends MeasuredCellsTestSupport {
                 + " AS SELECT a FROM dsrc", "Dynamic table DTT successfully created."},
         });
         created = answer("SELECT LAST_QUERY_ID()");
-        answer("INSERT INTO dsrc VALUES (3)");
-        answer("ALTER DYNAMIC TABLE dtt REFRESH");
+        engine.execute("INSERT INTO dsrc VALUES (3)");
+        engine.execute("ALTER DYNAMIC TABLE dtt REFRESH");
         firstRefresh = answer("SELECT LAST_QUERY_ID()");
-        answer("INSERT INTO dsrc VALUES (4)");
-        answer("ALTER DYNAMIC TABLE dtt REFRESH");
+        engine.execute("INSERT INTO dsrc VALUES (4)");
+        engine.execute("ALTER DYNAMIC TABLE dtt REFRESH");
         secondRefresh = answer("SELECT LAST_QUERY_ID()");
     }
 
@@ -78,7 +78,7 @@ public class DynamicTableTimeTravelTest extends MeasuredCellsTestSupport {
             {String.format(READ, "s_now"), ""},
             {"INSERT INTO dsrc VALUES (5)", "1"},
         });
-        answer("ALTER DYNAMIC TABLE dtt REFRESH");
+        engine.execute("ALTER DYNAMIC TABLE dtt REFRESH");
         assertCells(new String[][] {
             {String.format(READ, "s_at"), "3|INSERT|false ;; 4|INSERT|false ;; 5|INSERT|false"},
             {String.format(READ, "s_now"), "5|INSERT|false"},

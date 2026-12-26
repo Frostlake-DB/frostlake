@@ -31,7 +31,7 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
 
     @Test
     public void datasetsInAKindOfObject() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type DATASET in "
@@ -80,7 +80,7 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
 
     @Test
     public void classesInAKindOfObject() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type CLASS in "
@@ -134,7 +134,7 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
 
     @Test
     public void instancesOfAClassInAKindOfObject() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type INSTANCE in "
@@ -188,7 +188,7 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
 
     @Test
     public void aMissingClassIsToldBeforeItsScope() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: Object type or Class 'NOSUCHCLS_ZQ7' does not exist or not authorized.",
@@ -230,7 +230,7 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
 
     @Test
     public void showClassAndDropClass() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 5 unexpected 'CLASS'.",
@@ -284,9 +284,9 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 43 unexpected 'IN'.",
             "SHOW SNOWFLAKE.ML.FORECAST STARTS WITH 'A' IN DATABASE test_db");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v1 AS SELECT 1 AS a");
         assertAnswer(
             "REFUSED SQL compilation error: Object type or Class 'TEST_DB.TEST_SCHEMA.X' does not exist or not "
@@ -342,9 +342,9 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
 
     @Test
     public void moreScopesAndTheOrderTheyAreJudgedIn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v1 AS SELECT 1 AS a");
         assertShape(
             "REFUSED SQL compilation error: | Unsupported statement type 'Cannot show objects of type DATASET in "
@@ -425,7 +425,7 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
 
     @Test
     public void aDatabaseNamedByAPath() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
         assertShape(
             "REFUSED SQL compilation error: | Must specify the full search path starting from database for B",
@@ -462,9 +462,9 @@ public class ClassListingScopeAndDropClassTest extends MeasuredCellsTestSupport 
         assertShape(
             "REFUSED SQL compilation error: | syntax error line 1 at position 34 unexpected 'LIMIT'.",
             "SHOW PRIMARY KEYS IN DATABASE a.b LIMIT 1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v1 AS SELECT 1 AS a");
         assertShape(
             "REFUSED SQL compilation error: | Must specify the full search path starting from database for b",

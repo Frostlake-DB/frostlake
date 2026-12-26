@@ -32,7 +32,7 @@ public class BlockDollarExitAndCursorTest extends MeasuredCellsTestSupport {
     @Test
     public void aDollarThatOpensNothing() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected '$'.",
@@ -54,9 +54,9 @@ public class BlockDollarExitAndCursorTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected '$'.",
                 "SELECT $\"PV\" FROM nb_t");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fbreak()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pf()");
         }
     }
@@ -64,7 +64,7 @@ public class BlockDollarExitAndCursorTest extends MeasuredCellsTestSupport {
     @Test
     public void exitWhenAndAStrayBreak() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "REFUSED SQL compilation error: | syntax error line 1 at position 35 unexpected 'i'. | syntax "
@@ -97,9 +97,9 @@ public class BlockDollarExitAndCursorTest extends MeasuredCellsTestSupport {
                     + "error: error line 1 at position 7 |  Break used outside of loop",
                 "BEGIN LET x INT := (SELECT fbreak()); RETURN x; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fbreak()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pf()");
         }
     }
@@ -107,7 +107,7 @@ public class BlockDollarExitAndCursorTest extends MeasuredCellsTestSupport {
     @Test
     public void cursorsAfterAForAndInACalledBody() {
         try {
-            answer(
+            engine.execute(
                 "CREATE OR REPLACE TABLE nb_t (a INT)");
             assertAnswer(
                 "Function PF successfully created.",
@@ -138,9 +138,9 @@ public class BlockDollarExitAndCursorTest extends MeasuredCellsTestSupport {
                 "1",
                 "BEGIN FOR i IN 1 TO 2 DO BEGIN BREAK blk; END blk; END FOR; RETURN 1; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fbreak()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pf()");
         }
     }

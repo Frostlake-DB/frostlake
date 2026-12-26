@@ -22,6 +22,7 @@ package dev.frostlake.types;
  * column: a read of the view refuses the ROW as its body compiles.
  */
 public class RowAnyType extends DataType {
+    private static final long serialVersionUID = 916449262716837021L;
 
     /** The one ROW(ANY) type. */
     public static final RowAnyType ROW_ANY = new RowAnyType();

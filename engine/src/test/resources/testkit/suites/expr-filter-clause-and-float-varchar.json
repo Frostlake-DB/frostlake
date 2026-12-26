@@ -6,17 +6,17 @@
     {"name": "filter-on-aggregates-is-rejected", "steps": [
       {"sql": "CREATE TABLE ft (a INTEGER, b INTEGER, c INTEGER, g INTEGER)"},
       {"sql": "INSERT INTO ft VALUES (1, 1, 1, 1), (100, 100, -1, 1), (7, 7, 2, 2)"},
-      {"sql": "SELECT SUM(a) FILTER(WHERE c > 0) FROM ft", "expect": {"error": {}}},
-      {"sql": "SELECT COUNT(a) FILTER(WHERE c > 0) FROM ft", "expect": {"error": {}}},
-      {"sql": "SELECT g, SUM(a) FILTER(WHERE c > 0) FROM ft GROUP BY g ORDER BY g", "expect": {"error": {}}},
-      {"sql": "SELECT MIN_BY(a, b) FILTER(WHERE c = 2) FROM ft", "expect": {"error": {}}},
-      {"sql": "SELECT SUM(a) FILTER(WHERE c > 0) + 1 FROM ft", "expect": {"error": {}}},
-      {"sql": "SELECT g FROM ft GROUP BY g HAVING SUM(a) FILTER(WHERE c > 0) > 5", "expect": {"error": {}}}
+      {"sql": "SELECT SUM(a) FILTER(WHERE c > 0) FROM ft", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT COUNT(a) FILTER(WHERE c > 0) FROM ft", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT g, SUM(a) FILTER(WHERE c > 0) FROM ft GROUP BY g ORDER BY g", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT MIN_BY(a, b) FILTER(WHERE c = 2) FROM ft", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT SUM(a) FILTER(WHERE c > 0) + 1 FROM ft", "expect": {"error": {"messageContains": "syntax error"}}},
+      {"sql": "SELECT g FROM ft GROUP BY g HAVING SUM(a) FILTER(WHERE c > 0) > 5", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "filter-with-over-is-rejected", "steps": [
       {"sql": "CREATE TABLE ft (a INTEGER, b INTEGER, c INTEGER, g INTEGER)"},
       {"sql": "INSERT INTO ft VALUES (1, 1, 1, 1), (100, 100, -1, 1), (7, 7, 2, 2)"},
-      {"sql": "SELECT SUM(a) FILTER(WHERE c > 0) OVER (PARTITION BY g) FROM ft", "expect": {"error": {}}}
+      {"sql": "SELECT SUM(a) FILTER(WHERE c > 0) OVER (PARTITION BY g) FROM ft", "expect": {"error": {"messageContains": "syntax error"}}}
     ]},
     {"name": "conditional-aggregation-uses-case-or-count-if", "steps": [
       {"sql": "CREATE TABLE ft (a INTEGER, b INTEGER, c INTEGER, g INTEGER)"},

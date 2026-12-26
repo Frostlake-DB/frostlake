@@ -27,9 +27,9 @@ public class PlaceholderColumnFoldTypeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aPlaceholderFoldsAsAFullWidthText() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE it (a INT)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW iv AS SELECT a FROM it");
         assertAnswer(
             "NULL[LOB]",

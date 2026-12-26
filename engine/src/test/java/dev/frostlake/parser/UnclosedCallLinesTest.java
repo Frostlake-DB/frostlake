@@ -110,4 +110,14 @@ public class UnclosedCallLinesTest extends BaseDatabaseTest {
         assertEquals("SQL compilation error:" + line(1, 13, "<EOF>"), refusal("SELECT ABS(1,"));
         assertEquals("SQL compilation error:" + line(1, 8, "<EOF>"), refusal("SELECT ("));
     }
+
+    @Test
+    public void aTableFunctionsNameWithNothingAfterItIsTheEndAlone() {
+        assertEquals("SQL compilation error:" + line(1, 38, "<EOF>"),
+            refusal("SELECT 1 FROM TABLE(INFORMATION_SCHEMA"));
+        assertEquals("SQL compilation error:" + line(1, 31, "<EOF>"), refusal("SELECT 1 FROM TABLE(RESULT_SCAN"));
+        assertEquals("SQL compilation error:" + line(1, 23, "<EOF>"), refusal("SELECT 1 FROM TABLE(a.b"));
+        assertEquals("SQL compilation error:" + line(1, 23, "<EOF>"), refusal("SELECT 1 FROM TABLE(\"b\""));
+        assertEquals("SQL compilation error:" + line(1, 27, "<EOF>"), refusal("DELETE FROM t USING TABLE(b"));
+    }
 }

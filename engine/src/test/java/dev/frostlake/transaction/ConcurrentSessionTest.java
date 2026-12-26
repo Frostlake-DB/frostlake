@@ -16,6 +16,7 @@
 
 package dev.frostlake.transaction;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.http.SessionContext;
 
@@ -124,8 +125,8 @@ public class ConcurrentSessionTest {
         final Thread ta = startGuarded(a, start, errors);
         final Thread tb = startGuarded(b, start, errors);
         start.countDown();   // release both threads at the same time
-        ta.join();
-        tb.join();
+        BoundedWait.join(ta);
+        BoundedWait.join(tb);
         return errors;
     }
 
@@ -134,7 +135,7 @@ public class ConcurrentSessionTest {
             @Override
             public void run() {
                 try {
-                    start.await();
+                    BoundedWait.await(start);
                     body.run();
                 } catch (final Throwable t) {
                     errors.add(t);

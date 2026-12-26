@@ -36,4 +36,16 @@ public class AlertExecutionSnapshot implements Serializable {
 
     /** What scheduled it: its schedule or an EXECUTE ALERT. */
     public String scheduledFrom;
+
+    /** The query that evaluated its condition, or null. */
+    public String conditionQueryId;
+
+    /** The query that ran its action, or null. */
+    public String actionQueryId;
+
+    /** Whether its failure suspended the alert. */
+    public boolean autoSuspended;
+
+    /** The configuration string the alert held then; null when it had none or the snapshot predates it. */
+    public String config;
 }

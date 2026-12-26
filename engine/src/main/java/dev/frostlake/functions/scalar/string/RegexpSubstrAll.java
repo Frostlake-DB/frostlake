@@ -16,6 +16,7 @@
 
 package dev.frostlake.functions.scalar.string;
 
+import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.functions.SemiStructuredRejection;
 import dev.frostlake.functions.TextArgumentFunction;
 import dev.frostlake.functions.scalar.SharedFunctionHelpers;
@@ -33,7 +34,7 @@ import java.util.regex.Matcher;
  * VARIANT ARRAY with an element for every match at or after {@code position} (1-based, default 1), starting
  * from the {@code occurrence}-th match (default 1). With the {@code e} flag or an explicit {@code group_num}
  * (which implies {@code e}), each element is the matching capture group (group 1 by default) rather than the
- * whole match. No matches yields an empty array; any NULL argument yields NULL. REGEXP_EXTRACT_ALL is an
+ * whole match, the empty text where the group took no part in it. No matches yields an empty array; any NULL argument yields NULL. REGEXP_EXTRACT_ALL is an
  * exact alias.
  */
 public class RegexpSubstrAll extends TextArgumentFunction {
@@ -68,7 +69,7 @@ public class RegexpSubstrAll extends TextArgumentFunction {
         }
         final boolean extract = groupNum != null || RegexpHelper.hasExtract(parameters);
         final Matcher matcher = RegexpHelper.compile(pattern, parameters).matcher(subject);
-        if (matcher.find(start)) {
+        if (RegexpHelper.findFrom(matcher, start)) {
             int index = 1;
             do {
                 if (index >= occurrence) {
@@ -77,6 +78,7 @@ public class RegexpSubstrAll extends TextArgumentFunction {
                         array.addNull();
                     } else {
                         array.add(value);
+                        QueryMemory.building(value);
                     }
                 }
                 index++;

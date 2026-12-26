@@ -39,6 +39,8 @@ public class MaterializedView extends SqlObject {
     /** Whether a column of the base table was dropped or renamed under the view — see {@link #isBaseReshaped}. */
     private boolean baseReshaped;
     private boolean secure = false;
+    /** Whether CREATE INTERACTIVE MATERIALIZED VIEW made the view, over an interactive table. */
+    private boolean interactive;
     /** The source table's last data change this view has materialized, or null for none — see {@link #getMaterializedAsOf}. */
     private Instant materializedAsOf;
     /** The rows the view materialized when it was created, which is what a listing counts. */
@@ -97,6 +99,7 @@ public class MaterializedView extends SqlObject {
         copy.resumedWhileInvalid = resumedWhileInvalid;
         copy.baseReshaped = baseReshaped;
         copy.secure = secure;
+        copy.interactive = interactive;
         copy.materializedAsOf = materializedAsOf;
         copy.materializedRows = materializedRows;
         copy.sourceDatabase = sourceDatabase;
@@ -106,6 +109,15 @@ public class MaterializedView extends SqlObject {
         copy.originalDdl = originalDdl;
         copy.setComment(getComment());
         return copy;
+    }
+
+    /** Whether the view was created INTERACTIVE, over an interactive table. */
+    public boolean isInteractive() {
+        return interactive;
+    }
+
+    public void setInteractive(final boolean interactive) {
+        this.interactive = interactive;
     }
 
     public String getDefinition() {
@@ -368,7 +380,7 @@ public class MaterializedView extends SqlObject {
         if (secure) {
             sb.append("secure ");
         }
-        sb.append("materialized view ").append(displayName);
+        sb.append(interactive ? "interactive " : "").append("materialized view ").append(displayName);
         if (hasExplicitColumnNames()) {
             sb.append(" (").append(String.join(", ", columnNames)).append(")");
         }

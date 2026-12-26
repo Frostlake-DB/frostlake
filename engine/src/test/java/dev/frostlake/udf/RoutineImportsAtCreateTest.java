@@ -137,17 +137,17 @@ public class RoutineImportsAtCreateTest extends MeasuredCellsTestSupport {
                 "",
                 "SHOW USER FUNCTIONS LIKE 'FIMP'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fimp(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pimp()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS pyimp()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS scimp(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ct");
-            answer(
+            engine.execute(
                 "DROP STAGE IF EXISTS jst");
         }
     }
@@ -241,17 +241,17 @@ public class RoutineImportsAtCreateTest extends MeasuredCellsTestSupport {
                 "CREATE OR REPLACE FUNCTION fimp(x NUMBER) RETURNS NUMBER LANGUAGE JAVA IMPORTS = "
                     + "('@jst/nosuch.jar') PACKAGES = ('com.snowflake:nosuchpkg:latest') HANDLER = 'JS.f'");
         } finally {
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS fimp(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS pimp()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS pyimp()");
-            answer(
+            engine.execute(
                 "DROP FUNCTION IF EXISTS scimp(NUMBER)");
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ct");
-            answer(
+            engine.execute(
                 "DROP STAGE IF EXISTS jst");
         }
     }

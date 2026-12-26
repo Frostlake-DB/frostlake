@@ -17,15 +17,19 @@
 package dev.frostlake.metastore.model;
 
 import dev.frostlake.executor.StatementClock;
+import dev.frostlake.metastore.Taggable;
 
 import java.time.Instant;
+import java.util.LinkedHashMap;
+import java.util.Map;
 
 /**
  * A backup policy: a schema object holding the schedule backups of a backup set are taken on and the days each is
  * kept. Frostlake keeps its metadata only; nothing takes a backup.
  */
-public final class BackupPolicy {
+public final class BackupPolicy implements Taggable {
 
+    private final Map<String, String> tags = new LinkedHashMap<String, String>();
     private final String name;
     private final Instant createdOn;
     private String schedule;
@@ -52,7 +56,7 @@ public final class BackupPolicy {
     }
 
     /**
-     * The same policy under another name, its creation time and properties kept.
+     * The same policy under another name, its creation time, properties and tags kept.
      *
      * @param newName the canonical name it takes
      * @return the renamed copy
@@ -63,6 +67,7 @@ public final class BackupPolicy {
         copy.expireAfterDays = expireAfterDays;
         copy.owner = owner;
         copy.comment = comment;
+        copy.tags.putAll(tags);
         return copy;
     }
 
@@ -114,5 +119,25 @@ public final class BackupPolicy {
     /** Sets the comment; null clears it. */
     public void setComment(final String comment) {
         this.comment = comment;
+    }
+
+    @Override
+    public void setTag(final String tagName, final String value) {
+        tags.put(tagName, value);
+    }
+
+    @Override
+    public void unsetTag(final String tagName) {
+        tags.remove(tagName);
+    }
+
+    @Override
+    public String getTagValue(final String tagName) {
+        return tags.get(tagName);
+    }
+
+    @Override
+    public Map<String, String> getTagValues() {
+        return new LinkedHashMap<String, String>(tags);
     }
 }

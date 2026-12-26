@@ -32,13 +32,13 @@ public class MaterializedViewPropertiesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aNameItDoesNotKnowIsATables() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW mv0 AS SELECT x, y FROM t1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE FUNCTION f1(x OBJECT(a INT)) RETURNS VARCHAR AS $$ 's' $$");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid property 'FOO' for 'TABLE'",
@@ -83,13 +83,13 @@ public class MaterializedViewPropertiesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void whatAMaterializedViewTakesAndRefuses() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE MATERIALIZED VIEW mv0 AS SELECT x, y FROM t1");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v0 AS SELECT x, y FROM t1");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid property 'BAR' for 'TABLE'",
@@ -234,9 +234,9 @@ public class MaterializedViewPropertiesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theKindJudgesTheNamesItKnowsClassByClass() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid value [5] for parameter 'CHANGE_TRACKING'",
@@ -371,9 +371,9 @@ public class MaterializedViewPropertiesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void twoRefusedNamesOfTwoClasses() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t1 (x INT, y INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t1 VALUES (1, 2)");
         assertAnswer(
             "REFUSED SQL compilation error: | cannot set parameter 'TIMEZONE' at 'MATERIALIZED_VIEW'",

@@ -54,7 +54,8 @@ import java.util.UUID;
  * IDs are remembered, bounded like the results, so RESULT_SCAN can refuse one with the reason.
  *
  * <p>The results are bounded by what they hold as well as by their number: past a budget of cells (a row's
- * values, counted over every row) the oldest results are let go, but each session's latest result stays, so
+ * values, counted over every row) or of bytes (an estimate, which counts a document a row holds by its size, and
+ * counts one that a table holds too) the oldest results are let go, but each session's latest result stays, so
  * {@code RESULT_SCAN(LAST_QUERY_ID())} reads whatever ran last. The account keeps results in a store of its
  * own; an engine embedded in a test's process holds them on that process's heap.
  */
@@ -79,14 +80,15 @@ public class QueryResultCache {
 
     private final int maxCachedResults;
     private final long maxCachedCells;
-    /** Every result held, by query ID. Guarded, with every map here, by this cache's own monitor. */
-    private final Map<String, CachedResult> cache = new HashMap<String, CachedResult>();
+    private final long maxCachedBytes;
+    /** Every result held, by query ID, oldest first. Guarded, with every map here, by this cache's own monitor. */
+    private final LinkedHashMap<String, CachedResult> cache = new LinkedHashMap<String, CachedResult>();
     /** Query IDs a former engine answered with, each naming the result the write-ahead log's replay of it gave. */
     private final Map<String, String> replayedIds = new HashMap<String, String>();
-    /** The cells each held result counts, by query ID, oldest first. */
-    private final LinkedHashMap<String, Long> cellsHeld = new LinkedHashMap<String, Long>();
     /** The cells all held results count together. */
     private long heldCells;
+    /** The bytes all held results count together. */
+    private long heldBytes;
     /** The IDs of each open session's results, oldest first, at most {@link #maxCachedResults} of them. */
     private final Map<String, Deque<String>> resultsBySession = new HashMap<String, Deque<String>>();
     /** The IDs of the results of sessions that ended, oldest first, at most {@link #maxCachedResults}. */
@@ -108,14 +110,26 @@ public class QueryResultCache {
     }
 
     /**
-     * A cache bounded by both measures.
+     * A cache bounded by number and cells.
      *
      * @param maxCachedResults how many results a session, and the finished sessions together, keep
      * @param maxCachedCells   how many cells all results together hold before the oldest are let go
      */
     public QueryResultCache(final int maxCachedResults, final long maxCachedCells) {
+        this(maxCachedResults, maxCachedCells, Long.MAX_VALUE);
+    }
+
+    /**
+     * A cache bounded by all three measures.
+     *
+     * @param maxCachedResults how many results a session, and the finished sessions together, keep
+     * @param maxCachedCells   how many cells all results together hold before the oldest are let go
+     * @param maxCachedBytes   how many bytes they hold together, by an estimate, before the oldest are let go
+     */
+    public QueryResultCache(final int maxCachedResults, final long maxCachedCells, final long maxCachedBytes) {
         this.maxCachedResults = maxCachedResults;
         this.maxCachedCells = maxCachedCells;
+        this.maxCachedBytes = maxCachedBytes;
         // Every read and write goes through this cache's monitor: statements from different sessions run
         // concurrently under the engine's read lock, and the session map is access-ordered, so even a get()
         // mutates it.
@@ -215,19 +229,26 @@ public class QueryResultCache {
 
     /** Let one result go. */
     private void drop(final String queryId) {
-        cache.remove(queryId);
-        final Long cells = cellsHeld.remove(queryId);
-        if (cells != null) {
-            heldCells -= cells.longValue();
+        uncount(cache.remove(queryId));
+    }
+
+    private void uncount(final CachedResult result) {
+        if (result != null) {
+            heldCells -= result.getCells();
+            heldBytes -= result.getBytes();
         }
     }
 
+    private boolean isWithinBudget() {
+        return heldCells <= maxCachedCells && heldBytes <= maxCachedBytes;
+    }
+
     /**
-     * Let the oldest results go while all of them hold more cells than the budget, sparing each session's
+     * Let the oldest results go while all of them hold more cells or bytes than the budget, sparing each session's
      * latest.
      */
-    private void keepWithinCells() {
-        if (heldCells <= maxCachedCells) {
+    private void keepWithinBudget() {
+        if (isWithinBudget()) {
             return;
         }
         final Set<String> latest = new HashSet<String>();
@@ -236,9 +257,9 @@ public class QueryResultCache {
                 latest.add(own.peekLast());
             }
         }
-        final List<String> oldestFirst = new ArrayList<String>(cellsHeld.keySet());
+        final List<String> oldestFirst = new ArrayList<String>(cache.keySet());
         for (final String queryId : oldestFirst) {
-            if (heldCells <= maxCachedCells) {
+            if (isWithinBudget()) {
                 return;
             }
             if (!latest.contains(queryId)) {
@@ -317,11 +338,11 @@ public class QueryResultCache {
     public String cacheResult(final String sql, final ResultSet result, final String reserved) {
         final String queryId = reserved != null ? reserved : generateQueryId();
         final String user = currentUser();
+        final CachedResult kept = new CachedResult(sql, result, user);
         synchronized (this) {
-            cache.put(queryId, new CachedResult(sql, result, user));
-            final long cells = cellsOf(result);
-            final Long replaced = cellsHeld.put(queryId, Long.valueOf(cells));
-            heldCells += cells - (replaced != null ? replaced.longValue() : 0L);
+            uncount(cache.put(queryId, kept));
+            heldCells += kept.getCells();
+            heldBytes += kept.getBytes();
             // The session keeps its own last results: its oldest falls out, never another session's.
             final String key = currentSessionKey();
             Deque<String> own = resultsBySession.get(key);
@@ -333,19 +354,10 @@ public class QueryResultCache {
             while (own.size() > maxCachedResults) {
                 drop(own.removeFirst());
             }
-            keepWithinCells();
+            keepWithinBudget();
         }
         pushQueryId(queryId);
         return queryId;
-    }
-
-    /** The cells a result holds: each row's values, at least one per row. */
-    private static long cellsOf(final ResultSet result) {
-        if (result == null || result.getRows() == null) {
-            return 0L;
-        }
-        final long width = Math.max(1, result.getColumns() == null ? 0 : result.getColumns().size());
-        return width * result.getRows().size();
     }
 
     /**
@@ -438,6 +450,8 @@ public class QueryResultCache {
     public void clear() {
         synchronized (this) {
             cache.clear();
+            heldCells = 0;
+            heldBytes = 0;
             resultsBySession.clear();
             finishedResults.clear();
             historyBySession.clear();

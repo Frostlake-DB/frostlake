@@ -51,4 +51,20 @@ public class Div0NullTest extends BaseDatabaseTest {
         // A NULL dividend with a normal, non-zero divisor still yields NULL.
         assertNull(q("SELECT DIV0NULL(NULL, 5)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and a text that is no number is no dividend. */
+    @Test
+    public void argumentsAreCountedAndTyped() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [DIV0NULL(1)], expected 2, got 1",
+            StatementAnswers.refusalOf(engine, "SELECT DIV0NULL(1)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [DIV0NULL(1, 2, 3)] expected 2, got 3",
+            StatementAnswers.refusalOf(engine, "SELECT DIV0NULL(1, 2, 3)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT DIV0NULL('a', 1)"));
+    }
 }

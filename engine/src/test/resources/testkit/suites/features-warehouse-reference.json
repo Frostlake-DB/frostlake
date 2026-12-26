@@ -29,6 +29,10 @@
       {"sql": "CREATE WAREHOUSE present_wh"},
       {"sql": "CREATE TASK tk WAREHOUSE = present_wh SCHEDULE = '1 minute' AS SELECT 1"},
       {"sql": "CREATE DYNAMIC TABLE dt TARGET_LAG = '1 hour' WAREHOUSE = present_wh AS SELECT id FROM src"},
+      {"sql": "SHOW TASKS LIKE 'TK' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"warehouse\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["TK", "PRESENT_WH"]]}},
+      {"sql": "SHOW DYNAMIC TABLES LIKE 'DT' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"warehouse\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["DT", "PRESENT_WH"]]}},
       {"sql": "DROP WAREHOUSE present_wh"}
     ]},
     {"name": "an-existing-warehouse-is-accepted-by-a-cortex-service",
@@ -38,14 +42,20 @@
       {"sql": "DROP WAREHOUSE IF EXISTS present_wh"},
       {"sql": "CREATE WAREHOUSE present_wh"},
       {"sql": "CREATE CORTEX SEARCH SERVICE svc ON body WAREHOUSE = present_wh TARGET_LAG = '1 hour' AS (SELECT id, body FROM src)"},
+      {"sql": "SHOW CORTEX SEARCH SERVICES LIKE 'SVC' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"warehouse\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["SVC", "PRESENT_WH"]]}},
       {"sql": "DROP WAREHOUSE present_wh"}
     ]},
     {"name": "a-statement-with-no-warehouse-clause-is-unaffected", "steps": [
-      {"sql": "CREATE TASK tk2 SCHEDULE = '1 minute' AS SELECT 1"}
+      {"sql": "CREATE TASK tk2 SCHEDULE = '1 minute' AS SELECT 1"},
+      {"sql": "SHOW TASKS LIKE 'TK2' IN SCHEMA test_db.test_schema", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"warehouse\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["TK2", null]]}}
     ]},
     {"name": "a-users-default-warehouse-is-not-validated", "steps": [
       {"sql": "DROP USER IF EXISTS u1"},
       {"sql": "CREATE USER u1 DEFAULT_WAREHOUSE = nosuch_wh"},
+      {"sql": "SHOW USERS LIKE 'U1'", "expect": {"rowCount": 1}},
+      {"sql": "SELECT \"name\", \"default_warehouse\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID()))", "expect": {"rows": [["U1", "NOSUCH_WH"]]}},
       {"sql": "DROP USER u1"}
     ]}
   ]

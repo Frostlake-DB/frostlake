@@ -28,20 +28,20 @@ public class ViewColumnDeclaredWidthTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aViewsColumnAndItsBody() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t847 (n NUMBER(5,2), n10 NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO t847 VALUES (1.5, 17.25), (2.5, 3.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v847 AS SELECT SUM(n + 0.05) AS s1, SUM(n + 1) AS s2, SUM(n) AS s3, SUM(n10) "
                 + "AS s4, SUM(n * 2) AS s5, AVG(n) AS s6, MAX(n + 1) AS s7, COUNT(*) AS s8 FROM t847");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW w847 AS SELECT n + 1 AS p1, n10 + 0.05 AS p2, n AS p3 FROM t847");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW x847 AS SELECT s2 + 1 AS q1, s2 AS q2 FROM v847");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tb (b BINARY, b100 BINARY(100), s VARCHAR, s10 VARCHAR(10))");
-        answer(
+        engine.execute(
             "INSERT INTO tb SELECT TO_BINARY('ab', 'UTF-8'), TO_BINARY('ab', 'UTF-8'), 'ab', 'ab'");
         assertAnswer(
             "NUMBER(18,2)[SB8]|NUMBER(18,2)[SB8]|NUMBER(17,2)[SB8]|NUMBER(22,2)[SB8]",
@@ -94,20 +94,20 @@ public class ViewColumnDeclaredWidthTest extends MeasuredCellsTestSupport {
 
     @Test
     public void encodedBinaryWidths() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t847 (n NUMBER(5,2), n10 NUMBER(10,2))");
-        answer(
+        engine.execute(
             "INSERT INTO t847 VALUES (1.5, 17.25), (2.5, 3.5)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW v847 AS SELECT SUM(n + 0.05) AS s1, SUM(n + 1) AS s2, SUM(n) AS s3, SUM(n10) "
                 + "AS s4, SUM(n * 2) AS s5, AVG(n) AS s6, MAX(n + 1) AS s7, COUNT(*) AS s8 FROM t847");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW w847 AS SELECT n + 1 AS p1, n10 + 0.05 AS p2, n AS p3 FROM t847");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE VIEW x847 AS SELECT s2 + 1 AS q1, s2 AS q2 FROM v847");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tb (b BINARY, b100 BINARY(100), s VARCHAR, s10 VARCHAR(10))");
-        answer(
+        engine.execute(
             "INSERT INTO tb SELECT TO_BINARY('ab', 'UTF-8'), TO_BINARY('ab', 'UTF-8'), 'ab', 'ab'");
         assertShape(
             "C1:VARCHAR(89478488), C2:VARCHAR(89478488), C3:VARCHAR(12), C4:VARCHAR(23)",

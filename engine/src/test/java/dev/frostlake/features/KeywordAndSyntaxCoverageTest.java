@@ -22,7 +22,6 @@ import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
-import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
@@ -34,6 +33,11 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class KeywordAndSyntaxCoverageTest extends BaseDatabaseTest {
 
+    /** The first cell a statement answers, as text. */
+    private String answerOf(final String sql) {
+        return String.valueOf(engine.executeQuery(sql).getRows().get(0).getValue(0));
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -41,13 +45,18 @@ public class KeywordAndSyntaxCoverageTest extends BaseDatabaseTest {
     @Test
     public void alterSessionUnset() {
         engine.execute("ALTER SESSION SET QUERY_TAG = 'x'");
-        assertDoesNotThrow(new Executable() {
-            @Override
-            public void execute() {
-                engine.execute("ALTER SESSION UNSET QUERY_TAG");
-                engine.execute("ALTER SESSION UNSET QUERY_TAG, TIMEZONE");
-            }
-        });
+        assertEquals("x", queryTag());
+        engine.execute("ALTER SESSION UNSET QUERY_TAG");
+        assertEquals("", queryTag());
+        engine.execute("ALTER SESSION SET QUERY_TAG = 'y'");
+        engine.execute("ALTER SESSION UNSET QUERY_TAG, TIMEZONE");
+        assertEquals("", queryTag());
+    }
+
+    /** The query tag SHOW PARAMETERS lists for the session. */
+    private String queryTag() {
+        final ResultSet listed = engine.executeQuery("SHOW PARAMETERS LIKE 'QUERY_TAG' IN SESSION");
+        return cell(listed, soleRowWhere(listed, "key", "QUERY_TAG"), "value");
     }
 
     @Test
@@ -108,12 +117,12 @@ public class KeywordAndSyntaxCoverageTest extends BaseDatabaseTest {
         engine.execute("INSERT INTO rw VALUES (2, 3, 4, 5, 6, 7)");
         assertEquals(5, ((Number) scalar("SELECT stream FROM rw")).intValue());
         // START is reserved (live-verified): a bare column name is a syntax error, the quoted form works.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 23 unexpected 'start'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TABLE rw_start (start INT)");
             }
-        });
+        }).getMessage());
         engine.execute("CREATE TABLE rw_q (\"START\" INT)");
     }
 

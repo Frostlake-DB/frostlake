@@ -16,15 +16,19 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A query that reads no row of its FROM - a WHERE whose constant conjunct is FALSE or NULL, a LIMIT 0, an inner
- * join on such a constant - calls none of its lateral table functions, so an argument that would fault or be
- * refused for a row answers no row, though the names it reads are still judged; a WHERE that a row could still
- * pass calls the function for each row. A function whose arguments cannot be read with NULL inputs keeps its
- * columns, and its argument's correlated subquery is refused at the first row (all live-verified).
+ * A query that reads no row of its FROM - a WHERE whose constant conjunct is FALSE or NULL, a LIMIT 0, an inner join on
+ * such a constant - calls none of its lateral table functions, so an argument that would fault for a row answers no
+ * row, though the names it reads are still judged; a WHERE that a row could still pass calls the function for each row.
+ * A function whose arguments cannot be read with NULL inputs keeps its columns, and a correlated subquery among its
+ * arguments is computed for each row. The two cells of that subquery are the engine's own answer; every other cell is
+ * live-verified.
  */
+@AnyCorrelatedSubqueries
 public class LateralFunctionUnreadTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -37,12 +41,10 @@ public class LateralFunctionUnreadTest extends MeasuredCellsTestSupport {
         assertAnswer("",
             "SELECT fz.id, f.value FROM fz, TABLE(FLATTEN(INPUT => ARRAY_CONSTRUCT(fz.id, (SELECT v FROM g WHERE "
                 + "g.id = fz.id)))) f WHERE 1 = 0");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 78",
+        assertEngineAnswer("5|5 ;; 5|50 ;; 7|7",
             "SELECT fz.id, f.value FROM fz, TABLE(FLATTEN(INPUT => ARRAY_CONSTRUCT(fz.id, (SELECT v FROM g WHERE "
                 + "g.id = fz.id)))) f");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 95",
+        assertEngineAnswer("5|5 ;; 5|50 ;; 7|7",
             "SELECT d.id, f.value FROM (SELECT id FROM fz) d, TABLE(FLATTEN(INPUT => ARRAY_CONSTRUCT(d.id, (SELECT v "
                 + "FROM g WHERE g.id = d.id)))) f");
         assertAnswer("",

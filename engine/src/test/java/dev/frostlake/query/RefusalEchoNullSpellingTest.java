@@ -28,7 +28,7 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theInvalidTypeSentence() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT, f FLOAT, g VARCHAR(5), n52 NUMBER(5,2), v VARIANT)");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(NVL(COERCE(NULL AS "
@@ -38,7 +38,9 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(NULL)) + 1)] for "
                 + "parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NULL + 1) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(IFNULL(COERCE(COERCE(NULL "
+                + "AS NULL) AS NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(COALESCE(NULL, NULL) + 1) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(NEGATE(SYSTEM$NULL_TO_FIXED(NVL(COERCE(NULL "
@@ -53,9 +55,13 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(NULLIF(COERCE(NULL AS "
                 + "NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NULLIF(NULL, NULL) + 1) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(IFF(COERCE(NULL AS NULL) "
+                + "IS NOT NULL, COERCE(NULL AS NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NVL2(NULL, NULL, NULL) + 1) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(CASE_FLATTENED(BOOLEAN_TO_"
+                + "ROWINDEX(TRUE), COERCE(NULL AS NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(CASE WHEN TRUE THEN NULL END + 1) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(ABS(SYSTEM$NULL_TO_FIXED(NULL)))] for "
@@ -69,7 +75,9 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(NVL(SYSTEM$NULL_TO_FIXED(NULL), 1))] for "
                 + "parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NVL(NULL, 1)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_TEXT(NVL(COERCE(NULL AS NULL), "
+                + "NULL))) || (TO_CHAR(1)))] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NVL(NULL, NULL) || 1) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((NVL(RT.N, SYSTEM$NULL_TO_FIXED(NULL))) + "
@@ -107,7 +115,9 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(GREATEST(SYSTEM$NULL_TO_FIXED(NULL), 1))] "
                 + "for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(GREATEST(NULL, 1)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(DECODE(1, 1, COERCE(NULL "
+                + "AS NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(DECODE(1, 1, NULL) + 1) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(UPPER(SYSTEM$NULL_TO_TEXT(NULL)))] for "
@@ -125,7 +135,9 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(NULL)) + 1.5)] for "
                 + "parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NULL + 1.5) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((FIXED_TO_FIXED(SYSTEM$NULL_TO_FIXED(NULL) AS "
+                + "NUMBER(24,6)[UNKNOWN])) / 2)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NULL / 2) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(NEGATE(SYSTEM$NULL_TO_FIXED(NULL)))] for "
@@ -135,9 +147,13 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(IFF(RT.N > 0, "
                 + "COERCE(NULL AS NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(IFF(n > 0, NULL, NULL) + 1) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(IFNULL(COERCE(COERCE(NULL "
+                + "AS NULL) AS NULL), IFNULL(COERCE(NULL AS NULL), NULL)))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(COALESCE(NULL, NULL, NULL) + 1) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(CASE_FLATTENED(RT.N > 0, "
+                + "COERCE(NULL AS NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(CASE WHEN n > 0 THEN NULL ELSE NULL END + 1) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(NULL)) + "
@@ -163,9 +179,11 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(IFF(BOOLEAN_TO_ROWINDEX(TRUE), 1, "
                 + "SYSTEM$NULL_TO_FIXED(NULL)))] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(IFF(TRUE, 1, NULL)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT(IFNULL(NULL, 1))] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(COALESCE(NULL, 1)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT(IFNULL(RT.N, NULL))] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(COALESCE(n, NULL)) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(NULLIF(RT.N, SYSTEM$NULL_TO_FIXED(NULL)))] "
@@ -174,9 +192,13 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "",
             "SELECT TO_OBJECT(NULLIF(NULL, 1)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(IFF(RT.N IS NOT NULL, "
+                + "COERCE(NULL AS NULL), NULL))) + 1)] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NVL2(n, NULL, NULL) + 1) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT(IFF(COERCE(NULL AS NULL) IS NOT NULL, 1, "
+                + "SYSTEM$NULL_TO_FIXED(NULL)))] for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(NVL2(NULL, 1, NULL)) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(CONCAT(SYSTEM$NULL_TO_TEXT(NULL), 'a'))] "
@@ -198,23 +220,32 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT(ZEROIFNULL(SYSTEM$NULL_TO_FIXED(NULL)))] "
                 + "for parameter 'TO_OBJECT'",
             "SELECT TO_OBJECT(ZEROIFNULL(NULL)) FROM rt");
-        answer(
-            "SELECT TO_OBJECT(NULLIFZERO(NULL)) FROM rt");
+        assertEngineAnswer("", "SELECT TO_OBJECT(NULLIFZERO(NULL)) FROM rt");
         assertAnswer(
             "",
             "SELECT TO_OBJECT(NVL(NULL, NULL)) FROM rt");
         assertAnswer(
             "",
             "SELECT TO_OBJECT(IFF(TRUE, NULL, NULL)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT(SYSTEM$NULL_TO_FIXED(NULL))] for parameter "
+                + "'TO_OBJECT'",
             "SELECT TO_OBJECT(TO_NUMBER(NULL)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT(SYSTEM$NULL_TO_DATE(NULL))] for parameter "
+                + "'TO_OBJECT'",
             "SELECT TO_OBJECT(TO_DATE(NULL)) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT(COERCE(NULL AS NULL) IS NULL)] for parameter "
+                + "'TO_OBJECT'",
             "SELECT TO_OBJECT(NULL IS NULL) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | invalid type [TO_OBJECT(NOT(BOOLEAN_TO_ROWINDEX(NULL)))] for parameter "
+                + "'TO_OBJECT'",
             "SELECT TO_OBJECT(NOT NULL) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
+                + "'OBJECT_KEYS': (NUMBER(19,0))",
             "SELECT OBJECT_KEYS(NVL(NULL, NULL) + 1) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [NUMBER(19,0)] for parameter "
@@ -235,7 +266,9 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "",
             "SELECT GET(NULL + 1, 0) FROM rt");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7 | Invalid argument types for function "
+                + "'OBJECT_KEYS': (NUMBER(1,0))",
             "SELECT OBJECT_KEYS(NVL(NULL, 1)) FROM rt");
         assertAnswer(
             "REFUSED SQL compilation error: | invalid type [TO_OBJECT((SYSTEM$NULL_TO_FIXED(NVL(COERCE(NULL AS "
@@ -249,7 +282,7 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aConstantNameThatIsNone() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE rt (n INT, f FLOAT, g VARCHAR(5), n52 NUMBER(5,2), v VARIANT)");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
@@ -271,21 +304,29 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
                 + "'CASE_FLATTENED(1 = 1, null, 'x')'",
             "SELECT GETVARIABLE(CASE WHEN 1 = 1 THEN NULL ELSE 'x' END)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST('x' AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(COALESCE(NULL, 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
                 + "'(IFF(1 = 1, null, 'x')) || 'y''",
             "SELECT GETVARIABLE(IFF(1 = 1, NULL, 'x') || 'y')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST('x' AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(NVL(NULL, 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
                 + "'IFF(null IS NOT NULL, 'a', null)'",
             "SELECT GETVARIABLE(NVL2(NULL, 'a', NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(CAST(0 AS NUMBER(2,0)) AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(ZEROIFNULL(NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(NULLIF(0, 0) AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(NULLIFZERO(0))");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
@@ -305,23 +346,36 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "null",
             "SELECT GETVARIABLE(NVL(NULL, NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST('x' AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(COALESCE(NULL, NULL, 'x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(ENSURE_NULLABLE('x') AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(COALESCE('x', NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(ENSURE_NULLABLE('x') AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(NVL('x', NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST('x' AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(IFNULL(NULL, 'x'))");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
                 + "'NULLIF('x', null)'",
             "SELECT GETVARIABLE(NULLIF('x', NULL))");
-        answer(
+        assertAnswer(
+            "null",
             "SELECT GETVARIABLE(NULLIF(NULL, 'x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(CAST(1 AS NUMBER(2,0)) AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(ZEROIFNULL(1))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(NULLIF(1, 0) AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(NULLIFZERO(1))");
         assertAnswer(
             "null",
@@ -347,9 +401,13 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "null",
             "SELECT GETVARIABLE(LENGTH(NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found 'CAST(1 "
+                + "AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(NVL(NULL, 1))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found 'CAST(1 "
+                + "AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(COALESCE(NULL, 1))");
         assertAnswer(
             "null",
@@ -369,18 +427,28 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "null",
             "SELECT GETVARIABLE(1 + NULL)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(IFNULL('x', 'y') AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(COALESCE(NULL, 'x', 'y'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'(CAST('x' AS VARCHAR(134217728))) || 'y''",
             "SELECT GETVARIABLE(NVL(NULL, 'x') || 'y')");
         assertAnswer(
             "null",
             "SELECT GETVARIABLE(IFF(NULL, 'a', 'b'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found 'IFF(1 = "
+                + "1, null, 'x')'",
             "SELECT GETVARIABLE(IFF(1 = 1, UPPER(NULL), 'x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST('x' AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(NVL(UPPER(NULL), 'x'))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST((CAST(0 AS NUMBER(2,0))) + 1 AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(ZEROIFNULL(NULL) + 1)");
         assertAnswer(
             "null",
@@ -388,12 +456,16 @@ public class RefusalEchoNullSpellingTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "null",
             "SELECT GETVARIABLE(CASE NULL WHEN 1 THEN 'a' ELSE 'b' END)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CAST(ENSURE_NULLABLE(1) AS VARCHAR(134217728))'",
             "SELECT GETVARIABLE(NVL(1, NULL))");
         assertAnswer(
             "null",
             "SELECT GETVARIABLE(COALESCE(NULL, NULL))");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'LOWER(CAST('X' AS VARCHAR(134217728)))'",
             "SELECT GETVARIABLE(LOWER(NVL(NULL, 'X')))");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "

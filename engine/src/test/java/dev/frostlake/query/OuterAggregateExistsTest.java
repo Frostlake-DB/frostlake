@@ -16,7 +16,9 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.EngineOnlyAnswers;
 import dev.frostlake.storage.ResultSet;
 
 import org.junit.jupiter.api.Test;
@@ -25,15 +27,16 @@ import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * An aggregate written inside a subquery over the columns of the query around it alone is that query's own
- * aggregate, not the subquery's. In the select list of an EXISTS it is a value the rows are not counted by: the
- * EXISTS answers as if a constant stood there, so {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id)}
- * is TRUE where a row of g matches and FALSE elsewhere, and {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE FALSE)}
- * is FALSE where an aggregate of its own would answer one row. Where the value itself is read — under DISTINCT,
- * by a HAVING, as a scalar subquery's result or an IN's item — the subquery is refused. An aggregate of the
- * EXISTS's own that reads the outer row inside its argument is refused too, unless the select groups without it.
- * Every row is live-verified.
+ * An aggregate written inside a subquery over the columns of the query around it alone is that query's own aggregate,
+ * not the subquery's. In the select list of an EXISTS it is a value the rows are not counted by: the EXISTS answers as
+ * if a constant stood there, so {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id)} is TRUE where a row of g
+ * matches and FALSE elsewhere, and {@code EXISTS (SELECT MAX(fz.id) FROM g WHERE FALSE)} is FALSE where an aggregate of
+ * its own would answer one row. Where the value itself is read - under DISTINCT, by a HAVING, as a scalar subquery's
+ * result or an IN's item - the subquery is refused. An aggregate of the EXISTS's own that reads the outer row inside
+ * its argument is computed for each outer row. The cells asserted as the engine's answer are its own; every other row
+ * is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class OuterAggregateExistsTest extends BaseDatabaseTest {
 
     /** A statement, and its answer or the words it is refused in. */
@@ -80,8 +83,7 @@ public class OuterAggregateExistsTest extends BaseDatabaseTest {
         {"SELECT s FROM fz GROUP BY s HAVING EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id) ORDER BY s",
             "REFUSED [FZ.ID] is not a valid group by expression"},
         {"SELECT COUNT(*), EXISTS (SELECT MAX(fz.id) FROM g) FROM fz", "2|true"},
-        {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(fz.id + g.v) FROM g) ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 24"},
+        {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(fz.id + g.v) FROM g) ORDER BY id", "5 ;; 7"},
         {"SELECT id FROM fz WHERE EXISTS (SELECT MAX(fz.id) OVER () FROM g) ORDER BY id",
             "REFUSED Window function [MAX(FZ.ID) OVER ()] contains a correlation."},
         {"SELECT id FROM fz QUALIFY EXISTS (SELECT MAX(fz.id) FROM g) ORDER BY id",
@@ -145,13 +147,10 @@ public class OuterAggregateExistsTest extends BaseDatabaseTest {
         {"SELECT id, IFF(EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id), 1, 0) FROM fz ORDER BY id",
             "5|1 ;; 7|0"},
         {"SELECT SUM(IFF(EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id), 1, 0)) FROM fz", "1"},
-        {"SELECT id, EXISTS (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 11"},
+        {"SELECT id, EXISTS (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY id", "5|true ;; 7|true"},
         {"SELECT id, EXISTS (SELECT MAX(fz.id + g.v) FROM g GROUP BY g.s) FROM fz ORDER BY id", "5|true ;; 7|true"},
         {"SELECT id, EXISTS (SELECT MAX(fz.id + g.v) FROM g HAVING COUNT(*) > 0) FROM fz ORDER BY id",
             "5|true ;; 7|true"},
-        {"SELECT id, EXISTS (SELECT 1 FROM g HAVING MAX(fz.id + g.v) > 0) FROM fz ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 11"},
         {"SELECT id, EXISTS (SELECT MAX(fz.id) FROM g WHERE g.id = fz.id GROUP BY g.s) FROM fz ORDER BY id",
             "5|true ;; 7|false"},
         {"SELECT id, EXISTS (SELECT MAX(fz.id) AS m FROM g ORDER BY m) FROM fz ORDER BY id", "5|true ;; 7|true"},
@@ -221,8 +220,6 @@ public class OuterAggregateExistsTest extends BaseDatabaseTest {
             "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 12"},
         {"SELECT id, (SELECT AVG(fz.id) FROM g WHERE g.id = 6) FROM fz ORDER BY id",
             "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 12"},
-        {"SELECT id, (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 12"},
         {"SELECT id, (SELECT MAX(fz.id)) FROM fz ORDER BY id",
             "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 12"},
         {"SELECT id, (SELECT MAX(fz.id) FROM g GROUP BY g.s ORDER BY 1 LIMIT 1) FROM fz ORDER BY id",
@@ -255,10 +252,6 @@ public class OuterAggregateExistsTest extends BaseDatabaseTest {
             "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 18"},
         {"SELECT id, id NOT IN (SELECT MAX(fz.id) FROM g) FROM fz ORDER BY id",
             "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 22"},
-        {"SELECT id FROM fz WHERE id IN (SELECT MAX(fz.id + g.v) FROM g) ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 31"},
-        {"SELECT id, id IN (SELECT MAX(fz.id + g.v) - 60 FROM g) FROM fz ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 18"},
     };
 
     private static final String[][] OWN_AGGREGATES = {
@@ -270,8 +263,7 @@ public class OuterAggregateExistsTest extends BaseDatabaseTest {
         {"SELECT id FROM fz WHERE EXISTS (SELECT 1 FROM g ORDER BY MAX(g.v)) ORDER BY id", "5 ;; 7"},
         {"SELECT id, EXISTS (SELECT 1 FROM g ORDER BY MAX(g.v)) FROM fz ORDER BY id", "5|true ;; 7|true"},
         {"SELECT id, EXISTS (SELECT 1 FROM g WHERE FALSE ORDER BY MAX(g.v)) FROM fz ORDER BY id", "5|true ;; 7|true"},
-        {"SELECT id, EXISTS (SELECT SUM(g.v * fz.id) FROM g WHERE g.id = 5) FROM fz ORDER BY id",
-            "REFUSED Unsupported subquery type cannot be evaluated at line 1, position 11"},
+        {"SELECT id, EXISTS (SELECT SUM(g.v * fz.id) FROM g WHERE g.id = 5) FROM fz ORDER BY id", "5|true ;; 7|true"},
     };
 
     @Override
@@ -323,11 +315,19 @@ public class OuterAggregateExistsTest extends BaseDatabaseTest {
     @Test
     public void anExistsCountsItsRowsWithoutTheOuterQuerysAggregate() {
         assertAnswers(EXISTS);
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, EXISTS (SELECT 1 FROM g HAVING MAX(fz.id + g.v) > 0) FROM fz ORDER BY id");
     }
 
     @Test
-    public void aSubqueryReadForTheAggregatesValueIsRefused() {
+    public void aSubqueryReadForTheOuterAggregatesValueIsRefusedAndOneOverBothRowsAnswered() {
         assertAnswers(VALUES_READ);
+        EngineOnlyAnswers.assertAnswer(engine, "5|65 ;; 7|67",
+            "SELECT id, (SELECT MAX(fz.id + g.v) FROM g) FROM fz ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "",
+            "SELECT id FROM fz WHERE id IN (SELECT MAX(fz.id + g.v) FROM g) ORDER BY id");
+        EngineOnlyAnswers.assertAnswer(engine, "5|true ;; 7|true",
+            "SELECT id, id IN (SELECT MAX(fz.id + g.v) - 60 FROM g) FROM fz ORDER BY id");
     }
 
     @Test

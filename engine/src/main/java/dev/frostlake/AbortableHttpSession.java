@@ -37,6 +37,16 @@ final class AbortableHttpSession implements AbortableSession {
         return session.getSettings().getSessionNumber();
     }
 
+    /** Whether this is the entry of that session, and not of another that had its id before. */
+    boolean serves(final SessionContext other) {
+        return session == other;
+    }
+
+    @Override
+    public String getSignedInUser() {
+        return session.getSettings().getUser();
+    }
+
     @Override
     public void abort() {
         // The session ends as soon as the aborting request is over. What it runs now ends at its next checkpoint, and

@@ -26,9 +26,9 @@ public class LaterStatementBodyPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aStringLimit() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED JavaScript execution error: Uncaught Execution of multiple statements failed on statement "
@@ -118,9 +118,9 @@ public class LaterStatementBodyPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aViewsBody() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED JavaScript execution error: Uncaught Execution of multiple statements failed on statement "
@@ -238,9 +238,9 @@ public class LaterStatementBodyPlacesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aViewsBodyMore() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
         assertAnswer(
             "REFUSED SQL compilation error: error line 1 at position 51 | invalid identifier 'NOSUCH'",

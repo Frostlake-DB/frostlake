@@ -1,0 +1,1447 @@
+/* Frostlake Workbench: a page over the server's HTTP API. Plain JavaScript, no build step. */
+(function () {
+  'use strict';
+
+  var STORE = 'frostlake.workbench.v1';
+  var RENDER_STEP = 500;
+  var el = function (id) { return document.getElementById(id); };
+
+  function h(tag, attrs, kids) {
+    var node = document.createElement(tag);
+    if (attrs) {
+      Object.keys(attrs).forEach(function (key) {
+        var value = attrs[key];
+        if (value === null || value === undefined || value === false) { return; }
+        if (key === 'class') { node.className = value; }
+        else if (key === 'text') { node.textContent = value; }
+        else if (key.indexOf('on') === 0) { node.addEventListener(key.substring(2), value); }
+        else { node.setAttribute(key, value === true ? '' : value); }
+      });
+    }
+    (kids || []).forEach(function (kid) {
+      if (kid === null || kid === undefined) { return; }
+      node.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid);
+    });
+    return node;
+  }
+
+  function toast(text) {
+    var box = el('toast');
+    box.textContent = text;
+    box.hidden = false;
+    clearTimeout(toast.timer);
+    toast.timer = setTimeout(function () { box.hidden = true; }, 1800);
+  }
+
+  function copyText(text) {
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(function () { toast('Copied'); }, function () { toast('Copy failed'); });
+      return;
+    }
+    var area = h('textarea', { class: 'offscreen' });
+    area.value = text;
+    document.body.appendChild(area);
+    area.select();
+    try { document.execCommand('copy'); toast('Copied'); } catch (e) { toast('Copy failed'); }
+    area.remove();
+  }
+
+  /* ---------- identifiers and literals ---------- */
+
+  function quoteIdent(name) {
+    return /^[A-Z_][A-Z0-9_$]*$/.test(name) ? name : '"' + String(name).replace(/"/g, '""') + '"';
+  }
+  function qualified(parts) { return parts.map(quoteIdent).join('.'); }
+  function literal(text) { return "'" + String(text).replace(/\\/g, '\\\\').replace(/'/g, "''") + "'"; }
+
+  /* ---------- the server ---------- */
+
+  var conn = { base: '', auth: null, user: null, work: null, meta: null, workNumber: null, lost: false };
+
+  function request(method, path, body) {
+    var headers = {};
+    if (body !== undefined) { headers['Content-Type'] = 'application/json'; }
+    if (conn.auth) { headers.Authorization = conn.auth; }
+    return fetch(conn.base + path, {
+      method: method, headers: headers, body: body === undefined ? undefined : JSON.stringify(body)
+    }).then(function (answer) {
+      return answer.text().then(function (text) {
+        var parsed = null;
+        try { parsed = text ? JSON.parse(text) : null; } catch (e) { parsed = null; }
+        return { status: answer.status, body: parsed, text: text };
+      });
+    });
+  }
+
+  function openSession() {
+    return request('POST', '/api/sessions', {}).then(function (answer) {
+      if (answer.status === 401) { throw { signIn: true, message: 'Incorrect username or password was specified.' }; }
+      if (!answer.body || !answer.body.success) {
+        throw { message: (answer.body && (answer.body.errorMessage || answer.body.error)) || ('HTTP ' + answer.status) };
+      }
+      return answer.body.sessionId;
+    });
+  }
+
+  /** Runs SQL in a session; resolves with the answer's body, or rejects with {lost} or {message}. */
+  function run(session, sql, signal) {
+    var headers = { 'Content-Type': 'application/json' };
+    if (conn.auth) { headers.Authorization = conn.auth; }
+    return fetch(conn.base + '/api/execute', {
+      method: 'POST', headers: headers, signal: signal,
+      body: JSON.stringify({ sql: sql, sessionId: session, requireSession: true, multiStatementCount: 0 })
+    }).then(function (answer) {
+      return answer.text().then(function (text) {
+        var body = null;
+        try { body = JSON.parse(text); } catch (e) { body = null; }
+        if (answer.status === 404) { sessionLost(); throw { lost: true, message: 'The session is gone.' }; }
+        if (!body) { throw { message: 'HTTP ' + answer.status + (text ? ': ' + text.substring(0, 300) : '') }; }
+        if (body.error && body.success === undefined) { throw { message: body.error }; }
+        return body;
+      });
+    });
+  }
+
+  /** Runs one statement in the browsing session and resolves with its rows as objects keyed by column name. */
+  function ask(sql) {
+    return run(conn.meta, sql).then(function (body) {
+      if (!body.success) { throw { message: body.errorMessage || 'The statement failed.' }; }
+      var set = body.resultSets && body.resultSets[body.resultSets.length - 1];
+      return set ? rowsOf(set) : [];
+    });
+  }
+
+  function rowsOf(set) {
+    var names = set.columns.map(function (column) { return String(column.name).toLowerCase(); });
+    return set.rows.map(function (row) {
+      var item = {};
+      names.forEach(function (name, i) { if (!(name in item)) { item[name] = row[i]; } });
+      return item;
+    });
+  }
+
+  function sessionLost() {
+    if (conn.lost) { return; }
+    conn.lost = true;
+    el('conn-state').textContent = 'session lost';
+    el('conn-state').className = 'pill bad';
+    el('banner-text').textContent = 'The server no longer holds this session (idle timeout or restart). '
+      + 'Session variables, temporary tables and an open transaction are gone.';
+    el('banner').hidden = false;
+  }
+
+  function closeSessions() {
+    [conn.work, conn.meta].forEach(function (id) {
+      if (!id) { return; }
+      var headers = conn.auth ? { Authorization: conn.auth } : {};
+      try { fetch(conn.base + '/api/sessions/' + encodeURIComponent(id), { method: 'DELETE', headers: headers, keepalive: true }); }
+      catch (e) { /* the page is going away */ }
+    });
+    conn.work = null;
+    conn.meta = null;
+  }
+
+  /* ---------- sign-in ---------- */
+
+  var hostedApart = location.protocol === 'file:' || new URLSearchParams(location.search).has('server');
+
+  function showSignIn(message, needsPassword) {
+    el('app').hidden = true;
+    el('signin').hidden = false;
+    el('signin-url-row').hidden = !hostedApart;
+    el('signin-note').textContent = needsPassword
+      ? 'This server asks who a session is for.' : 'Connect to a Frostlake server.';
+    el('signin-error').hidden = !message;
+    el('signin-error').textContent = message || '';
+    if (hostedApart && !el('signin-url').value) {
+      el('signin-url').value = new URLSearchParams(location.search).get('server') || 'http://localhost:18082';
+    }
+    (hostedApart && !el('signin-url').value ? el('signin-url') : el('signin-user')).focus();
+  }
+
+  function connect() {
+    conn.lost = false;
+    return openSession().then(function (work) {
+      conn.work = work;
+      return openSession();
+    }).then(function (meta) {
+      conn.meta = meta;
+      return run(conn.work, 'SELECT TO_VARCHAR(CURRENT_SESSION()), CURRENT_USER()');
+    }).then(function (body) {
+      var row = body.success && body.resultSets[0] ? body.resultSets[0].rows[0] : [null, null];
+      // Kept as text: a session's number is wider than a JavaScript number holds exactly.
+      conn.workNumber = /^\d+$/.test(String(row[0])) ? String(row[0]) : null;
+      conn.user = row[1];
+      return run(conn.meta, 'SELECT TO_VARCHAR(CURRENT_SESSION())');
+    }).then(function (body) {
+      var own = body.success && body.resultSets[0] ? String(body.resultSets[0].rows[0][0]) : '';
+      conn.metaNumber = /^\d+$/.test(own) ? own : null;
+      el('signin').hidden = true;
+      el('app').hidden = false;
+      el('banner').hidden = true;
+      el('conn-state').textContent = 'connected';
+      el('conn-state').className = 'pill ok';
+      el('conn-user').textContent = conn.user || '';
+      return refreshContext(true);
+    }).then(function () {
+      loadDatabases();
+      loadServer();
+    });
+  }
+
+  el('signin-form').addEventListener('submit', function (event) {
+    event.preventDefault();
+    var user = el('signin-user').value.trim();
+    var password = el('signin-password').value;
+    if (hostedApart) { conn.base = el('signin-url').value.trim().replace(/\/+$/, ''); }
+    conn.auth = user ? 'Basic ' + btoa(unescape(encodeURIComponent(user + ':' + password))) : null;
+    connect().catch(function (failure) {
+      showSignIn(failure.message || 'The server did not answer.', !!failure.signIn);
+    });
+  });
+
+  el('signout').addEventListener('click', function () {
+    closeSessions();
+    conn.auth = null;
+    el('signin-password').value = '';
+    showSignIn('', false);
+  });
+  el('banner-action').addEventListener('click', function () {
+    conn.work = null;
+    conn.meta = null;
+    connect().catch(function (failure) { showSignIn(failure.message || 'The server did not answer.', !!failure.signIn); });
+  });
+  window.addEventListener('pagehide', closeSessions);
+
+  /* ---------- context bar ---------- */
+
+  var context = { role: null, warehouse: null, database: null, schema: null };
+
+  function fillSelect(select, names, current, none) {
+    select.textContent = '';
+    if (none || !current) { select.appendChild(h('option', { value: '', text: none || '(none)' })); }
+    var seen = false;
+    names.forEach(function (name) {
+      if (name === current) { seen = true; }
+      select.appendChild(h('option', { value: name, text: name }));
+    });
+    if (current && !seen) { select.appendChild(h('option', { value: current, text: current })); }
+    select.value = current || '';
+  }
+
+  /** Reads where the worksheet session stands; `whole` also reloads what the pickers offer. */
+  function refreshContext(whole) {
+    return run(conn.work, 'SELECT CURRENT_ROLE(), CURRENT_WAREHOUSE(), CURRENT_DATABASE(), CURRENT_SCHEMA()')
+      .then(function (body) {
+        var row = body.success && body.resultSets[0] ? body.resultSets[0].rows[0] : [null, null, null, null];
+        var moved = context.role !== row[0] || context.database !== row[2];
+        context.role = row[0]; context.warehouse = row[1]; context.database = row[2]; context.schema = row[3];
+        return alignBrowsing().then(function () { return whole || moved ? loadPickers() : showContext(); });
+      }).catch(function () { /* a lost session is reported by run */ });
+  }
+
+  /** The browsing session follows the worksheet session's role, so the tree shows what the worksheets reach. */
+  function alignBrowsing() {
+    if (!context.role) { return Promise.resolve(); }
+    return run(conn.meta, 'USE ROLE ' + quoteIdent(context.role)).catch(function () { return null; });
+  }
+
+  var offered = { roles: [], warehouses: [], databases: [], schemas: [] };
+
+  function names(sql) {
+    return ask(sql).then(function (rows) {
+      return rows.map(function (row) { return row.name; });
+    }).catch(function () { return []; });
+  }
+
+  function loadPickers() {
+    return Promise.all([
+      names('SHOW ROLES'), names('SHOW WAREHOUSES'), names('SHOW DATABASES'),
+      context.database ? names('SHOW SCHEMAS IN DATABASE ' + quoteIdent(context.database)) : Promise.resolve([])
+    ]).then(function (lists) {
+      offered.roles = lists[0]; offered.warehouses = lists[1]; offered.databases = lists[2]; offered.schemas = lists[3];
+      showContext();
+    });
+  }
+
+  function showContext() {
+    fillSelect(el('ctx-role'), offered.roles, context.role);
+    fillSelect(el('ctx-warehouse'), offered.warehouses, context.warehouse);
+    fillSelect(el('ctx-database'), offered.databases, context.database);
+    fillSelect(el('ctx-schema'), offered.schemas, context.schema);
+  }
+
+  function pick(kind, select) {
+    select.addEventListener('change', function () {
+      if (!select.value) { showContext(); return; }
+      var target = kind === 'SCHEMA' && context.database
+        ? qualified([context.database, select.value]) : quoteIdent(select.value);
+      run(conn.work, 'USE ' + kind + ' ' + target).then(function (body) {
+        if (!body.success) { toast(body.errorMessage || 'USE failed'); }
+        return refreshContext(kind === 'ROLE' || kind === 'DATABASE');
+      }).catch(function (failure) { toast(failure.message); });
+    });
+  }
+  pick('ROLE', el('ctx-role'));
+  pick('WAREHOUSE', el('ctx-warehouse'));
+  pick('DATABASE', el('ctx-database'));
+  pick('SCHEMA', el('ctx-schema'));
+
+  /* ---------- side tabs ---------- */
+
+  Array.prototype.forEach.call(document.querySelectorAll('.side-tabs button'), function (button) {
+    button.addEventListener('click', function () {
+      Array.prototype.forEach.call(document.querySelectorAll('.side-tabs button'), function (other) {
+        other.classList.toggle('on', other === button);
+      });
+      ['objects', 'history', 'server'].forEach(function (name) {
+        el('side-' + name).hidden = name !== button.dataset.side;
+      });
+      if (button.dataset.side === 'history') { loadHistory(); }
+      if (button.dataset.side === 'server') { loadServer(); }
+    });
+  });
+
+  /* ---------- object tree ---------- */
+
+  var KINDS = [
+    { key: 'TABLE', label: 'Tables', show: 'TABLES', tag: 'T', ddl: 'TABLE', preview: true, drop: true },
+    { key: 'VIEW', label: 'Views', show: 'VIEWS', tag: 'V', ddl: 'VIEW', preview: true },
+    { key: 'MATERIALIZED VIEW', label: 'Materialized views', show: 'MATERIALIZED VIEWS', tag: 'MV', ddl: 'VIEW', preview: true },
+    { key: 'DYNAMIC TABLE', label: 'Dynamic tables', show: 'DYNAMIC TABLES', tag: 'DT', ddl: 'DYNAMIC_TABLE', preview: true },
+    { key: 'STAGE', label: 'Stages', show: 'STAGES', tag: 'ST' },
+    { key: 'FILE FORMAT', label: 'File formats', show: 'FILE FORMATS', tag: 'FF', ddl: 'FILE_FORMAT' },
+    { key: 'SEQUENCE', label: 'Sequences', show: 'SEQUENCES', tag: 'SQ', ddl: 'SEQUENCE' },
+    { key: 'STREAM', label: 'Streams', show: 'STREAMS', tag: 'SM', ddl: 'STREAM', preview: true },
+    { key: 'TASK', label: 'Tasks', show: 'TASKS', tag: 'TK', ddl: 'TASK' },
+    { key: 'PIPE', label: 'Pipes', show: 'PIPES', tag: 'PI', ddl: 'PIPE' },
+    { key: 'FUNCTION', label: 'Functions', show: 'USER FUNCTIONS', tag: 'FN', ddl: 'FUNCTION', routine: true },
+    { key: 'PROCEDURE', label: 'Procedures', show: 'PROCEDURES', tag: 'PR', ddl: 'PROCEDURE', routine: true }
+  ];
+  var tree = el('tree');
+  var showDropped = false;
+
+  function treeNode(options) {
+    var kids = h('div', { class: 'kids', hidden: true });
+    var twist = h('span', { class: 'twist', text: options.load ? '▸' : '' });
+    var acts = h('span', { class: 'acts' });
+    var row = h('div', { class: 'row', title: options.title || options.name }, [
+      twist,
+      options.tag ? h('span', { class: 'kind', text: options.tag }) : null,
+      h('span', { class: 'name' + (options.dropped ? ' dropped' : ''), text: options.name }),
+      acts
+    ]);
+    var node = h('div', { class: 'node', role: 'treeitem' }, [row, kids]);
+    node.dataset.name = String(options.name).toLowerCase();
+    var loaded = false;
+    function load(force) {
+      if (!options.load || (loaded && !force)) { return; }
+      loaded = true;
+      kids.textContent = '';
+      kids.appendChild(h('div', { class: 'note', text: 'Loading…' }));
+      options.load().then(function (children) {
+        kids.textContent = '';
+        if (!children.length) { kids.appendChild(h('div', { class: 'note', text: 'None' })); }
+        children.forEach(function (child) { kids.appendChild(child); });
+        applyTreeFilter();
+      }).catch(function (failure) {
+        kids.textContent = '';
+        kids.appendChild(h('div', { class: 'note error', text: failure.message || 'Could not load' }));
+      });
+    }
+    function toggle(open) {
+      kids.hidden = open === undefined ? !kids.hidden : !open;
+      twist.textContent = options.load ? (kids.hidden ? '▸' : '▾') : '';
+      if (!kids.hidden) { load(false); }
+    }
+    row.addEventListener('click', function () {
+      if (options.open) {
+        Array.prototype.forEach.call(tree.querySelectorAll('.row.sel'), function (other) { other.classList.remove('sel'); });
+        row.classList.add('sel');
+        options.open();
+      }
+      if (options.load) { toggle(); }
+    });
+    if (options.insert) {
+      acts.appendChild(h('button', { type: 'button', title: 'Insert the name into the worksheet', text: '↵',
+        onclick: function (event) { event.stopPropagation(); insertIntoSheet(options.insert); } }));
+    }
+    if (options.load) {
+      acts.appendChild(h('button', { type: 'button', title: 'Reload', text: '↻',
+        onclick: function (event) { event.stopPropagation(); kids.hidden = false; twist.textContent = '▾'; load(true); } }));
+    }
+    (options.actions || []).forEach(function (action) {
+      acts.appendChild(h('button', { type: 'button', title: action.title, text: action.text,
+        onclick: function (event) { event.stopPropagation(); action.run(); } }));
+    });
+    return node;
+  }
+
+  function loadDatabases() {
+    tree.textContent = '';
+    tree.appendChild(h('div', { class: 'note', text: 'Loading…' }));
+    ask('SHOW DATABASES' + (showDropped ? ' HISTORY' : '')).then(function (rows) {
+      tree.textContent = '';
+      rows.forEach(function (row) {
+        var dropped = !!row.dropped_on;
+        tree.appendChild(treeNode({
+          name: row.name, tag: 'DB', dropped: dropped, insert: dropped ? null : quoteIdent(row.name),
+          title: row.name + (row.comment ? ' — ' + row.comment : ''),
+          load: dropped ? null : function () { return loadSchemas(row.name); },
+          actions: dropped ? [{ title: 'UNDROP DATABASE', text: 'Undrop', run: function () {
+            undrop('DATABASE', quoteIdent(row.name), loadDatabases);
+          } }] : []
+        }));
+      });
+      if (!rows.length) { tree.appendChild(h('div', { class: 'note', text: 'No databases' })); }
+      applyTreeFilter();
+    }).catch(function (failure) {
+      tree.textContent = '';
+      tree.appendChild(h('div', { class: 'note error', text: failure.message || 'Could not load' }));
+    });
+  }
+
+  function loadSchemas(database) {
+    return ask('SHOW SCHEMAS' + (showDropped ? ' HISTORY' : '') + ' IN DATABASE ' + quoteIdent(database))
+      .then(function (rows) {
+        return rows.map(function (row) {
+          var dropped = !!row.dropped_on;
+          return treeNode({
+            name: row.name, tag: 'SC', dropped: dropped, insert: dropped ? null : qualified([database, row.name]),
+            load: dropped ? null : function () { return Promise.resolve(kindNodes(database, row.name)); },
+            actions: dropped ? [{ title: 'UNDROP SCHEMA', text: 'Undrop', run: function () {
+              undrop('SCHEMA', qualified([database, row.name]), loadDatabases);
+            } }] : []
+          });
+        });
+      });
+  }
+
+  function kindNodes(database, schema) {
+    return KINDS.map(function (kind) {
+      return treeNode({
+        name: kind.label,
+        load: function () { return loadObjects(database, schema, kind); }
+      });
+    });
+  }
+
+  function loadObjects(database, schema, kind) {
+    var history = showDropped && kind.drop ? ' HISTORY' : '';
+    return ask('SHOW ' + kind.show + history + ' IN SCHEMA ' + qualified([database, schema])).then(function (rows) {
+      return rows.map(function (row) {
+        var dropped = !!row.dropped_on;
+        var signature = kind.routine ? signatureOf(row) : null;
+        var path = qualified([database, schema, row.name]);
+        var object = { kind: kind, database: database, schema: schema, name: row.name, path: path,
+          signature: signature, row: row };
+        return treeNode({
+          name: kind.routine && signature ? row.name + signature : row.name, tag: kind.tag, dropped: dropped,
+          insert: dropped ? null : path,
+          open: dropped ? null : function () { openObject(object); },
+          actions: dropped ? [{ title: 'UNDROP ' + kind.key, text: 'Undrop', run: function () {
+            undrop(kind.key, path, loadDatabases);
+          } }] : []
+        });
+      });
+    });
+  }
+
+  /** The argument types of a routine as SHOW lists them: "NAME(NUMBER, VARCHAR) RETURN VARCHAR" gives "(NUMBER, VARCHAR)". */
+  function signatureOf(row) {
+    var listed = String(row.arguments || '');
+    var open = listed.indexOf('(');
+    var close = listed.indexOf(')', open);
+    return open < 0 || close < 0 ? '()' : listed.substring(open, close + 1);
+  }
+
+  function undrop(kind, path, then) {
+    run(conn.work, 'UNDROP ' + kind + ' ' + path).then(function (body) {
+      toast(body.success ? 'Restored ' + path : (body.errorMessage || 'UNDROP failed'));
+      then();
+    }).catch(function (failure) { toast(failure.message); });
+  }
+
+  function applyTreeFilter() {
+    var wanted = el('tree-filter').value.trim().toLowerCase();
+    Array.prototype.forEach.call(tree.querySelectorAll('.node'), function (node) { node.hidden = false; });
+    if (!wanted) { return; }
+    // A node stays when its own name matches or anything loaded under it does.
+    var nodes = Array.prototype.slice.call(tree.querySelectorAll('.node')).reverse();
+    nodes.forEach(function (node) {
+      var own = node.dataset.name.indexOf(wanted) >= 0;
+      var below = Array.prototype.some.call(node.querySelectorAll('.node'), function (child) { return !child.hidden; });
+      var isGroup = !node.querySelector(':scope > .row .kind');
+      node.hidden = !(below || (own && !isGroup));
+      if (below) {
+        node.querySelector(':scope > .kids').hidden = false;
+      }
+    });
+  }
+  el('tree-filter').addEventListener('input', applyTreeFilter);
+  el('tree-refresh').addEventListener('click', function () { loadDatabases(); loadPickers(); });
+  el('tree-dropped').addEventListener('change', function () { showDropped = el('tree-dropped').checked; loadDatabases(); });
+
+  /* ---------- tabs ---------- */
+
+  var tabs = [];
+  var active = null;
+  var strip = el('tab-strip');
+  var panes = el('panes');
+
+  function addTab(tab) {
+    tab.button = h('div', { class: 'tab', role: 'tab', title: tab.title }, [
+      tab.dot = h('span', { class: 'dot', hidden: true }),
+      tab.label = h('span', { class: 'label', text: tab.title }),
+      h('button', { type: 'button', class: 'x', title: 'Close', text: '×',
+        onclick: function (event) { event.stopPropagation(); closeTab(tab); } })
+    ]);
+    tab.button.addEventListener('click', function () { showTab(tab); });
+    if (tab.sheet) {
+      tab.button.addEventListener('dblclick', function () { renameSheet(tab); });
+    }
+    strip.appendChild(tab.button);
+    tab.pane.hidden = true;
+    panes.appendChild(tab.pane);
+    tabs.push(tab);
+    showTab(tab);
+    return tab;
+  }
+
+  function showTab(tab) {
+    active = tab;
+    tabs.forEach(function (other) {
+      other.button.classList.toggle('on', other === tab);
+      other.pane.hidden = other !== tab;
+    });
+    if (tab.shown) { tab.shown(); }
+    saveSheets();
+  }
+
+  function closeTab(tab) {
+    if (tab.sheet && tab.sheet.text.trim() && !window.confirm('Delete the worksheet "' + tab.sheet.name + '"?')) { return; }
+    var at = tabs.indexOf(tab);
+    tabs.splice(at, 1);
+    tab.button.remove();
+    tab.pane.remove();
+    if (!tabs.some(function (other) { return other.sheet; })) { newSheet(); }
+    else if (active === tab) { showTab(tabs[Math.max(0, at - 1)]); }
+    saveSheets();
+  }
+
+  /* ---------- worksheets: storage ---------- */
+
+  function saveSheets() {
+    var sheets = tabs.filter(function (tab) { return tab.sheet; }).map(function (tab) { return tab.sheet; });
+    try {
+      localStorage.setItem(STORE, JSON.stringify({ sheets: sheets, active: active && active.sheet ? active.sheet.id : null }));
+    } catch (e) { /* storage is full or off: the sheets live for this visit */ }
+  }
+
+  function storedSheets() {
+    try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { return {}; }
+  }
+
+  function newSheet(text, name) {
+    var taken = tabs.filter(function (tab) { return tab.sheet; }).map(function (tab) { return tab.sheet.name; });
+    var number = 1;
+    while (!name && taken.indexOf('Worksheet ' + number) >= 0) { number++; }
+    return addTab(sheetTab({ id: 's' + Date.now() + Math.floor(Math.random() * 1000),
+      name: name || 'Worksheet ' + number, text: text || '' }));
+  }
+
+  function renameSheet(tab) {
+    var name = window.prompt('Worksheet name', tab.sheet.name);
+    if (name && name.trim()) {
+      tab.sheet.name = name.trim();
+      tab.label.textContent = tab.sheet.name;
+      tab.button.title = tab.sheet.name;
+      saveSheets();
+    }
+  }
+
+  function insertIntoSheet(text) {
+    var tab = active && active.sheet ? active : tabs.filter(function (other) { return other.sheet; })[0];
+    if (!tab) { tab = newSheet(); }
+    showTab(tab);
+    tab.insert(text);
+  }
+
+  el('tab-new').addEventListener('click', function () { newSheet(); });
+  el('tab-import').addEventListener('click', function () { el('tab-import-file').click(); });
+  el('tab-import-file').addEventListener('change', function () {
+    var file = el('tab-import-file').files[0];
+    if (!file) { return; }
+    var reader = new FileReader();
+    reader.onload = function () { newSheet(String(reader.result), file.name.replace(/\.(sql|txt)$/i, '')); };
+    reader.readAsText(file);
+    el('tab-import-file').value = '';
+  });
+
+  /* ---------- SQL text: colouring and statement bounds ---------- */
+
+  var KEYWORDS = ('ADD ALL ALTER AND ANY AS ASC BEGIN BETWEEN BY CALL CASE CAST CHECK CLONE COLUMN COMMENT COMMIT '
+    + 'CONNECT COPY CREATE CROSS CURRENT DATABASE DECLARE DEFAULT DELETE DESC DESCRIBE DISTINCT DO DROP ELSE ELSEIF '
+    + 'END EXCEPT EXCEPTION EXECUTE EXISTS EXPLAIN FALSE FETCH FILE FIRST FOR FORMAT FROM FULL FUNCTION GRANT GROUP '
+    + 'HAVING IF ILIKE IMMEDIATE IN INNER INSERT INTERSECT INTO IS JOIN LAST LATERAL LEFT LET LIKE LIMIT LIST LOOP '
+    + 'MATCHED MERGE MINUS NATURAL NOT NULL NULLS OF OFFSET ON OR ORDER OUTER OVER OVERWRITE PARTITION PIPE PIVOT '
+    + 'PROCEDURE QUALIFY RAISE RECURSIVE REPEAT REPLACE RESUME RETURN RETURNS REVOKE RIGHT ROLE ROLLBACK ROW ROWS '
+    + 'SAMPLE SCHEMA SELECT SEQUENCE SESSION SET SHOW STAGE START STREAM SUSPEND TABLE TASK TEMP TEMPORARY THEN TO '
+    + 'TOP TRANSACTION TRANSIENT TRUE TRUNCATE UNDROP UNION UNPIVOT UNSET UNTIL UPDATE USE USING VALUES VIEW '
+    + 'WAREHOUSE WHEN WHERE WHILE WINDOW WITH WITHIN').split(' ');
+  var KEYWORD_SET = {};
+  KEYWORDS.forEach(function (word) { KEYWORD_SET[word] = true; });
+
+  /** Splits SQL text into tokens: {type, text, start}; types are ws, com, str, quoted, num, word, semi, sym. */
+  function tokens(text) {
+    var out = [];
+    var i = 0;
+    var n = text.length;
+    function push(type, end) { out.push({ type: type, text: text.substring(i, end), start: i }); i = end; }
+    while (i < n) {
+      var c = text[i];
+      var two = text.substr(i, 2);
+      var end;
+      if (/\s/.test(c)) {
+        end = i + 1;
+        while (end < n && /\s/.test(text[end])) { end++; }
+        push('ws', end);
+      } else if (two === '--' || two === '//') {
+        end = text.indexOf('\n', i);
+        push('com', end < 0 ? n : end);
+      } else if (two === '/*') {
+        end = text.indexOf('*/', i + 2);
+        push('com', end < 0 ? n : end + 2);
+      } else if (two === '$$') {
+        end = text.indexOf('$$', i + 2);
+        push('str', end < 0 ? n : end + 2);
+      } else if (c === "'") {
+        end = i + 1;
+        while (end < n) {
+          if (text[end] === '\\') { end += 2; continue; }
+          if (text[end] === "'") { if (text[end + 1] === "'") { end += 2; continue; } end++; break; }
+          end++;
+        }
+        push('str', Math.min(end, n));
+      } else if (c === '"') {
+        end = i + 1;
+        while (end < n) {
+          if (text[end] === '"') { if (text[end + 1] === '"') { end += 2; continue; } end++; break; }
+          end++;
+        }
+        push('quoted', Math.min(end, n));
+      } else if (/[0-9]/.test(c)) {
+        end = i + 1;
+        while (end < n && /[0-9a-zA-Z_.]/.test(text[end])) { end++; }
+        push('num', end);
+      } else if (/[A-Za-z_$]/.test(c)) {
+        end = i + 1;
+        while (end < n && /[A-Za-z0-9_$]/.test(text[end])) { end++; }
+        push('word', end);
+      } else if (c === ';') {
+        push('semi', i + 1);
+      } else {
+        push('sym', i + 1);
+      }
+    }
+    return out;
+  }
+
+  function escapeHtml(text) {
+    return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
+  }
+
+  function coloured(text, bad) {
+    var list = tokens(text);
+    var html = '';
+    list.forEach(function (token, at) {
+      var body = escapeHtml(token.text);
+      var cls = null;
+      if (token.type === 'com') { cls = 'tk-com'; }
+      else if (token.type === 'str') { cls = 'tk-str'; }
+      else if (token.type === 'num') { cls = 'tk-num'; }
+      else if (token.type === 'word') {
+        if (KEYWORD_SET[token.text.toUpperCase()]) { cls = 'tk-kw'; }
+        else if (list[at + 1] && list[at + 1].text === '(') { cls = 'tk-fn'; }
+      }
+      if (bad !== null && bad !== undefined && bad >= token.start && bad < token.start + token.text.length
+          && token.type !== 'ws') {
+        cls = (cls ? cls + ' ' : '') + 'tk-bad';
+      }
+      html += cls ? '<span class="' + cls + '">' + body + '</span>' : body;
+    });
+    return html + '\n';
+  }
+
+  /**
+   * Where each statement of a text begins and ends. A semicolon ends a statement outside quotes and comments;
+   * inside a scripting block (DECLARE or BEGIN ... END) it does not.
+   */
+  function statements(text) {
+    var list = tokens(text).filter(function (token) { return token.type !== 'ws' && token.type !== 'com'; });
+    var out = [];
+    var first = null;
+    var depth = 0;
+    var block = false;
+    var declaring = false;
+    for (var i = 0; i < list.length; i++) {
+      var token = list[i];
+      var word = token.type === 'word' ? token.text.toUpperCase() : null;
+      var next = list[i + 1];
+      var nextWord = next && next.type === 'word' ? next.text.toUpperCase() : null;
+      if (first === null) {
+        if (token.type === 'semi') { continue; }
+        first = token;
+        depth = 0;
+        declaring = word === 'DECLARE';
+        block = declaring || (word === 'BEGIN' && !(next && next.type === 'semi')
+          && ['TRANSACTION', 'WORK', 'NAME'].indexOf(nextWord) < 0 && next !== undefined);
+        if (block && word === 'BEGIN') { depth = 1; }
+        continue;
+      }
+      if (block) {
+        if (word === 'BEGIN') { depth++; declaring = false; }
+        else if (word === 'CASE') { depth++; }
+        else if (word === 'END') {
+          if (['IF', 'LOOP', 'FOR', 'WHILE', 'REPEAT'].indexOf(nextWord) < 0) { depth--; }
+          if (nextWord === 'CASE') { i++; }
+        }
+      }
+      if (token.type === 'semi' && (!block || (depth <= 0 && !declaring))) {
+        out.push({ start: first.start, end: token.start });
+        first = null;
+      }
+    }
+    if (first !== null) { out.push({ start: first.start, end: text.length }); }
+    return out;
+  }
+
+  function statementAt(text, caret) {
+    var list = statements(text);
+    for (var i = 0; i < list.length; i++) {
+      if (caret <= list[i].end + 1) { return list[i]; }
+    }
+    return list.length ? list[list.length - 1] : null;
+  }
+
+  /* ---------- result grid ---------- */
+
+  var NUMERIC = { NUMBER: 1, DECIMAL: 1, FLOAT: 1, DOUBLE: 1, INTEGER: 1, BIGINT: 1, REAL: 1, FIXED: 1 };
+  var DEEP = { VARIANT: 1, OBJECT: 1, ARRAY: 1, MAP: 1 };
+
+  function typeText(column) {
+    var type = column.dataType || '';
+    if (column.precision !== undefined && column.scale !== undefined && NUMERIC[type]) {
+      return type + '(' + column.precision + ',' + column.scale + ')';
+    }
+    if (column.length !== undefined) { return type + '(' + column.length + ')'; }
+    return type;
+  }
+
+  function cellText(value) {
+    if (value === null || value === undefined) { return 'NULL'; }
+    if (typeof value === 'object') { return JSON.stringify(value); }
+    return String(value);
+  }
+
+  function pretty(value) {
+    var parsed = value;
+    if (typeof value === 'string') {
+      try { parsed = JSON.parse(value); } catch (e) { return value; }
+    }
+    return JSON.stringify(parsed, null, 2);
+  }
+
+  function showCell(title, value) {
+    el('cell-view-title').textContent = title;
+    el('cell-view-body').textContent = pretty(value);
+    el('cell-view').hidden = false;
+  }
+  el('cell-view-close').addEventListener('click', function () { el('cell-view').hidden = true; });
+  el('cell-view-copy').addEventListener('click', function () { copyText(el('cell-view-body').textContent); });
+
+  function csvOf(columns, rows) {
+    function field(value) {
+      if (value === null || value === undefined) { return ''; }
+      var text = typeof value === 'object' ? JSON.stringify(value) : String(value);
+      return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
+    }
+    var lines = [columns.map(function (column) { return field(column.name); }).join(',')];
+    rows.forEach(function (row) { lines.push(row.map(field).join(',')); });
+    return lines.join('\r\n') + '\r\n';
+  }
+
+  function download(name, type, text) {
+    var link = h('a', { href: URL.createObjectURL(new Blob([text], { type: type })), download: name });
+    document.body.appendChild(link);
+    link.click();
+    setTimeout(function () { URL.revokeObjectURL(link.href); link.remove(); }, 500);
+  }
+
+  /** A grid over one result set, with sort, filter, copy and export over the rows fetched. */
+  function grid(set, name) {
+    var columns = set.columns || [];
+    var all = set.rows || [];
+    var order = { column: -1, down: false };
+    var wanted = '';
+    var shown = RENDER_STEP;
+    var picked = null;
+    var body = h('tbody');
+    var count = h('span', { class: 'muted' });
+    var more = h('button', { type: 'button', text: 'Show more rows', hidden: true, onclick: function () {
+      shown += RENDER_STEP; draw();
+    } });
+    var head = h('tr', null, [h('th', { class: 'rn', text: '#' })].concat(columns.map(function (column, at) {
+      var cell = h('th', { title: 'Sort by ' + column.name }, [column.name, h('small', { text: typeText(column) })]);
+      cell.addEventListener('click', function () {
+        order = { column: at, down: order.column === at ? !order.down : false };
+        draw();
+      });
+      return cell;
+    })));
+    var table = h('table', { class: 'grid' }, [h('thead', null, [head]), body]);
+
+    function rows() {
+      var list = all;
+      if (wanted) {
+        list = list.filter(function (row) {
+          return row.some(function (value) { return cellText(value).toLowerCase().indexOf(wanted) >= 0; });
+        });
+      }
+      if (order.column >= 0) {
+        var at = order.column;
+        var numeric = !!NUMERIC[columns[at].dataType];
+        list = list.slice().sort(function (a, b) {
+          var x = a[at]; var y = b[at];
+          if (x === null || x === undefined) { return y === null || y === undefined ? 0 : 1; }
+          if (y === null || y === undefined) { return -1; }
+          var result = numeric ? Number(x) - Number(y) : cellText(x).localeCompare(cellText(y));
+          return order.down ? -result : result;
+        });
+      }
+      return list;
+    }
+
+    function draw() {
+      var list = rows();
+      body.textContent = '';
+      list.slice(0, shown).forEach(function (row, at) {
+        var line = h('tr', null, [h('td', { class: 'rn', text: String(at + 1), title: 'Copy the row',
+          onclick: function () { copyText(row.map(cellText).join('\t')); } })]);
+        row.forEach(function (value, col) {
+          var column = columns[col] || {};
+          var isNull = value === null || value === undefined;
+          var deep = !isNull && (DEEP[column.dataType] || typeof value === 'object');
+          var cell = h('td', { class: (isNull ? 'null' : NUMERIC[column.dataType] ? 'num' : '') + (deep ? ' deep' : ''),
+            text: cellText(value) });
+          cell.addEventListener('click', function () {
+            if (picked) { picked.classList.remove('sel'); }
+            picked = cell;
+            cell.classList.add('sel');
+            cell.dataset.copy = isNull ? '' : cellText(value);
+            if (deep) { showCell(column.name, value); }
+          });
+          cell.addEventListener('dblclick', function () { showCell(column.name, isNull ? 'NULL' : value); });
+          line.appendChild(cell);
+        });
+        body.appendChild(line);
+      });
+      count.textContent = list.length === all.length
+        ? all.length + (all.length === 1 ? ' row' : ' rows')
+        : list.length + ' of ' + all.length + ' rows';
+      more.hidden = list.length <= shown;
+      more.textContent = 'Show more rows (' + Math.min(shown, list.length) + ' of ' + list.length + ' shown)';
+    }
+
+    var filter = h('input', { type: 'search', placeholder: 'Filter rows', spellcheck: 'false' });
+    filter.addEventListener('input', function () { wanted = filter.value.trim().toLowerCase(); shown = RENDER_STEP; draw(); });
+    var wrap = h('div', { class: 'grid-wrap', tabindex: '0' }, [table]);
+    wrap.addEventListener('keydown', function (event) {
+      if ((event.ctrlKey || event.metaKey) && event.key === 'c' && picked) {
+        copyText(picked.dataset.copy || '');
+        event.preventDefault();
+      }
+    });
+    var tools = h('span', null, [
+      filter, ' ',
+      h('button', { type: 'button', class: 'quiet', text: 'Copy all', title: 'Copy the rows shown, tab-separated',
+        onclick: function () {
+          copyText([columns.map(function (column) { return column.name; }).join('\t')].concat(
+            rows().map(function (row) { return row.map(cellText).join('\t'); })).join('\n'));
+        } }), ' ',
+      h('button', { type: 'button', class: 'quiet', text: 'CSV', onclick: function () {
+        download((name || 'result') + '.csv', 'text/csv', csvOf(columns, rows()));
+      } }), ' ',
+      h('button', { type: 'button', class: 'quiet', text: 'JSON', onclick: function () {
+        var keys = columns.map(function (column) { return column.name; });
+        download((name || 'result') + '.json', 'application/json', JSON.stringify(rows().map(function (row) {
+          var item = {};
+          keys.forEach(function (key, at) { item[key] = row[at]; });
+          return item;
+        }), null, 2));
+      } })
+    ]);
+    draw();
+    return { node: wrap, count: count, tools: tools, more: more };
+  }
+
+  /* ---------- worksheet tab ---------- */
+
+  function sheetTab(sheet) {
+    var area = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off',
+      'aria-label': 'SQL' });
+    area.value = sheet.text;
+    var paint = h('pre', { 'aria-hidden': 'true' });
+    var gutter = h('div', { class: 'gutter' });
+    var editor = h('div', { class: 'editor' }, [gutter, h('div', { class: 'code' }, [paint, area])]);
+    var runButton = h('button', { type: 'button', class: 'primary', text: 'Run', title: 'Run the selection, or the statement at the cursor (Ctrl+Enter)' });
+    var runAll = h('button', { type: 'button', text: 'Run all', title: 'Run every statement of the worksheet (Ctrl+Shift+Enter)' });
+    var cancel = h('button', { type: 'button', class: 'danger', text: 'Cancel', disabled: true });
+    var state = h('span', { class: 'muted' });
+    var findBox = h('input', { type: 'search', placeholder: 'Find', spellcheck: 'false' });
+    var findCount = h('span', { class: 'muted' });
+    var findBar = h('div', { class: 'find', hidden: true }, [findBox,
+      h('button', { type: 'button', class: 'quiet', text: 'Next', onclick: function () { find(1); } }),
+      h('button', { type: 'button', class: 'quiet', text: 'Previous', onclick: function () { find(-1); } }),
+      findCount,
+      h('button', { type: 'button', class: 'quiet', text: '×', title: 'Close', onclick: function () { findBar.hidden = true; area.focus(); } })]);
+    var resTabs = h('div', { class: 'res-tabs' });
+    var resBody = h('div', { class: 'res-body' }, [h('div', { class: 'empty', text: 'Run a statement to see its result here.' })]);
+    var results = h('div', { class: 'results' }, [resTabs, resBody]);
+    var bar = h('div', { class: 'sheet-bar' }, [
+      runButton, runAll, cancel, state, h('span', { class: 'spacer' }),
+      h('kbd', { text: 'Ctrl+Enter' }), h('kbd', { text: 'Ctrl+/' }), h('kbd', { text: 'Ctrl+F' }),
+      h('button', { type: 'button', class: 'quiet', text: 'Rename', onclick: function () { renameSheet(tab); } }),
+      h('button', { type: 'button', class: 'quiet', text: 'Duplicate', onclick: function () {
+        newSheet(area.value, sheet.name + ' copy');
+      } }),
+      h('button', { type: 'button', class: 'quiet', text: 'Export .sql', onclick: function () {
+        download(sheet.name.replace(/[^\w.-]+/g, '_') + '.sql', 'text/plain', area.value);
+      } })
+    ]);
+    var pane = h('div', { class: 'pane' }, [bar, editor, findBar, results]);
+    var badAt = null;
+    var running = null;
+
+    function repaint() {
+      paint.innerHTML = coloured(area.value, badAt);
+      var lines = area.value.split('\n').length;
+      var badLine = badAt === null ? -1 : area.value.substring(0, badAt).split('\n').length;
+      gutter.textContent = '';
+      for (var line = 1; line <= lines; line++) {
+        gutter.appendChild(h('div', { class: line === badLine ? 'bad' : null, text: String(line) }));
+      }
+      sync();
+    }
+    function sync() {
+      paint.scrollTop = area.scrollTop;
+      paint.scrollLeft = area.scrollLeft;
+      gutter.scrollTop = area.scrollTop;
+    }
+    area.addEventListener('scroll', sync);
+    area.addEventListener('input', function () {
+      sheet.text = area.value;
+      badAt = null;
+      repaint();
+      clearTimeout(tab.saving);
+      tab.saving = setTimeout(saveSheets, 400);
+    });
+
+    function replaceRange(start, end, text, selectStart, selectEnd) {
+      area.focus();
+      area.setSelectionRange(start, end);
+      if (!document.execCommand || !document.execCommand('insertText', false, text)) {
+        area.setRangeText(text, start, end, 'end');
+        area.dispatchEvent(new Event('input'));
+      }
+      if (selectStart !== undefined) { area.setSelectionRange(selectStart, selectEnd); }
+    }
+
+    function toggleComment() {
+      var value = area.value;
+      var from = value.lastIndexOf('\n', area.selectionStart - 1) + 1;
+      var to = value.indexOf('\n', Math.max(area.selectionEnd - 1, from));
+      if (to < 0) { to = value.length; }
+      var lines = value.substring(from, to).split('\n');
+      var allCommented = lines.every(function (line) { return !line.trim() || /^\s*--/.test(line); });
+      var changed = lines.map(function (line) {
+        if (!line.trim()) { return line; }
+        return allCommented ? line.replace(/^(\s*)-- ?/, '$1') : '-- ' + line;
+      }).join('\n');
+      replaceRange(from, to, changed, from, from + changed.length);
+    }
+
+    function find(step) {
+      var wanted = findBox.value;
+      if (!wanted) { findCount.textContent = ''; return; }
+      var hay = area.value.toLowerCase();
+      var needle = wanted.toLowerCase();
+      var total = hay.split(needle).length - 1;
+      var at = step > 0 ? hay.indexOf(needle, area.selectionEnd) : hay.lastIndexOf(needle, area.selectionStart - 1);
+      if (at < 0) { at = step > 0 ? hay.indexOf(needle) : hay.lastIndexOf(needle); }
+      findCount.textContent = total + (total === 1 ? ' match' : ' matches');
+      if (at >= 0) {
+        area.focus();
+        area.setSelectionRange(at, at + needle.length);
+        var line = area.value.substring(0, at).split('\n').length;
+        area.scrollTop = Math.max(0, (line - 3) * 19.5);
+        findBox.focus();
+      }
+    }
+    findBox.addEventListener('keydown', function (event) {
+      if (event.key === 'Enter') { find(event.shiftKey ? -1 : 1); event.preventDefault(); }
+      if (event.key === 'Escape') { findBar.hidden = true; area.focus(); }
+    });
+
+    area.addEventListener('keydown', function (event) {
+      var mod = event.ctrlKey || event.metaKey;
+      if (mod && event.key === 'Enter') { event.preventDefault(); execute(event.shiftKey); }
+      else if (mod && event.key === '/') { event.preventDefault(); toggleComment(); }
+      else if (mod && (event.key === 'f' || event.key === 'F')) {
+        event.preventDefault();
+        findBar.hidden = false;
+        var chosen = area.value.substring(area.selectionStart, area.selectionEnd);
+        if (chosen && chosen.indexOf('\n') < 0) { findBox.value = chosen; }
+        findBox.focus();
+        findBox.select();
+      } else if (event.key === 'Tab' && !mod) {
+        event.preventDefault();
+        replaceRange(area.selectionStart, area.selectionEnd, '  ');
+      }
+    });
+
+    function execute(whole) {
+      if (running) { return; }
+      var text = area.value;
+      var from = 0;
+      var sql;
+      if (!whole && area.selectionStart !== area.selectionEnd) {
+        from = area.selectionStart;
+        sql = text.substring(area.selectionStart, area.selectionEnd);
+      } else if (!whole) {
+        var bounds = statementAt(text, area.selectionStart);
+        if (!bounds) { return; }
+        from = bounds.start;
+        sql = text.substring(bounds.start, bounds.end);
+        area.setSelectionRange(bounds.start, bounds.end);
+      } else {
+        sql = text;
+      }
+      if (!sql.trim()) { return; }
+      var parts = statements(sql).map(function (part) {
+        return { start: from + part.start, text: sql.substring(part.start, part.end) };
+      }).filter(function (part) { return part.text.trim(); });
+      if (!parts.length) { return; }
+      badAt = null;
+      repaint();
+      running = { abort: new AbortController(), stopped: false };
+      runButton.disabled = true; runAll.disabled = true; cancel.disabled = false;
+      tab.dot.hidden = false;
+      var began = Date.now();
+      var views = [];
+      var onServer = 0;
+      // Each statement is its own request, in order, and the first failure ends the run: a scripting block is
+      // sent whole, and what ran before a failure keeps its result.
+      function step(at) {
+        if (at >= parts.length || running.stopped) { return Promise.resolve(); }
+        var part = parts[at];
+        state.textContent = 'Running ' + (at + 1) + ' of ' + parts.length + '\u2026';
+        var started = Date.now();
+        return run(conn.work, part.text, running.abort.signal).then(function (body) {
+          onServer += body.executionTimeMs || 0;
+          (body.resultSets || []).forEach(function (set) {
+            views.push({ title: 'Result ' + (views.length + 1), set: set, sql: part.text.trim(),
+              elapsed: Date.now() - started });
+          });
+          if (!body.success) {
+            var place = failurePlace(body.errorMessage, part);
+            if (place !== null) { badAt = place; repaint(); }
+            views.push({ title: 'Error', bad: true, sql: part.text.trim(), error: (body.errorMessage || 'The statement failed.')
+              + (body.errorCode !== undefined && body.errorCode !== null ? '\n\ncode ' + body.errorCode : '')
+              + (body.sqlState ? '   SQLSTATE ' + body.sqlState : '') });
+            running.stopped = true;
+            return null;
+          }
+          return step(at + 1);
+        });
+      }
+      step(0).then(function () {
+        showViews(views, Date.now() - began, onServer, parts.length);
+      }).catch(function (failure) {
+        if (views.length) { showViews(views, Date.now() - began, onServer, parts.length); }
+        else { showFailure(failure.name === 'AbortError' ? 'The request was dropped.' : failure.message); }
+      }).then(function () {
+        running = null;
+        runButton.disabled = false; runAll.disabled = false; cancel.disabled = true;
+        tab.dot.hidden = true;
+        afterRun(sql);
+      });
+    }
+
+    cancel.addEventListener('click', function () {
+      state.textContent = 'Canceling…';
+      if (running) { running.stopped = true; }
+      request('POST', '/api/sessions/' + encodeURIComponent(conn.work) + '/cancel', {}).catch(function () {
+        if (running) { running.abort.abort(); }
+      });
+    });
+    runButton.addEventListener('click', function () { execute(false); area.focus(); });
+    runAll.addEventListener('click', function () { execute(true); area.focus(); });
+
+    function showFailure(message) {
+      state.textContent = 'Failed';
+      resTabs.textContent = '';
+      resBody.textContent = '';
+      resBody.appendChild(h('div', { class: 'res-error', text: message || 'The request failed.' }));
+    }
+
+    /** Where a failure's "line L at position P" points in the worksheet, when the statement that failed is known. */
+    function failurePlace(message, part) {
+      var found = /line (\d+) at position (\d+)/.exec(message || '');
+      if (!found || !part) { return null; }
+      var lines = part.text.split('\n');
+      var line = Number(found[1]);
+      if (line < 1 || line > lines.length) { return null; }
+      var offset = 0;
+      for (var i = 0; i < line - 1; i++) { offset += lines[i].length + 1; }
+      return part.start + offset + Number(found[2]);
+    }
+
+    function showViews(views, elapsed, onServer, asked) {
+      resTabs.textContent = '';
+      resBody.textContent = '';
+      var failed = views.some(function (view) { return view.bad; });
+      var results = views.length - (failed ? 1 : 0);
+      state.textContent = (failed ? 'Failed' : running && running.stopped ? 'Canceled' : 'Done') + ' \u2014 '
+        + (results === 1 ? '1 result' : results + ' results') + (asked > 1 ? ' of ' + asked + ' statements' : '') + ', '
+        + onServer + ' ms on the server, ' + elapsed + ' ms in all';
+      if (!views.length) {
+        resBody.appendChild(h('div', { class: 'empty', text: 'The statement answered nothing.' }));
+        return;
+      }
+      views.forEach(function (view, at) {
+        view.button = h('button', { type: 'button', class: view.bad ? 'bad' : null, text: view.title,
+          onclick: function () { pickView(view); } });
+        resTabs.appendChild(view.button);
+        view.index = at;
+      });
+      function pickView(view) {
+        views.forEach(function (other) { other.button.classList.toggle('on', other === view); });
+        resBody.textContent = '';
+        if (view.sql) { resBody.appendChild(h('div', { class: 'res-sql', title: view.sql, text: view.sql.replace(/\s+/g, ' ') })); }
+        if (view.error) {
+          resBody.appendChild(h('div', { class: 'res-error', text: view.error }));
+          return;
+        }
+        if (!view.grid) { view.grid = grid(view.set, sheet.name.replace(/[^\w.-]+/g, '_') + '-' + (view.index + 1)); }
+        var took = h('span', { class: 'muted', text: view.elapsed + ' ms' });
+        var queryId = h('span', { class: 'muted', text: view.queryId ? 'query ' + view.queryId : '' });
+        view.idNode = queryId;
+        resBody.appendChild(h('div', { class: 'res-head' }, [view.grid.count,
+          view.set.updateCount !== undefined && view.set.updateCount >= 0
+            ? h('span', { class: 'pill', text: view.set.updateCount + ' affected' }) : null,
+          took, queryId, h('span', { class: 'spacer' }), view.grid.tools]));
+        resBody.appendChild(view.grid.node);
+        resBody.appendChild(view.grid.more);
+      }
+      tab.views = views;
+      pickView(views[views.length - 1].bad ? views[views.length - 1] : views[0]);
+    }
+
+    /** After a run: the statements have query ids the history knows, and the session may stand elsewhere. */
+    function afterRun(sql) {
+      if (conn.lost) { return; }
+      var views = (tab.views || []).filter(function (view) { return !view.bad; });
+      var ids = !views.length || conn.workNumber === null ? Promise.resolve() : ask(
+        'SELECT QUERY_ID FROM TABLE(SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(SESSION_ID => '
+        + conn.workNumber + ', RESULT_LIMIT => ' + Math.min(1000, (tab.views || []).length + 5) + '))').then(function (rows) {
+        // Newest first; a failed statement has a row too, and no result.
+        var skip = (tab.views || []).length - views.length;
+        var listed = rows.slice(skip, skip + views.length).reverse();
+        if (listed.length !== views.length) { return; }
+        views.forEach(function (view, at) {
+          view.queryId = listed[at].query_id;
+          if (view.idNode) { view.idNode.textContent = 'query ' + view.queryId; }
+        });
+      }).catch(function () { /* the ids are a nicety */ });
+      ids.then(function () {
+        if (/\b(use|alter\s+session|call|execute)\b/i.test(sql)
+            || /\b(create|drop|undrop)\s+(or\s+replace\s+)?(database|schema)\b/i.test(sql)) {
+          refreshContext(/\b(create|drop|undrop|use\s+role)\b/i.test(sql));
+        }
+      });
+    }
+
+    var tab = { title: sheet.name, sheet: sheet, pane: pane,
+      shown: function () { repaint(); area.focus(); },
+      insert: function (text) { replaceRange(area.selectionStart, area.selectionEnd, text); },
+      runText: function (sql) { area.value = sql; sheet.text = sql; repaint(); execute(true); } };
+    repaint();
+    return tab;
+  }
+
+  /* ---------- object detail ---------- */
+
+  function section(title, kids) {
+    return h('section', null, [h('h3', { text: title })].concat(kids));
+  }
+
+  function loadInto(box, promise, render) {
+    box.textContent = '';
+    box.appendChild(h('div', { class: 'empty', text: 'Loading…' }));
+    promise.then(function (value) {
+      box.textContent = '';
+      render(value);
+    }).catch(function (failure) {
+      box.textContent = '';
+      box.appendChild(h('div', { class: 'res-error', text: failure.message || 'Could not load' }));
+    });
+  }
+
+  function setOf(sql) {
+    return run(conn.meta, sql).then(function (body) {
+      if (!body.success) { throw { message: body.errorMessage }; }
+      return body.resultSets[body.resultSets.length - 1];
+    });
+  }
+
+  function gridBox(sql, name) {
+    var box = h('div', { class: 'box' });
+    var head = h('div', { class: 'res-head' });
+    loadInto(box, setOf(sql), function (set) {
+      var view = grid(set, name);
+      head.textContent = '';
+      head.appendChild(view.count);
+      head.appendChild(h('span', { class: 'spacer' }));
+      head.appendChild(view.tools);
+      box.appendChild(view.node);
+      box.appendChild(view.more);
+    });
+    return [head, box];
+  }
+
+  function openObject(object) {
+    var existing = tabs.filter(function (tab) { return tab.objectPath === object.kind.key + ' ' + object.path + (object.signature || ''); })[0];
+    if (existing) { showTab(existing); return; }
+    var kind = object.kind;
+    var named = object.path + (kind.routine ? object.signature : '');
+    var detail = h('div', { class: 'detail' });
+    var pane = h('div', { class: 'pane' }, [detail]);
+    var acts = h('div', { class: 'acts' }, [
+      h('button', { type: 'button', text: 'Insert name', onclick: function () { insertIntoSheet(object.path); } }),
+      h('button', { type: 'button', text: 'Copy name', onclick: function () { copyText(object.path); } })
+    ]);
+    if (kind.preview) {
+      acts.appendChild(h('button', { type: 'button', text: 'Query in worksheet', onclick: function () {
+        newSheet('SELECT *\nFROM ' + object.path + '\nLIMIT 100;', object.name);
+      } }));
+    }
+    var refresh = function () { fill(); };
+    acts.appendChild(h('button', { type: 'button', class: 'quiet', text: 'Reload', onclick: function () { refresh(); } }));
+
+    function act(sql) {
+      return function () {
+        run(conn.work, sql).then(function (body) {
+          toast(body.success ? 'Done' : (body.errorMessage || 'Failed'));
+          fill();
+        }).catch(function (failure) { toast(failure.message); });
+      };
+    }
+
+    function fill() {
+      detail.textContent = '';
+      detail.appendChild(h('h2', { text: kind.key + '  ' + named }));
+      detail.appendChild(acts);
+      var props = h('dl', { class: 'props' });
+      Object.keys(object.row).forEach(function (key) {
+        var value = object.row[key];
+        if (value === null || value === undefined || value === '' || key === 'text') { return; }
+        props.appendChild(h('dt', { text: key }));
+        props.appendChild(h('dd', { text: cellText(value) }));
+      });
+      detail.appendChild(section('Properties', [props]));
+      if (kind.key === 'TASK') {
+        detail.appendChild(section('Run', [h('div', { class: 'acts' }, [
+          h('button', { type: 'button', text: 'Resume', onclick: act('ALTER TASK ' + object.path + ' RESUME') }),
+          h('button', { type: 'button', text: 'Suspend', onclick: act('ALTER TASK ' + object.path + ' SUSPEND') }),
+          h('button', { type: 'button', text: 'Execute now', onclick: act('EXECUTE TASK ' + object.path) })
+        ])]));
+      }
+      if (kind.key === 'STAGE') {
+        detail.appendChild(section('Files', gridBox('LIST @' + object.path, object.name + '-files')));
+      } else if (kind.key === 'PIPE') {
+        var status = h('pre', { class: 'ddl' });
+        loadInto(status, setOf('SELECT SYSTEM$PIPE_STATUS(' + literal(object.path) + ')'), function (set) {
+          status.textContent = pretty(set.rows[0] ? set.rows[0][0] : '');
+        });
+        detail.appendChild(section('Status', [status]));
+      } else if (kind.key === 'STREAM') {
+        var has = h('div', { class: 'muted' });
+        loadInto(has, setOf('SELECT SYSTEM$STREAM_HAS_DATA(' + literal(object.path) + ')'), function (set) {
+          has.textContent = 'Has data: ' + cellText(set.rows[0] ? set.rows[0][0] : null)
+            + (object.row.stale !== undefined ? '   stale: ' + cellText(object.row.stale) : '')
+            + (object.row.stale_after ? '   stale after: ' + cellText(object.row.stale_after) : '');
+        });
+        detail.appendChild(section('Offset', [has]));
+      }
+      if (!kind.routine && kind.key !== 'STAGE' && kind.key !== 'PIPE' && kind.key !== 'TASK'
+          && kind.key !== 'SEQUENCE' && kind.key !== 'FILE FORMAT') {
+        detail.appendChild(section('Columns', gridBox('DESCRIBE ' + (kind.key === 'STREAM' ? 'STREAM ' : kind.key === 'TABLE' || kind.key === 'DYNAMIC TABLE' ? 'TABLE ' : 'VIEW ') + object.path, object.name + '-columns')));
+      }
+      if (kind.ddl) {
+        var ddl = h('pre', { class: 'ddl' });
+        loadInto(ddl, setOf('SELECT GET_DDL(' + literal(kind.ddl) + ', ' + literal(named) + ')'), function (set) {
+          var text = set.rows[0] ? String(set.rows[0][0]) : '';
+          ddl.innerHTML = coloured(text, null);
+          ddl.parentNode.insertBefore(h('div', { class: 'acts' }, [
+            h('button', { type: 'button', class: 'quiet', text: 'Copy definition', onclick: function () { copyText(text); } }),
+            h('button', { type: 'button', class: 'quiet', text: 'Open in worksheet', onclick: function () { newSheet(text, object.name + ' DDL'); } })
+          ]), ddl);
+        });
+        detail.appendChild(section('Definition', [ddl]));
+      }
+      if (kind.preview) {
+        detail.appendChild(section('Preview (first 100 rows)', gridBox('SELECT * FROM ' + object.path + ' LIMIT 100', object.name)));
+      }
+    }
+    fill();
+    var tab = addTab({ title: object.name, pane: pane });
+    tab.objectPath = kind.key + ' ' + object.path + (object.signature || '');
+  }
+
+  /* ---------- history ---------- */
+
+  function loadHistory() {
+    var list = el('hist-list');
+    var mine = el('hist-scope').value === 'mine' && conn.workNumber !== null;
+    var source = mine
+      ? 'SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(SESSION_ID => ' + conn.workNumber + ', RESULT_LIMIT => 1000)'
+      : 'SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY(RESULT_LIMIT => 1000)';
+    var where = [];
+    if (el('hist-status').value === 'SUCCESS') { where.push("EXECUTION_STATUS = 'SUCCESS'"); }
+    else if (el('hist-status').value === 'FAILED') { where.push("EXECUTION_STATUS NOT IN ('SUCCESS', 'RUNNING', 'QUEUED')"); }
+    else if (el('hist-status').value === 'RUNNING') { where.push("EXECUTION_STATUS IN ('RUNNING', 'QUEUED')"); }
+    if (el('hist-text').value.trim()) { where.push('QUERY_TEXT ILIKE ' + literal('%' + el('hist-text').value.trim().replace(/[%_]/g, '\\$&') + '%') + " ESCAPE '\\\\'"); }
+    if (el('hist-user').value.trim()) { where.push('USER_NAME ILIKE ' + literal(el('hist-user').value.trim() + '%')); }
+    if (el('hist-range').value) { where.push('START_TIME >= DATEADD(MINUTE, -' + Number(el('hist-range').value) + ', CURRENT_TIMESTAMP())'); }
+    // What the page itself asks while browsing is left out.
+    if (!mine && conn.metaNumber) { where.push('SESSION_ID <> ' + conn.metaNumber); }
+    list.textContent = '';
+    list.appendChild(h('div', { class: 'note muted', text: 'Loading…' }));
+    ask('SELECT QUERY_ID, QUERY_TEXT, EXECUTION_STATUS, ERROR_CODE, ERROR_MESSAGE, USER_NAME, ROLE_NAME, '
+      + 'WAREHOUSE_NAME, TO_VARCHAR(SESSION_ID) AS SESSION_ID, TO_VARCHAR(START_TIME) AS START_TIME, '
+      + 'TOTAL_ELAPSED_TIME, ROWS_PRODUCED FROM TABLE(' + source + ')'
+      + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY START_TIME DESC LIMIT 200').then(function (rows) {
+      list.textContent = '';
+      if (!rows.length) { list.appendChild(h('div', { class: 'note muted', text: 'Nothing matches.' })); }
+      rows.forEach(function (row) {
+        var ok = row.execution_status === 'SUCCESS';
+        var live = row.execution_status === 'RUNNING' || row.execution_status === 'QUEUED';
+        list.appendChild(h('div', { class: 'hist', title: row.query_text, onclick: function () { openHistory(row); } }, [
+          h('div', { class: 'sql', text: String(row.query_text || '').replace(/\s+/g, ' ') }),
+          h('div', { class: 'meta' }, [
+            h('span', { class: ok || live ? null : 'bad', text: row.execution_status }),
+            h('span', { text: String(row.start_time || '').substring(0, 19) }),
+            h('span', { text: live || row.total_elapsed_time === null || row.total_elapsed_time < 0
+              ? 'running' : row.total_elapsed_time + ' ms' }),
+            row.rows_produced === null || row.rows_produced === undefined ? null : h('span', { text: row.rows_produced + ' rows' }),
+            h('span', { text: [row.user_name, row.role_name, row.warehouse_name].filter(Boolean).join(' / ') })
+          ])
+        ]));
+      });
+    }).catch(function (failure) {
+      list.textContent = '';
+      list.appendChild(h('div', { class: 'note error', text: failure.message || 'Could not load' }));
+    });
+  }
+  ['hist-status', 'hist-scope', 'hist-range'].forEach(function (id) { el(id).addEventListener('change', loadHistory); });
+  ['hist-text', 'hist-user'].forEach(function (id) {
+    el(id).addEventListener('keydown', function (event) { if (event.key === 'Enter') { loadHistory(); } });
+  });
+  el('hist-refresh').addEventListener('click', loadHistory);
+
+  function openHistory(row) {
+    var detail = h('div', { class: 'detail' });
+    var live = row.execution_status === 'RUNNING' || row.execution_status === 'QUEUED';
+    var result = h('div');
+    var props = h('dl', { class: 'props' });
+    [['Query id', row.query_id], ['Status', row.execution_status], ['Started', row.start_time],
+      ['Elapsed', live || row.total_elapsed_time === null || row.total_elapsed_time < 0
+        ? null : row.total_elapsed_time + ' ms'], ['Rows', row.rows_produced],
+      ['User', row.user_name], ['Role', row.role_name], ['Warehouse', row.warehouse_name], ['Session', row.session_id],
+      ['Error code', row.error_code]].forEach(function (pair) {
+      if (pair[1] === null || pair[1] === undefined || pair[1] === '') { return; }
+      props.appendChild(h('dt', { text: pair[0] }));
+      props.appendChild(h('dd', { text: String(pair[1]) }));
+    });
+    var text = h('pre', { class: 'ddl' });
+    text.innerHTML = coloured(String(row.query_text || ''), null);
+    detail.appendChild(h('h2', { text: 'Query ' + row.query_id }));
+    detail.appendChild(h('div', { class: 'acts' }, [
+      h('button', { type: 'button', text: 'Open in worksheet', onclick: function () { newSheet(String(row.query_text || ''), 'From history'); } }),
+      h('button', { type: 'button', text: 'Run again', onclick: function () { newSheet('', 'Re-run').runText(String(row.query_text || '')); } }),
+      h('button', { type: 'button', text: 'Copy text', onclick: function () { copyText(String(row.query_text || '')); } }),
+      h('button', { type: 'button', text: 'Copy id', onclick: function () { copyText(String(row.query_id)); } }),
+      live ? h('button', { type: 'button', class: 'danger', text: 'Cancel', onclick: function () {
+        ask('SELECT SYSTEM$CANCEL_QUERY(' + literal(row.query_id) + ')').then(function (rows) {
+          toast(rows[0] ? cellText(rows[0][Object.keys(rows[0])[0]]) : 'Cancel sent');
+        }).catch(function (failure) { toast(failure.message); });
+      } }) : null,
+      !live && row.execution_status === 'SUCCESS' ? h('button', { type: 'button', text: 'Show its result', onclick: function () {
+        result.textContent = '';
+        gridBox('SELECT * FROM TABLE(RESULT_SCAN(' + literal(row.query_id) + '))', 'query-' + row.query_id)
+          .forEach(function (node) { result.appendChild(node); });
+      } }) : null
+    ]));
+    detail.appendChild(section('Details', [props]));
+    if (row.error_message) { detail.appendChild(h('div', { class: 'res-error', text: row.error_message })); }
+    detail.appendChild(section('Statement', [text]));
+    detail.appendChild(result);
+    addTab({ title: 'Query ' + String(row.query_id).substring(0, 8), pane: h('div', { class: 'pane' }, [detail]) });
+  }
+
+  /* ---------- server ---------- */
+
+  function loadServer() {
+    var box = el('server-info');
+    Promise.all([
+      request('GET', '/api/health').catch(function () { return { body: null }; }),
+      ask('SELECT CURRENT_VERSION(), CURRENT_ACCOUNT(), CURRENT_REGION(), CURRENT_TIMESTAMP()').catch(function () { return []; })
+    ]).then(function (parts) {
+      var health = parts[0].body || {};
+      var row = parts[1][0] || {};
+      var keys = Object.keys(row);
+      var list = h('dl');
+      [['Server', conn.base || location.origin], ['Status', health.status || 'unknown'],
+        ['Sessions open', health.activeSessions], ['Version', row[keys[0]]], ['Account', row[keys[1]]],
+        ['Region', row[keys[2]]], ['Server time', row[keys[3]]], ['Signed in as', conn.user],
+        ['Worksheet session', conn.workNumber]].forEach(function (pair) {
+        if (pair[1] === null || pair[1] === undefined) { return; }
+        list.appendChild(h('dt', { text: pair[0] }));
+        list.appendChild(h('dd', { text: String(pair[1]) }));
+      });
+      box.textContent = '';
+      box.appendChild(list);
+    });
+  }
+  el('server-refresh').addEventListener('click', loadServer);
+
+  /* ---------- start ---------- */
+
+  var stored = storedSheets();
+  (stored.sheets && stored.sheets.length ? stored.sheets : [null]).forEach(function (sheet) {
+    if (sheet) { addTab(sheetTab(sheet)); } else { newSheet('SELECT CURRENT_VERSION();'); }
+  });
+  var wanted = tabs.filter(function (tab) { return tab.sheet && tab.sheet.id === stored.active; })[0];
+  if (wanted) { showTab(wanted); }
+
+  window.frostlakeWorkbench = { statements: statements, tokens: tokens, csvOf: csvOf };
+
+  if (hostedApart) {
+    showSignIn('', false);
+  } else {
+    connect().catch(function (failure) {
+      showSignIn(failure.signIn ? '' : failure.message, !!failure.signIn);
+    });
+  }
+}());

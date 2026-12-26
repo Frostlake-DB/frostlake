@@ -34,7 +34,9 @@ import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
+import java.util.Locale;
 
 /**
  * Warehouses ({@code warehouse.yaml}, {@code /api/v2/warehouses}): list, create, fetch, create-or-alter,
@@ -46,6 +48,10 @@ import java.util.List;
  * schema is sent, null when the engine has no value for it. {@code PUT} is a create-or-alter done here: the warehouse is created
  * when it is absent, and otherwise set to the body — the properties it names are SET, the ones it leaves out
  * are UNSET back to their defaults, since the body is the whole property set.
+ *
+ * <p>A body whose {@code warehouse_type} is {@code INTERACTIVE} creates an interactive warehouse, which has a statement
+ * of its own and no property of that name. What such a warehouse takes no value of is left out of the statements where
+ * the body repeats what a fetch reports for it, and is otherwise the statement's to refuse.
  */
 public final class WarehouseResource implements RestResource {
 
@@ -74,6 +80,10 @@ public final class WarehouseResource implements RestResource {
         {"auto_resume", "AUTO_RESUME"},
         {"enable_query_acceleration", "ENABLE_QUERY_ACCELERATION"},
     };
+    private static final String INTERACTIVE = "INTERACTIVE";
+    /** The body's properties an interactive warehouse has none of. */
+    private static final List<String> NOT_INTERACTIVE = Arrays.asList("warehouse_type", "generation",
+        "resource_constraint", "scaling_policy", "query_acceleration_max_scale_factor", "enable_query_acceleration");
     /** The SHOW PARAMETERS keys reported as integer properties. */
     private static final String[][] PARAMETERS = {
         {"max_concurrency_level", "MAX_CONCURRENCY_LEVEL"},
@@ -214,11 +224,37 @@ public final class WarehouseResource implements RestResource {
         final JsonNode body = call.body();
         final RestIdentifier name = RestJson.identifier(body, "name", true);
         final RestCreateMode mode = call.createMode();
-        final RestStatement sql = new RestStatement("CREATE" + mode.orReplace() + " WAREHOUSE" + mode.ifNotExists()
-            + " " + name.sql());
-        properties(sql, body);
+        final boolean interactive = asksInteractive(body);
+        final RestStatement sql = new RestStatement("CREATE" + mode.orReplace() + (interactive ? " INTERACTIVE" : "")
+            + " WAREHOUSE" + mode.ifNotExists() + " " + name.sql());
+        properties(sql, interactive ? without(body, Arrays.asList("warehouse_type")) : body);
         sql.bool(body, "initially_suspended", "INITIALLY_SUSPENDED");
         return call.sql().action(sql.toString());
+    }
+
+    private static boolean asksInteractive(final JsonNode body) {
+        return INTERACTIVE.equalsIgnoreCase(RestJson.text(body, "warehouse_type"));
+    }
+
+    private static JsonNode without(final JsonNode body, final List<String> properties) {
+        final ObjectNode left = ((ObjectNode) body).deepCopy();
+        left.remove(properties);
+        return left;
+    }
+
+    /**
+     * The body of a PUT over an interactive warehouse without the properties such a warehouse does not have, where
+     * the body gives them the value a fetch reports.
+     */
+    private static JsonNode interactiveBody(final JsonNode body, final ObjectNode reported) {
+        final List<String> repeated = new ArrayList<>();
+        for (final String property : NOT_INTERACTIVE) {
+            if (RestJson.present(body, property)
+                    && body.get(property).asString().equalsIgnoreCase(reported.path(property).asString())) {
+                repeated.add(property);
+            }
+        }
+        return without(body, repeated);
     }
 
     /** Appends every property the body sets, in the order the grammar reads them. */
@@ -240,14 +276,20 @@ public final class WarehouseResource implements RestResource {
 
     private static RestResponse createOrAlter(final RestCall call) {
         final RestIdentifier name = call.identifier("name");
-        final JsonNode body = call.body();
+        JsonNode body = call.body();
         call.requireBodyNames(name);
         final List<RestRow> existing = call.sql().showNamed("SHOW WAREHOUSES" + RestShow.likeName(name), name);
         if (existing.isEmpty()) {
-            final RestStatement sql = new RestStatement("CREATE WAREHOUSE " + name.sql());
-            properties(sql, body);
+            final boolean create = asksInteractive(body);
+            final RestStatement sql = new RestStatement("CREATE " + (create ? "INTERACTIVE " : "") + "WAREHOUSE "
+                + name.sql());
+            properties(sql, create ? without(body, Arrays.asList("warehouse_type")) : body);
             sql.bool(body, "initially_suspended", "INITIALLY_SUSPENDED");
             return call.sql().action(sql.toString());
+        }
+        final boolean interactive = INTERACTIVE.equals(existing.get(0).string("type"));
+        if (interactive) {
+            body = interactiveBody(body, fetch(call, name));
         }
         String status = RestResponse.DEFAULT_STATUS;
         final RestStatement set = new RestStatement("ALTER WAREHOUSE " + name.sql() + " SET");
@@ -294,12 +336,18 @@ public final class WarehouseResource implements RestResource {
             unsetIfAbsent(unset, body, p);
         }
         unsetIfAbsent(unset, body, new String[] {"resource_monitor", "RESOURCE_MONITOR"});
+        if (interactive) {
+            for (final String property : NOT_INTERACTIVE) {
+                unset.remove(property.toUpperCase(Locale.ROOT));
+            }
+        }
         if (!unset.isEmpty()) {
             status = call.sql().status("ALTER WAREHOUSE " + name.sql() + " UNSET " + String.join(", ", unset));
         }
         return RestResponse.success(status);
     }
 
+    /** Appends the unset of a property the body leaves out. */
     private static void unsetIfAbsent(final List<String> unset, final JsonNode body, final String[] property) {
         if (!RestJson.present(body, property[0])) {
             unset.add(property[1]);

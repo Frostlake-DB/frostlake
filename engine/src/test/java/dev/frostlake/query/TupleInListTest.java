@@ -110,11 +110,11 @@ public class TupleInListTest extends BaseDatabaseTest {
     @Test
     public void scalarLeftWithTupleMemberIsRefused() {
         // 1 IN ((1,2)) mixes a scalar subject with a ROW member; both engines refuse it.
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error: error line 1 at position 10\nInvalid argument types for function 'IN': (NUMBER(1,0), ROW(NUMBER(1,0), NUMBER(1,0)))", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT (1 IN ((1,2))) AS r");
             }
-        });
+        }).getMessage());
     }
 }

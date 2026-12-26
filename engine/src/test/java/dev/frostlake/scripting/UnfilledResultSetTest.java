@@ -67,7 +67,9 @@ public class UnfilledResultSetTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1",
             "EXECUTE IMMEDIATE $$ DECLARE rs RESULTSET; BEGIN rs := (SELECT 1 AS a); RETURN TABLE(rs); END; $$");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 74 unexpected ')'. | syntax error line "
+                + "1 at position 76 unexpected ';'.",
             "EXECUTE IMMEDIATE $$ DECLARE rs RESULTSET; n NUMBER; BEGIN n := (SELECT COUNT(*) FROM TABLE(rs)); "
                 + "RETURN n; END; $$");
     }

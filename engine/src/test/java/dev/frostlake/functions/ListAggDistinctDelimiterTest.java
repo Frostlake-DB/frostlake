@@ -71,7 +71,7 @@ public class ListAggDistinctDelimiterTest extends MeasuredCellsTestSupport {
                 "A,B",
                 "SELECT LISTAGG(DISTINCT UPPER(g), ',') WITHIN GROUP (ORDER BY UPPER(g)) FROM t");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS t");
         }
     }

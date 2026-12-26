@@ -18,13 +18,19 @@ package dev.frostlake.jdbc;
 
 import dev.frostlake.BaseJdbcTest;
 import dev.frostlake.storage.ResultSet;
+import java.sql.Date;
 import java.sql.SQLException;
+import java.sql.SQLFeatureNotSupportedException;
+import java.sql.Time;
+import java.sql.Timestamp;
 import java.util.Arrays;
 import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -314,12 +320,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         assertTrue(rs.next());
 
         // Try to call updateRow() without any updates
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("No values updated", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.updateRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -333,12 +339,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         rs.moveToInsertRow();
 
         // Try to insert without setting values
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("No values set for insert", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.insertRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -354,12 +360,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         rs.updateString("name", "Test");
 
         // Try to call updateRow() while on insert row
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Cannot call updateRow() when on insert row", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.updateRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -373,12 +379,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         rs.moveToInsertRow();
 
         // Try to call deleteRow() while on insert row
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Cannot call deleteRow() when on insert row", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.deleteRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -393,12 +399,12 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         assertTrue(rs.next());
 
         // Try to call insertRow() without moveToInsertRow()
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("Not on insert row", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 rs.insertRow();
             }
-        });
+        }).getMessage());
 
         rs.close();
     }
@@ -415,31 +421,74 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
 
         assertTrue(rs.next());
 
-        // Try to update on non-updatable ResultSet
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                rs.updateString("name", "Updated");
-            }
-        });
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                rs.updateRow();
-            }
-        });
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                rs.deleteRow();
-            }
-        });
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                rs.moveToInsertRow();
-            }
-        });
+        // A result set built without a table refuses every write as a read-only one does, by label and by position.
+        final Executable[] writes = {
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.updateString("name", "Updated");
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.updateString(2, "Updated");
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.updateBytes("name", new byte[] {1});
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.updateBytes(2, new byte[] {1});
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.updateRow();
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.insertRow();
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.deleteRow();
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.cancelRowUpdates();
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.moveToInsertRow();
+                }
+            },
+            new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    rs.moveToCurrentRow();
+                }
+            },
+        };
+        for (final Executable write : writes) {
+            final SQLFeatureNotSupportedException refusal =
+                assertThrows(SQLFeatureNotSupportedException.class, write);
+            assertNull(refusal.getMessage());
+        }
 
         rs.close();
     }
@@ -489,6 +538,41 @@ public class UpdatableResultSetTest extends BaseJdbcTest {
         final java.sql.ResultSet verifyRs = statement.executeQuery("SELECT COUNT(*) FROM upd_test20");
         assertTrue(verifyRs.next());
         assertEquals(1, verifyRs.getInt(1));
+        verifyRs.close();
+    }
+
+    @Test
+    public void testUpdateBytesAndDatesByColumnIndex() throws SQLException {
+        statement.execute("CREATE TABLE upd_test_kinds (id INTEGER, bin BINARY, d DATE, ts TIMESTAMP_NTZ, t VARCHAR)");
+        statement.execute("INSERT INTO upd_test_kinds VALUES (1, NULL, NULL, NULL, NULL), (2, NULL, NULL, NULL, NULL)");
+
+        final DirectResultSet rs = createUpdatableResultSet("SELECT * FROM upd_test_kinds", "upd_test_kinds", "id");
+        assertTrue(rs.next());
+        // By position, as by label on the next row: both forms write the same values.
+        rs.updateBytes(2, new byte[] {1, 2});
+        rs.updateDate(3, Date.valueOf("2024-03-05"));
+        rs.updateTimestamp(4, Timestamp.valueOf("2024-03-05 10:20:30"));
+        rs.updateTime(5, Time.valueOf("10:20:30"));
+        rs.updateRow();
+        assertTrue(rs.next());
+        rs.updateBytes("bin", new byte[] {1, 2});
+        rs.updateDate("d", Date.valueOf("2024-03-05"));
+        rs.updateTimestamp("ts", Timestamp.valueOf("2024-03-05 10:20:30"));
+        rs.updateTime("t", Time.valueOf("10:20:30"));
+        rs.updateRow();
+        rs.close();
+
+        final java.sql.ResultSet verifyRs = statement.executeQuery(
+            "SELECT id, HEX_ENCODE(bin), d::VARCHAR, ts::VARCHAR, t FROM upd_test_kinds ORDER BY id");
+        for (int id = 1; id <= 2; id++) {
+            assertTrue(verifyRs.next());
+            assertEquals(id, verifyRs.getInt(1));
+            assertEquals("0102", verifyRs.getString(2));
+            assertEquals("2024-03-05", verifyRs.getString(3));
+            assertEquals("2024-03-05 10:20:30.000", verifyRs.getString(4));
+            assertEquals("10:20:30", verifyRs.getString(5));
+        }
+        assertFalse(verifyRs.next());
         verifyRs.close();
     }
 }

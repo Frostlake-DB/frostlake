@@ -64,6 +64,12 @@ public class CurrentTaskGraphsFunction extends TableFunction {
         return TaskGraphRuns.columns(false);
     }
 
+    /** Arguments written without names fill RESULT_LIMIT, then ROOT_TASK_NAME. */
+    @Override
+    public ResultSet execute(final List<Object> positionalArgs) {
+        return execute(inDeclaredOrder(positionalArgs, "RESULT_LIMIT", "ROOT_TASK_NAME"));
+    }
+
     @Override
     public ResultSet execute(final Map<String, Object> namedArgs) {
         final int limit = TaskGraphRuns.limit(namedArgs.get("RESULT_LIMIT"), TaskGraphRuns.DEFAULT_LIMIT);

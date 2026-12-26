@@ -17,32 +17,29 @@ package dev.frostlake.functions.vector;
 
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
+import org.junit.jupiter.api.Assumptions;
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 
 /**
- * A VECTOR has NO CONVERSION TO TEXT, though it renders perfectly well.
+ * A VECTOR converts to text by a CAST or by the conversion function called with it alone, and by nothing else.
  *
- * <p>★ THE TWO FACTS ARE NOT IN TENSION, and telling them apart is the whole task: selecting a vector
- * prints its elements on both engines, but every statement that asks for that text AS A STRING is
- * refused live — TO_VARCHAR, TO_CHAR, every cast to a string type, and both spellings of
- * concatenation. Frostlake handed back the display text for all of them, so a vector silently became
- * a string anywhere one was wanted.
+ * <p>★ THE FACTS ARE NOT IN TENSION, and telling them apart is the whole task: selecting a vector
+ * prints its elements on both engines, and a cast to a string type or TO_VARCHAR of the vector gives its text —
+ * a FLOAT vector's elements in scientific notation at fifteen decimal places, not the six a selected vector
+ * shows — but the conversion beside a format and both spellings of concatenation are refused.
  *
  * <p>★ TWO SENTENCE FAMILIES, chosen by WHICH construct asked:
  * <ul>
- *   <li>the CONVERSIONS quote the whole call back — {@code invalid type [TO_VARCHAR(VT.V)] for
- *       parameter 'TO_VARCHAR'} — and carry NO position. The parameter named is the conversion the
- *       written spelling routes through, so TO_CHAR reports itself while a CAST, whatever string type
- *       it names, reports TO_VARCHAR;</li>
+ *   <li>the CONVERSION CALL with a format counts its arguments and quotes the whole call back —
+ *       {@code too many arguments for function [TO_VARCHAR(VT.V, 'x')] expected 1, got 2} — at the call;</li>
  *   <li>the CONCATENATIONS list argument types and DO carry a position — anchored on the operator's
  *       own offset — and spell the vector's full declared type, element type and dimension included.</li>
  * </ul>
  *
  * <p>★ THE CALL IS ECHOED FROM THE RESOLVED PLAN, not the source text: a column comes back qualified
- * and upper-cased, and a cast prints the WIDTH it resolved to — the 128MB unknown length when the
- * spelling carried none. Sibling of the rule the structured types already follow.
+ * and upper-cased. Sibling of the rule the structured types already follow.
  */
 public class VectorTextConversionTest extends BaseDatabaseTest {
 
@@ -72,35 +69,57 @@ public class VectorTextConversionTest extends BaseDatabaseTest {
         assertEquals("VECTOR(FLOAT, 3)[LOB]", answer("SELECT SYSTEM$TYPEOF(v) FROM vt"));
     }
 
-    /** ★ The CONVERSION family: the whole call quoted, no position, the routed parameter named. */
+    /** The conversion function called with the vector alone answers the text its cast gives. */
     @Test
-    public void theconversionsQuoteTheWholeCall() {
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VT.V)] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(v) FROM vt"),
-            "the echo is the RESOLVED plan — the column comes back qualified and upper-cased");
-        assertEquals("SQL compilation error:|invalid type [TO_CHAR(VT.V)] for parameter 'TO_CHAR'",
-            answer("SELECT TO_CHAR(v) FROM vt"),
-            "★ TO_CHAR names ITSELF, so the parameter follows the written spelling");
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VT.V, 'x')] for parameter"
-            + " 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(v, 'x') FROM vt"),
-            "★ the ARGUMENT beats the ARITY: the format is echoed rather than complained about");
-        assertEquals("SQL compilation error:|invalid type [TO_VARCHAR(VT.I)] for parameter 'TO_VARCHAR'",
-            answer("SELECT TO_VARCHAR(i) FROM vt"),
-            "an INT vector is refused the same way, and the echo names no element type");
+    public void theConversionOfTheVectorAloneGivesItsText() {
+        assertEquals("[1,2,3]", answer("SELECT TO_VARCHAR([1,2,3]::VECTOR(INT,3))"));
+        assertEquals("[7,8]", answer("SELECT TO_VARCHAR(i) FROM vt"));
+        assertEquals("null", answer("SELECT TO_VARCHAR(NULL::VECTOR(INT, 2))"));
     }
 
-    /** ★ A CAST reports TO_VARCHAR whatever string type it was written as, and echoes its WIDTH. */
+    /** A FLOAT vector's text, and the function's other spelling. */
     @Test
-    public void thecastsRouteThroughToVarchar() {
-        assertEquals("SQL compilation error:|invalid type [CAST(VT.V AS VARCHAR(134217728))] for"
-            + " parameter 'TO_VARCHAR'",
+    public void theConversionSpellsAFloatVectorAsItsCastDoes() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "the FLOAT vector and the TO_CHAR spelling are the engine's");
+        assertEquals("[1.000000000000000e+00,1.234567016363144e-01,3.500000000000000e+00]",
+            answer("SELECT TO_VARCHAR(v) FROM vt"));
+        assertEquals("[7,8]", answer("SELECT TO_CHAR(i) FROM vt"));
+    }
+
+    /** ★ Beside a format: one argument too many, the whole call quoted, the conversion named as written. */
+    @Test
+    public void theConversionWithAFormatQuotesTheWholeCall() {
+        Assumptions.assumeFalse(isLiveSnowflake(), "the conversion beside a format is the engine's");
+        assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function"
+            + " [TO_VARCHAR(VT.V, 'x')] expected 1, got 2",
+            answer("SELECT TO_VARCHAR(v, 'x') FROM vt"),
+            "the format is echoed rather than complained about");
+        assertEquals("SQL compilation error: error line 1 at position 7|too many arguments for function"
+            + " [TO_CHAR(VT.I, 'x')] expected 1, got 2",
+            answer("SELECT TO_CHAR(i, 'x') FROM vt"));
+    }
+
+    /** ★ A CAST to a string type gives the vector's text, whose FLOAT elements read in scientific notation. */
+    @Test
+    public void theCastsGiveTheVectorsText() {
+        assertEquals("[1.000000000000000e+00,1.234567016363144e-01,3.500000000000000e+00]",
             answer("SELECT v::VARCHAR FROM vt"),
-            "an unsized cast resolves to the 128MB unknown length, which the echo prints");
-        assertEquals("SQL compilation error:|invalid type [CAST(VT.V AS VARCHAR(50))] for parameter"
-            + " 'TO_VARCHAR'",
-            answer("SELECT v::VARCHAR(50) FROM vt"),
-            "★ and a sized one keeps its own width — the echo is resolved, not invented");
+            "each element is its exact binary value at fifteen decimal places");
+        assertEquals("[1.000000000000000e+00,1.234567016363144e-01,3.500000000000000e+00]",
+            answer("SELECT CAST(v AS VARCHAR(100)) FROM vt"));
+        assertEquals("[7,8]", answer("SELECT i::VARCHAR FROM vt"), "an INT vector reads as its numbers");
+        assertEquals("[7,8]x", answer("SELECT i::VARCHAR || 'x' FROM vt"), "and the text joins as any text does");
+        assertEquals("SQL compilation error:|Function TRY_CAST cannot be used with arguments of types"
+            + " VECTOR(INT, 2) and VARCHAR(134217728)",
+            answer("SELECT TRY_CAST(i AS VARCHAR) FROM vt"), "TRY_CAST takes no vector to convert");
+    }
+
+    /** A string type too narrow for the vector's text refuses it. */
+    @Test
+    public void aCastToATextTooNarrowIsRefused() {
+        assertEquals("String '[1,2,3]' is too long and would be truncated",
+            answer("SELECT [1,2,3]::VECTOR(INT,3)::VARCHAR(3)"));
+        assertEquals("[1,2,3]", answer("SELECT [1,2,3]::VECTOR(INT,3)::VARCHAR(7)"));
     }
 
     /** ★ The CONCATENATION family: argument types listed, positioned on the operator itself. */
@@ -126,6 +145,9 @@ public class VectorTextConversionTest extends BaseDatabaseTest {
             + " function '||': (VARCHAR(1), VECTOR(INT, 2))",
             answer("SELECT 'x' || i FROM vt"),
             "an INT vector spells its own element type and dimension");
+        assertEquals("SQL compilation error: error line 1 at position 11|Invalid argument types for"
+            + " function '||': (VARCHAR(1), VECTOR(INT, 3))",
+            answer("SELECT 'x' || [1,2,3]::VECTOR(INT,3)"), "a vector written in place is refused alike");
     }
 
     /** ★ CONCAT is the same refusal under its own name, anchored on the function instead. */

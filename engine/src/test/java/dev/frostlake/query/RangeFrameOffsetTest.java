@@ -139,7 +139,7 @@ public class RangeFrameOffsetTest extends MeasuredCellsTestSupport {
                 "SELECT g, SUM(v) OVER (ORDER BY g RANGE BETWEEN 1 PRECEDING AND CURRENT ROW) FROM (SELECT 'a' AS "
                     + "g, 1 AS v)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ev");
         }
     }
@@ -256,8 +256,24 @@ public class RangeFrameOffsetTest extends MeasuredCellsTestSupport {
                 "SELECT v, SUM(v) OVER (ORDER BY v RANGE BETWEEN CURRENT ROW AND 1 PRECEDING) AS s FROM ev ORDER "
                     + "BY v");
         } finally {
-            answer(
+            engine.execute(
                 "DROP TABLE IF EXISTS ev");
         }
+    }
+
+    /** Rows whose key is NULL, sorted last, stand in no frame of a row that has a key. */
+    @Test
+    public void rowsWithoutAKeyStandOutsideTheFramesOfTheOthers() {
+        engine.execute("CREATE OR REPLACE TABLE rk (i INT, v INT)");
+        engine.execute("INSERT INTO rk VALUES (1, 10), (2, 20), (3, 100), (4, NULL), (5, NULL)");
+        assertAnswer("1|1 ;; 2|2 ;; 3|1 ;; 4|2 ;; 5|2",
+            "SELECT i, COUNT(*) OVER (ORDER BY v DESC NULLS LAST RANGE BETWEEN CURRENT ROW AND 25 FOLLOWING) "
+                + "FROM rk ORDER BY i");
+        assertAnswer("1|3 ;; 2|3 ;; 3|3 ;; 4|9 ;; 5|9",
+            "SELECT i, SUM(i) OVER (ORDER BY v DESC NULLS LAST RANGE BETWEEN 15 PRECEDING AND 25 FOLLOWING) "
+                + "FROM rk ORDER BY i");
+        assertAnswer("1|2 ;; 2|1 ;; 3|0 ;; 4|0 ;; 5|0",
+            "SELECT i, COUNT(v) OVER (ORDER BY v NULLS LAST RANGE BETWEEN 5 FOLLOWING AND 100 FOLLOWING) "
+                + "FROM rk ORDER BY i");
     }
 }

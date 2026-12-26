@@ -130,6 +130,8 @@ public final class InformationSchemaViews {
             "The variables of Semantic Views defined in this database that are accessible to the current user's role."},
         {"SEMANTIC_VIEWS",
             "The Semantic Views defined in this database that are accessible to the current user's role."},
+        {"SEMANTIC_VIEW_IMPORTS",
+            "The direct imports of Semantic Views defined in this database that are accessible to the current user's role."},
         {"SEQUENCES",
             "The sequences defined in this database that are accessible to the current user's role."},
         {"SERVICES",

@@ -16,19 +16,43 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.metastore.QueryHistory;
 import dev.frostlake.storage.ResultSet;
 
-/** One query's result, held by {@link QueryResultCache} so RESULT_SCAN can read it back. */
+/**
+ * One query's result, held by {@link QueryResultCache} so RESULT_SCAN can read it back, under the statement's text
+ * as far as the query history keeps one.
+ */
 final class CachedResult {
 
     private final String sql;
     private final ResultSet result;
     private final String user;
+    private final long cells;
+    private final long bytes;
 
     CachedResult(final String sql, final ResultSet result, final String user) {
-        this.sql = sql;
+        this.sql = QueryHistory.withinLimit(sql);
         this.result = result;
         this.user = user;
+        if (result == null || result.getRows() == null) {
+            this.cells = 0;
+            this.bytes = 0;
+        } else {
+            final long width = Math.max(1, result.getColumns() == null ? 0 : result.getColumns().size());
+            this.cells = width * result.getRows().size();
+            this.bytes = QueryMemory.estimate(result.getRows());
+        }
+    }
+
+    /** The cells the result holds: each row's values, at least one per row. */
+    long getCells() {
+        return cells;
+    }
+
+    /** The bytes the result's rows hold, about, as they were when it was kept. */
+    long getBytes() {
+        return bytes;
     }
 
     /** The user whose statement answered the result, or null when the engine knew none. */

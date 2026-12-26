@@ -87,12 +87,12 @@ public class Varchar2TypeAliasTest extends BaseDatabaseTest {
     /** VARYING follows only the fixed-length spellings, so it is a syntax error after this one. */
     @Test
     public void itTakesNoVarying() {
-        assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 40 unexpected 'VARYING'.", assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE OR REPLACE TABLE tvv (c VARCHAR2 VARYING)");
             }
-        });
+        }).getMessage());
     }
 
     /** It is no reserved word: a column may be named it. */

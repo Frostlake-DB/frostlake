@@ -23,14 +23,25 @@
 # by .collect()". Coverage is the surface the vendor procedures actually use; anything else raises a
 # clear error naming the missing piece rather than failing obscurely.
 
+import base64 as _base64
 import builtins as _builtins
+import io as _io
 import re as _re
 import datetime as _datetime
 import decimal as _decimal
 import json as _json
 import math as _math
+import os as _os
 import sys as _sys
 import types as _types_mod
+
+
+# Calls the engine from the engine's own working directory while a routine has moved to another one. A runtime whose
+# interpreter is a process of its own leaves it out: the engine's directory is not the routine's there.
+_at_home = globals().get('_frostlake_at_home')
+if _at_home is None:
+    def _at_home(call, argument):
+        return call(argument)
 
 
 def _frostlake_install_snowpark():
@@ -40,6 +51,42 @@ def _frostlake_install_snowpark():
     _ty_mod = _types_mod.ModuleType('snowflake.snowpark.types')
     _se_mod = _types_mod.ModuleType('snowflake.snowpark.session')
     _ex_mod = _types_mod.ModuleType('snowflake.snowpark.exceptions')
+    _fi_mod = _types_mod.ModuleType('snowflake.snowpark.files')
+    _co_mod = _types_mod.ModuleType('snowflake.connector')
+    _ce_mod = _types_mod.ModuleType('snowflake.connector.errors')
+
+    # ---------------------------------------------------------------- files --
+
+    def _read_staged(location, require_scoped_url):
+        # The engine's reader answers a value, never an exception (see StagedFileReader): ok, scoped or missing.
+        reader = SnowflakeFile._reader
+        if reader is None:
+            raise RuntimeError('File does not exist or not authorized for file ' + repr(str(location)))
+        answer = str(reader.read(str(location), bool(require_scoped_url)))
+        if answer.startswith('ok:'):
+            return _base64.b64decode(answer[3:])
+        if answer.startswith('scoped:'):
+            raise RuntimeError(answer[len('scoped:'):])
+        try:
+            raise RuntimeError(answer[len('missing:'):])
+        except RuntimeError as cause:
+            # The account's reader reports a missing file from its C extension: the RuntimeError comes back as the
+            # cause of a SystemError (live-verified).
+            raise SystemError('<built-in function open_stream> returned a result with an exception set') from cause
+
+    class SnowflakeFile:
+        """A staged file opened by a handler: by a scoped URL, or by a stage path or stage file URL where
+        require_scoped_url is False. Text mode decodes UTF-8 and does not decompress (live-verified)."""
+        _reader = None
+
+        @classmethod
+        def open(cls, file_location, mode='r', is_owner_file=False, *, require_scoped_url=True):
+            if mode not in ('r', 'rb'):
+                raise ValueError('Invalid mode ' + repr(mode) + ': only r and rb are supported')
+            data = _read_staged(file_location, require_scoped_url and not is_owner_file)
+            return _io.BytesIO(data) if mode == 'rb' else _io.StringIO(data.decode('utf-8'))
+
+    _fi_mod.SnowflakeFile = SnowflakeFile
 
     # ---------------------------------------------------------------- types --
 
@@ -163,6 +210,36 @@ def _frostlake_install_snowpark():
         return StringType()
 
     # ------------------------------------------------------------ exceptions --
+
+    class Error(Exception):
+        # The connector's error for a refused statement: its args the refusal's own text, its msg (and str(), and
+        # repr()) the refusal as the connector words it, <code in six digits> (<SQLSTATE>): <text>, its errno the
+        # vendor code (an int), with the SQLSTATE, the statement's query ID and its text.
+        def __init__(self, msg=None, errno=-1, sqlstate=None, sfqid=None, query=None):
+            super().__init__(msg)
+            self.raw_msg = msg
+            self.errno = errno
+            self.sqlstate = sqlstate or 'n/a'
+            self.sfqid = sfqid
+            self.query = query
+            self.msg = msg
+            if errno != -1:
+                if self.sqlstate != 'n/a':
+                    self.msg = '%06d (%s): %s' % (errno, self.sqlstate, msg)
+                else:
+                    self.msg = '%06d: %s' % (errno, msg)
+
+        def __repr__(self):
+            return self.__str__()
+
+        def __str__(self):
+            return self.msg
+
+    class DatabaseError(Error):
+        pass
+
+    class ProgrammingError(DatabaseError):
+        pass
 
     class SnowparkClientException(Exception):
         # Snowpark's exception reads as its code in brackets, then its message: (1304): <message>.
@@ -915,6 +992,9 @@ def _frostlake_install_snowpark():
                 rows.append(out)
             return DataFrame(df._session, names=names, types=[None] * len(names), rows=rows)
 
+    # How often an overwrite whose table another session drops meanwhile is written before its failure is told.
+    _OVERWRITE_ATTEMPTS = 20
+
     class DataFrameWriter:
         def __init__(self, dataframe):
             self._dataframe = dataframe
@@ -929,18 +1009,8 @@ def _frostlake_install_snowpark():
             df._materialize()
             session = df._session
             effective_mode = (mode or self._mode).lower()
-            if effective_mode == 'overwrite':
-                # Check first rather than TRUNCATE-and-catch: a failed statement is logged as an
-                # engine ERROR even when handled here, spamming the log on every first write.
-                if session._table_exists(table_name):
-                    session._execute('TRUNCATE TABLE ' + table_name)
-                else:
-                    session._execute(_create_table_sql(table_name, df))
-            elif not session._table_exists(table_name):
-                session._execute(_create_table_sql(table_name, df))
-            if not df._rows:
-                return
             columns = ', '.join(df._names)
+            batches = []
             batch = []
             for row in df._rows:
                 rendered = []
@@ -948,10 +1018,43 @@ def _frostlake_install_snowpark():
                     rendered.append(_sql_literal(value))
                 batch.append('SELECT ' + ', '.join(rendered))
                 if len(batch) >= 200:
-                    session._execute('INSERT INTO %s (%s) %s' % (table_name, columns, ' UNION ALL '.join(batch)))
+                    batches.append(' UNION ALL '.join(batch))
                     batch = []
             if batch:
-                session._execute('INSERT INTO %s (%s) %s' % (table_name, columns, ' UNION ALL '.join(batch)))
+                batches.append(' UNION ALL '.join(batch))
+            if effective_mode == 'overwrite':
+                self._overwrite(table_name, columns, batches)
+                return
+            if effective_mode == 'append':
+                session._execute(_create_table_sql(table_name, df))
+            elif not session._table_exists(table_name):
+                session._execute(_create_table_sql(table_name, df))
+            for rows in batches:
+                session._execute('INSERT INTO %s (%s) %s' % (table_name, columns, rows))
+
+        def _overwrite(self, table_name, columns, batches):
+            # One statement empties the table and stores the frame's first rows - INSERT OVERWRITE - so no
+            # other session's statement finds the table empty between two statements of this write. The
+            # table keeps its definition: Snowpark replaces it with the frame's own column types, which a
+            # frame of Python values does not carry. A frame of more rows than one statement carries is
+            # appended to what that statement stored.
+            #
+            # Snowpark's own overwrite is one CREATE OR REPLACE TABLE ... AS SELECT, which no DROP of another
+            # session can fail: a table dropped between the statements here is made again and written whole.
+            session = self._dataframe._session
+            for attempt in _builtins.range(_OVERWRITE_ATTEMPTS):
+                if not session._table_exists(table_name):
+                    session._execute(_create_table_sql(table_name, self._dataframe))
+                try:
+                    if not batches:
+                        session._execute('TRUNCATE TABLE IF EXISTS ' + table_name)
+                    for i, rows in _builtins.enumerate(batches):
+                        session._execute('INSERT %s %s (%s) %s' % (
+                            'OVERWRITE INTO' if i == 0 else 'INTO', table_name, columns, rows))
+                    return
+                except BaseException:
+                    if attempt == _OVERWRITE_ATTEMPTS - 1 or session._table_exists(table_name):
+                        raise
 
         def saveAsTable(self, table_name, mode=None, column_order=None, table_type=None, **kwargs):
             return self.save_as_table(table_name, mode, column_order, table_type, **kwargs)
@@ -1535,6 +1638,64 @@ def _frostlake_install_snowpark():
         def table(self, name):
             return self._session.table(name)
 
+    class PutResult(tuple):
+        _fields = ('source', 'target', 'source_size', 'target_size', 'source_compression', 'target_compression',
+                   'status', 'message')
+
+        def __new__(cls, *values):
+            return tuple.__new__(cls, values)
+
+        def __getattr__(self, name):
+            if name in PutResult._fields:
+                return self[PutResult._fields.index(name)]
+            raise AttributeError(name)
+
+    class GetResult(tuple):
+        _fields = ('file', 'size', 'status', 'message')
+
+        def __new__(cls, *values):
+            return tuple.__new__(cls, values)
+
+        def __getattr__(self, name):
+            if name in GetResult._fields:
+                return self[GetResult._fields.index(name)]
+            raise AttributeError(name)
+
+    class FileOperation:
+        """session.file: PUT and GET through the session's SQL, and a staged file read as a stream."""
+
+        def __init__(self, session):
+            self._session = session
+
+        def put(self, local_file_name, stage_location, *, parallel=4, auto_compress=True, source_compression='AUTO_DETECT',
+                overwrite=False):
+            sql = ('PUT ' + _quote_file_url(local_file_name) + ' ' + str(stage_location) + ' PARALLEL = ' + str(parallel)
+                   + ' AUTO_COMPRESS = ' + ('TRUE' if auto_compress else 'FALSE') + ' SOURCE_COMPRESSION = '
+                   + str(source_compression) + ' OVERWRITE = ' + ('TRUE' if overwrite else 'FALSE'))
+            return [PutResult(*tuple(row._values)) for row in self._session.sql(sql).collect()]
+
+        def get(self, stage_location, target_directory, *, parallel=4, pattern=None):
+            sql = ('GET ' + str(stage_location) + ' ' + _quote_file_url(target_directory) + ' PARALLEL = '
+                   + str(parallel) + ('' if pattern is None else " PATTERN = '" + str(pattern).replace("'", "''") + "'"))
+            return [GetResult(*tuple(row._values)) for row in self._session.sql(sql).collect()]
+
+        def get_stream(self, stage_location, decompress=False):
+            data = _read_staged(stage_location, False)
+            if decompress:
+                import gzip as _gzip
+                data = _gzip.decompress(data)
+            return _io.BytesIO(data)
+
+    def _quote_file_url(path):
+        text = str(path)
+        if text.startswith('file://'):
+            text = text[len('file://'):]
+        # The engine runs in a directory of its own, not in the one the routine is in.
+        if not text.startswith('/'):
+            text = _os.path.abspath(text)
+        text = 'file://' + text
+        return "'" + text.replace("'", "''") + "'"
+
     class Session:
         def __init__(self, java_session):
             self._java = java_session
@@ -1543,7 +1704,7 @@ def _frostlake_install_snowpark():
             # The engine answers a refusal as a value, so no host exception crosses into Python: one that
             # does while another language's frame lies below this one trips the polyglot runtime's checks.
             try:
-                outcome = self._java.attempt(sql)
+                outcome = _at_home(self._java.attempt, sql)
             except BaseException as e:
                 # Host exceptions from the Java facade are FOREIGN objects, not python Exception
                 # subclasses; only BaseException matches them.
@@ -1552,8 +1713,10 @@ def _frostlake_install_snowpark():
                 query_id = outcome.queryId()
                 if query_id is None:
                     raise SnowparkSQLException(str(outcome.refusal()))
-                raise SnowparkSQLException(str(outcome.message()), '1304', sfqid=str(query_id), query=sql,
-                                           sql_error_code=int(outcome.sqlErrorCode()),
+                conn_error = ProgrammingError(str(outcome.rawMessage()), int(outcome.sqlErrorCode()),
+                                              str(outcome.sqlState()), str(query_id), sql)
+                raise SnowparkSQLException(str(outcome.message()), '1304', conn_error=conn_error,
+                                           sfqid=str(query_id), query=sql, sql_error_code=int(outcome.sqlErrorCode()),
                                            raw_message=str(outcome.rawMessage()))
             return outcome.result()
 
@@ -1578,7 +1741,7 @@ def _frostlake_install_snowpark():
             # Catalog-side probe (no SQL round-trip): a failing probe query would be logged as an
             # engine ERROR even though a missing table is an expected answer here.
             try:
-                return bool(self._java.tableExists(name))
+                return bool(_at_home(self._java.tableExists, name))
             except BaseException:
                 return False
 
@@ -1586,6 +1749,10 @@ def _frostlake_install_snowpark():
             if params:
                 query = _substitute_params(query, params)
             return DataFrame(self, sql=query)
+
+        @property
+        def file(self):
+            return FileOperation(self)
 
         def table(self, name):
             return DataFrame(self, sql='SELECT * FROM ' + name)
@@ -1751,6 +1918,13 @@ def _frostlake_install_snowpark():
         _exc.__module__ = 'snowflake.snowpark.exceptions'
         _exc.__qualname__ = _exc.__name__
 
+    for _exc in (Error, DatabaseError, ProgrammingError):
+        _exc.__module__ = 'snowflake.connector.errors'
+        _exc.__qualname__ = _exc.__name__
+        setattr(_ce_mod, _exc.__name__, _exc)
+        setattr(_co_mod, _exc.__name__, _exc)
+    _co_mod.errors = _ce_mod
+
     _se_mod.Session = Session
 
     # Each class carries the name and the module Snowpark gives it, as a routine printing or comparing one sees:
@@ -1777,9 +1951,11 @@ def _frostlake_install_snowpark():
     _sp_mod.types = _ty_mod
     _sp_mod.session = _se_mod
     _sp_mod.exceptions = _ex_mod
+    _sp_mod.files = _fi_mod
     _sp_mod.__version__ = '1.55.3'
 
     _sf_mod.snowpark = _sp_mod
+    _sf_mod.connector = _co_mod
 
     _sys.modules['snowflake'] = _sf_mod
     _sys.modules['snowflake.snowpark'] = _sp_mod
@@ -1787,6 +1963,9 @@ def _frostlake_install_snowpark():
     _sys.modules['snowflake.snowpark.types'] = _ty_mod
     _sys.modules['snowflake.snowpark.session'] = _se_mod
     _sys.modules['snowflake.snowpark.exceptions'] = _ex_mod
+    _sys.modules['snowflake.snowpark.files'] = _fi_mod
+    _sys.modules['snowflake.connector'] = _co_mod
+    _sys.modules['snowflake.connector.errors'] = _ce_mod
 
 
 if 'snowflake.snowpark' not in _sys.modules:

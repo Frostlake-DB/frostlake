@@ -22,14 +22,24 @@ import dev.frostlake.executor.ProjectionSlot;
 import dev.frostlake.executor.QueryMemory;
 import dev.frostlake.executor.RelationBody;
 import dev.frostlake.executor.ViewBodyRows;
+import dev.frostlake.executor.expressions.BinaryOperationExpression;
+import dev.frostlake.executor.expressions.BinaryOperator;
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.ExpressionSource;
+import dev.frostlake.executor.expressions.LiteralExpression;
+import dev.frostlake.executor.expressions.MemberReading;
 import dev.frostlake.executor.expressions.OuterFilters;
 import dev.frostlake.executor.expressions.RowOrdinal;
+import dev.frostlake.executor.expressions.RowOrdinalCell;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
+import dev.frostlake.metastore.model.MergedKeyPlaces;
 import dev.frostlake.metastore.model.Table;
+import dev.frostlake.storage.ChunkDescribed;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.RowsProjectedOnRead;
+import dev.frostlake.types.DataType;
+import dev.frostlake.types.DateTimeType;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 
@@ -56,6 +66,10 @@ public class ProjectOperator implements Operator {
     private List<SourcePosition> expressionOrigins;
     private List<Integer> sourceSlots;
     private final List<String> columnAliases;
+    /** Each item's text, the name it reads an earlier alias by, and the name of its own alias (see spellItems). */
+    private String[] itemTexts;
+    private String[] itemKeys;
+    private String[] aliasKeys;
     private final RowExpressionEvaluator expressionEvaluator;
     private final Map<String, Object> lateralAliasSink;
     private final Map<String, Object> baseBindings;
@@ -65,6 +79,7 @@ public class ProjectOperator implements Operator {
     /** The WHERE of the query this select list belongs to, where {@link #queryFilterKnown}; null for none. */
     private Expression queryFilter;
     private boolean queryFilterKnown;
+    private ProjectionOrder faultOrder;
 
     /**
      * Create a PROJECT operator.
@@ -179,6 +194,15 @@ public class ProjectOperator implements Operator {
     }
 
     /** The input-row slot item {@code index} reads, or -1 when it evaluates its expression. */
+    /**
+     * The order the account computes the items' rows in, which tells the fault it meets first.
+     *
+     * @param faultOrder the order, or null for the rows as they come
+     */
+    public void setFaultOrder(final ProjectionOrder faultOrder) {
+        this.faultOrder = faultOrder;
+    }
+
     private int slotOf(final int index) {
         return sourceSlots != null && index < sourceSlots.size() ? sourceSlots.get(index) : -1;
     }
@@ -201,15 +225,25 @@ public class ProjectOperator implements Operator {
             parsedExpressions.add(ExpressionEvaluator.parse(e.trim()));
         }
 
+        spellItems();
+        final List<Row> onRead = projectedOnRead(input, parsedExpressions, context);
+        if (onRead != null) {
+            return onRead;
+        }
+        final RowOrdinalCell ordinals = RowOrdinal.cell();
+        final boolean limited = QueryMemory.isLimited();
+        // The select list names its query's WHERE for the rows it computes; whatever runs inside a row and names
+        // another gives this one back before the row is done, so it is named once for them all.
+        final Object[] displacedFilters = queryFilterKnown ? OuterFilters.beginSelectList(queryFilter) : null;
+        try {
         for (int rowIndex = 0; rowIndex < input.size(); rowIndex++) {
             final Row row = input.get(rowIndex);
             // Number the rows this operator was handed, so SEQ1/2/4/8 read one value per row rather
             // than one per call. Restored after each row because a scalar subquery inside the
             // projection runs its own operators, which number their own rows.
-            final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
-            final Object[] displacedFilters = queryFilterKnown ? OuterFilters.beginSelectList(queryFilter) : null;
+            final Long displacedOrdinal = ordinals.begin(rowIndex);
             try {
-            final List<Object> projectedValues = new ArrayList<>();
+            final List<Object> projectedValues = new ArrayList<>(projectionExpressions.size());
             final Map<String, Object> rowAliasValues = beginRowAliases();
 
             for (int i = 0; i < projectionExpressions.size(); i++) {
@@ -223,24 +257,29 @@ public class ProjectOperator implements Operator {
                         // refused in the view's name (see ViewBodyRows).
                         value = ViewBodyRows.hold((UnsupportedSubqueryException) failed);
                     } else if (!RelationBody.isActive() || !DeferredFault.deferrable(failed)) {
-                        throw firstFaultInItemOrder(failed, i, input, rowIndex, parsedExpressions, context);
+                        throw firstFault(failed, i, input, rowIndex, parsedExpressions, context);
                     } else {
                         // A relation's item waits for its reader: the fault stays in the cell.
                         value = new DeferredFault(failed);
                     }
                 }
                 projectedValues.add(value);
-                if (columnAliases != null && columnAliases.get(i) != null) {
-                    rowAliasValues.put(columnAliases.get(i).toUpperCase(Locale.ROOT), value);
+                if (limited) {
+                    chargeCell(parsedExpressions.get(i), value, row);
+                }
+                if (aliasKeys[i] != null) {
+                    rowAliasValues.put(aliasKeys[i], value);
                 }
             }
 
-            projectedRows.add(QueryMemory.charged(Row.of(projectedValues)));
+            projectedRows.add(QueryMemory.charge(Row.of(projectedValues), row));
             } finally {
-                RowOrdinal.end(displacedOrdinal);
-                if (displacedFilters != null) {
-                    OuterFilters.endSelectList(displacedFilters);
-                }
+                ordinals.end(displacedOrdinal);
+            }
+        }
+        } finally {
+            if (displacedFilters != null) {
+                OuterFilters.endSelectList(displacedFilters);
             }
         }
 
@@ -248,6 +287,71 @@ public class ProjectOperator implements Operator {
             input.size(), projectedRows.size(), projectionExpressions.size());
 
         return projectedRows;
+    }
+
+    /** Counts a large value of a row being projected; a member read out of a document belongs to the document. */
+    private static void chargeCell(final Expression item, final Object value, final Row row) {
+        if (MemberReading.ofColumn(item)) {
+            QueryMemory.sharedValue(value);
+        } else {
+            QueryMemory.chargeValue(value, row);
+        }
+    }
+
+    /**
+     * The projection of a relation's body - a view's, a derived table's - whose every item is a column of the scan it
+     * reads, one of them a clustering key's: rows made as they are read, which know their chunks' statistics (see
+     * {@link RowsProjectedOnRead}). A column is read then as it is stored, so nothing is left to be raised or to happen
+     * for a row nobody reads. Which column an item reads is told by the items themselves, computed over a row of marks.
+     *
+     * @return the rows, or null where the projection is another, or one of its columns is read in the session's zone
+     */
+    private List<Row> projectedOnRead(final List<Row> input, final List<Expression> parsedExpressions,
+                                      final OperatorContext context) {
+        if (!(input instanceof ChunkDescribed) || input.isEmpty() || !RelationBody.isActive() || baseBindings != null
+                || whereAliasValues != null && !whereAliasValues.isEmpty() || QueryMemory.isLimited()
+                || context == null || context.getTable() == null
+                || context.getTable().columnCount() != input.get(0).size()) {
+            return null;
+        }
+        final Table table = context.getTable();
+        for (final Expression item : parsedExpressions) {
+            if (!ChunkSkipping.isColumn(item) && !isNull(item)) {
+                return null;
+            }
+        }
+        final Row marks = ChunkSkipping.marks(table.columnCount());
+        final int[] sources = new int[parsedExpressions.size()];
+        boolean onKey = false;
+        final Map<String, Object> rowAliasValues = beginRowAliases();
+        for (int i = 0; i < sources.length; i++) {
+            final Object read;
+            try {
+                read = cellValue(i, marks, rowAliasValues, parsedExpressions, context);
+            } catch (final RuntimeException unread) {
+                return null;
+            }
+            // A column nobody reads is projected as a NULL.
+            sources[i] = read == null ? RowsProjectedOnRead.NONE : ChunkSkipping.positionOf(read, marks);
+            if (read != null) {
+                if (sources[i] < 0 || isZoned(table.columnAt(sources[i]).getDataType())) {
+                    return null;
+                }
+                onKey |= ((ChunkDescribed) input).describes(sources[i]);
+            }
+            if (aliasKeys[i] != null) {
+                rowAliasValues.put(aliasKeys[i], read);
+            }
+        }
+        return onKey ? RowsProjectedOnRead.of(input, sources) : null;
+    }
+
+    private static boolean isNull(final Expression item) {
+        return item.getClass() == LiteralExpression.class && ((LiteralExpression) item).getValue() == null;
+    }
+
+    private static boolean isZoned(final DataType type) {
+        return type instanceof DateTimeType && ((DateTimeType) type).hasTimeZone();
     }
 
     /**
@@ -265,28 +369,53 @@ public class ProjectOperator implements Operator {
         return rowAliasValues;
     }
 
+    /**
+     * Spells, once for the rows, what each row asks of an item's text: the text itself, the name an earlier item's
+     * alias would be kept under, and the name its own alias is kept under. A row then compares names it was handed.
+     */
+    private void spellItems() {
+        if (itemTexts != null) {
+            return;
+        }
+        final int items = projectionExpressions.size();
+        final String[] texts = new String[items];
+        final String[] keys = new String[items];
+        final String[] aliases = new String[items];
+        for (int i = 0; i < items; i++) {
+            texts[i] = projectionExpressions.get(i).trim();
+            keys[i] = texts[i].toUpperCase(Locale.ROOT);
+            aliases[i] = columnAliases != null && columnAliases.get(i) != null
+                ? columnAliases.get(i).toUpperCase(Locale.ROOT) : null;
+        }
+        itemKeys = keys;
+        aliasKeys = aliases;
+        itemTexts = texts;
+    }
+
     /** The value item {@code i} shows for a row, computed or read; what its computation raises is thrown. */
     private Object cellValue(final int i, final Row row, final Map<String, Object> rowAliasValues,
                              final List<Expression> parsedExpressions, final OperatorContext context) {
-        final String expr = projectionExpressions.get(i).trim();
+        final String expr = itemTexts[i];
         final int slot = slotOf(i);
         // A star column that reads its own slot: its name is shared with a sibling, so only the
         // position tells the two apart.
         if (slot >= 0 && slot < row.getValues().size()) {
             return row.getValue(slot);
         }
+        if (MergedKeyPlaces.isKeySlot(slot)) {
+            return context.getTable().getMergedKeyPlaces().get(MergedKeyPlaces.keyOf(slot)).read(row);
+        }
         // If the expression is exactly a previously-defined alias, reuse that value — but only
         // when no FROM-source column has that name: the real column takes precedence over a
         // same-named sibling alias (what makes a swap projection `SELECT t AS s, s AS t` read
         // both values from the input row instead of collapsing to t, t).
-        if (rowAliasValues.containsKey(expr.toUpperCase(Locale.ROOT)) && !isInputColumn(expr, context)
-                && !readsOuterRow(i, expr.toUpperCase(Locale.ROOT))) {
-            return rowAliasValues.get(expr.toUpperCase(Locale.ROOT));
+        if (rowAliasValues.containsKey(itemKeys[i]) && !isInputColumn(expr, context)
+                && !readsOuterRow(i, itemKeys[i])) {
+            return rowAliasValues.get(itemKeys[i]);
         }
         // The WHERE computed this item for the row: the value it tested is the value shown.
-        if (whereAliasValues != null && columnAliases != null && columnAliases.get(i) != null
-                && whereAliasValues.holds(row, columnAliases.get(i).toUpperCase(Locale.ROOT))) {
-            return whereAliasValues.valueOf(row, columnAliases.get(i).toUpperCase(Locale.ROOT));
+        if (whereAliasValues != null && aliasKeys[i] != null && whereAliasValues.holds(row, aliasKeys[i])) {
+            return whereAliasValues.valueOf(row, aliasKeys[i]);
         }
         // A stage kept this item's value for the row by its place: the value it read is the value shown.
         if (whereAliasValues != null && selectItems != null && selectItems.get(i).intValue() >= 0
@@ -302,6 +431,103 @@ public class ProjectOperator implements Operator {
         } finally {
             ExpressionSource.end(displaced);
         }
+    }
+
+    /**
+     * The fault the projection reports: the first of the rows as they come, or as the query's ORDER BY puts them (see
+     * {@link ProjectionOrder}).
+     */
+    private RuntimeException firstFault(final RuntimeException failed, final int item, final List<Row> input,
+                                        final int rowIndex, final List<Expression> parsedExpressions,
+                                        final OperatorContext context) {
+        if (faultOrder != null && DeferredFault.deferrable(failed)) {
+            final List<Row> sorted;
+            try {
+                sorted = faultOrder.sorted(input, expressionEvaluator);
+            } catch (final RuntimeException unread) {
+                return firstFaultInItemOrder(failed, item, input, rowIndex, parsedExpressions, context);
+            }
+            for (int r = 0; r < sorted.size(); r++) {
+                final Object[] raised = rowFault(sorted.get(r), r, parsedExpressions.size(), parsedExpressions, context);
+                if (raised != null) {
+                    return firstFaultInItemOrder((RuntimeException) raised[0], ((Integer) raised[1]).intValue(), sorted,
+                        r, parsedExpressions, context);
+                }
+            }
+        }
+        return firstFaultInItemOrder(failed, item, input, rowIndex, parsedExpressions, context);
+    }
+
+    /** The fault one of a row's first items raises with that item's index, or null where none does. */
+    private Object[] rowFault(final Row row, final int rowIndex, final int items,
+                              final List<Expression> parsedExpressions, final OperatorContext context) {
+        final Long displacedOrdinal = RowOrdinal.begin(rowIndex);
+        try {
+            final Map<String, Object> rowAliasValues = beginRowAliases();
+            for (int i = 0; i < items; i++) {
+                final Object value;
+                try {
+                    value = cellValue(i, row, rowAliasValues, parsedExpressions, context);
+                } catch (final RuntimeException raised) {
+                    return new Object[] {raised, Integer.valueOf(i)};
+                }
+                if (aliasKeys[i] != null) {
+                    rowAliasValues.put(aliasKeys[i], value);
+                }
+            }
+            return null;
+        } finally {
+            RowOrdinal.end(displacedOrdinal);
+        }
+    }
+
+    /**
+     * The fault an item reports, operand by operand rather than row by row: a sum's first operand is computed over the
+     * batch before its second, so {@code column1::NUMBER(10,4) + column2::NUMBER(10,4)} over {@code VALUES (1,
+     * 7654321.4321), (1234567.1234, 1)} names 1234567.1234 (live-verified).
+     *
+     * @param expr   the item, or the operand looked into
+     * @param failed the fault it raised for row {@code from}
+     * @param item   the item's index
+     */
+    private RuntimeException firstFaultInOperands(final Expression expr, final RuntimeException failed, final int item,
+                                                  final List<Row> input, final int from, final int batchEnd,
+                                                  final List<Expression> parsedExpressions,
+                                                  final OperatorContext context) {
+        if (!(expr instanceof BinaryOperationExpression)
+                || !isArithmetic(((BinaryOperationExpression) expr).getOperator())) {
+            return failed;
+        }
+        final Expression[] operands = {((BinaryOperationExpression) expr).getLeft(),
+            ((BinaryOperationExpression) expr).getRight()};
+        for (final Expression operand : operands) {
+            for (int r = from; r < batchEnd; r++) {
+                if (rowFault(input.get(r), r, item, parsedExpressions, context) != null) {
+                    return failed;
+                }
+                final Long displacedOrdinal = RowOrdinal.begin(r);
+                final SourcePosition displaced = ExpressionSource.beginNested(originOf(item));
+                try {
+                    evaluateExpression(operand, input.get(r));
+                } catch (final RuntimeException raised) {
+                    if (!DeferredFault.deferrable(raised)) {
+                        return failed;
+                    }
+                    // The row that failed the whole item failed it in this operand: its fault stands as it was raised.
+                    return firstFaultInOperands(operand, r == from ? failed : raised, item, input, r, batchEnd,
+                        parsedExpressions, context);
+                } finally {
+                    ExpressionSource.end(displaced);
+                    RowOrdinal.end(displacedOrdinal);
+                }
+            }
+        }
+        return failed;
+    }
+
+    private static boolean isArithmetic(final BinaryOperator operator) {
+        return operator == BinaryOperator.ADD || operator == BinaryOperator.SUBTRACT
+            || operator == BinaryOperator.MULTIPLY || operator == BinaryOperator.DIVIDE;
     }
 
     /**
@@ -328,32 +554,19 @@ public class ProjectOperator implements Operator {
                                                    final OperatorContext context) {
         RuntimeException first = failed;
         int firstItem = item;
+        int firstRow = rowIndex;
         if (DeferredFault.deferrable(failed)) {
             final int batchEnd = Math.min(input.size(), (rowIndex / BATCH_ROWS + 1) * BATCH_ROWS);
             for (int r = rowIndex + 1; r < batchEnd && firstItem > 0; r++) {
-                final Row row = input.get(r);
-                final Long displacedOrdinal = RowOrdinal.begin(r);
-                try {
-                    final Map<String, Object> rowAliasValues = beginRowAliases();
-                    for (int i = 0; i < firstItem; i++) {
-                        final Object value;
-                        try {
-                            value = cellValue(i, row, rowAliasValues, parsedExpressions, context);
-                        } catch (final RuntimeException earlier) {
-                            if (DeferredFault.deferrable(earlier)) {
-                                first = earlier;
-                                firstItem = i;
-                            }
-                            break;
-                        }
-                        if (columnAliases != null && columnAliases.get(i) != null) {
-                            rowAliasValues.put(columnAliases.get(i).toUpperCase(Locale.ROOT), value);
-                        }
-                    }
-                } finally {
-                    RowOrdinal.end(displacedOrdinal);
+                final Object[] earlier = rowFault(input.get(r), r, firstItem, parsedExpressions, context);
+                if (earlier != null && DeferredFault.deferrable((RuntimeException) earlier[0])) {
+                    first = (RuntimeException) earlier[0];
+                    firstItem = ((Integer) earlier[1]).intValue();
+                    firstRow = r;
                 }
             }
+            first = firstFaultInOperands(parsedExpressions.get(firstItem), first, firstItem, input, firstRow, batchEnd,
+                parsedExpressions, context);
         }
         // Note which item this was on the way out, so a DML wrapping this query can
         // name the target column the projection was feeding — see ProjectionSlot.

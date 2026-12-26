@@ -25,6 +25,11 @@ public final class AlertExecution {
     private final String state;
     private final String errorMessage;
     private final String scheduledFrom;
+    private final String conditionQueryId;
+    private final String actionQueryId;
+    private final boolean autoSuspended;
+    /** The configuration string the alert held when the evaluation ran, or null. */
+    private String config;
 
     /**
      * @param scheduledTime when the evaluation was due
@@ -32,15 +37,60 @@ public final class AlertExecution {
      * @param state its outcome: {@code TRIGGERED}, {@code CONDITION_FALSE}, {@code CONDITION_FAILED} or
      *              {@code ACTION_FAILED}
      * @param errorMessage the failure's message, or null
-     * @param scheduledFrom what started it: {@code SCHEDULE} or {@code EXECUTE ALERT}
+     * @param scheduledFrom what started it: {@code SCHEDULE}, {@code EXECUTE ALERT} or {@code TRIGGER}
+     * @param conditionQueryId the query that evaluated the condition, or null when it has none
+     * @param actionQueryId the query that ran the action, or null when it has none
+     * @param autoSuspended whether the evaluation's failure suspended the alert
      */
     public AlertExecution(final Instant scheduledTime, final Instant completedTime, final String state,
-                          final String errorMessage, final String scheduledFrom) {
+                          final String errorMessage, final String scheduledFrom, final String conditionQueryId,
+                          final String actionQueryId, final boolean autoSuspended) {
         this.scheduledTime = scheduledTime;
         this.completedTime = completedTime;
         this.state = state;
         this.errorMessage = errorMessage;
         this.scheduledFrom = scheduledFrom;
+        this.conditionQueryId = conditionQueryId;
+        this.actionQueryId = actionQueryId;
+        this.autoSuspended = autoSuspended;
+    }
+
+    /** The evaluation as the one whose failure suspended the alert. */
+    public AlertExecution suspending() {
+        return new AlertExecution(scheduledTime, completedTime, state, errorMessage, scheduledFrom, conditionQueryId,
+            actionQueryId, true).configured(config);
+    }
+
+    /**
+     * Records the configuration string stored on the alert at the time of the evaluation, as ALERT_HISTORY's CONFIG
+     * tells it (documented).
+     *
+     * @param held the alert's configuration then, or null when it had none
+     * @return this evaluation
+     */
+    public AlertExecution configured(final String held) {
+        this.config = held;
+        return this;
+    }
+
+    /** The configuration string the alert held when the evaluation ran, or null. */
+    public String getConfig() {
+        return config;
+    }
+
+    /** The query that evaluated the condition, or null. */
+    public String getConditionQueryId() {
+        return conditionQueryId;
+    }
+
+    /** The query that ran the action, or null when none ran. */
+    public String getActionQueryId() {
+        return actionQueryId;
+    }
+
+    /** Whether the evaluation's failure suspended the alert. */
+    public boolean isAutoSuspended() {
+        return autoSuspended;
     }
 
     /** When the evaluation was due. */

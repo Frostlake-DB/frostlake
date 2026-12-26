@@ -16,6 +16,7 @@
 
 package dev.frostlake.session;
 
+import dev.frostlake.BoundedWait;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.storage.Row;
 
@@ -163,7 +164,7 @@ public class InternalSqlIsNoStatementTest {
                     public void run() {
                         inside.countDown();
                         try {
-                            release.await();
+                            BoundedWait.await(release);
                         } catch (final InterruptedException interrupted) {
                             Thread.currentThread().interrupt();
                         }
@@ -172,7 +173,7 @@ public class InternalSqlIsNoStatementTest {
             }
         });
         other.start();
-        inside.await();
+        BoundedWait.await(inside);
         try {
             assertFalse(engine.getExecutor().isUnrecorded());
             final long before = historyRows();
@@ -180,7 +181,7 @@ public class InternalSqlIsNoStatementTest {
             assertEquals(before + 2, historyRows(), "this thread's statements are still recorded");
         } finally {
             release.countDown();
-            other.join();
+            BoundedWait.join(other);
         }
     }
 }

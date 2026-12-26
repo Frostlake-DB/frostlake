@@ -28,9 +28,9 @@ public class IdentifierBindEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theTextTheVariableHolds() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE tp (k INT, v INT)");
-        answer(
+        engine.execute(
             "INSERT INTO tp VALUES (1, 10), (2, 20)");
         assertAnswer(
             "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 58 : SQL compilation "

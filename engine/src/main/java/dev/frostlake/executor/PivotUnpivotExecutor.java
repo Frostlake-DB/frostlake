@@ -25,6 +25,7 @@ import dev.frostlake.executor.expressions.RowExpression;
 import dev.frostlake.executor.expressions.SourcePosition;
 import dev.frostlake.executor.expressions.ValueCaster;
 import dev.frostlake.executor.operators.Operator;
+import dev.frostlake.executor.operators.OperatorContext;
 import dev.frostlake.executor.operators.StageOperator;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.TableColumn;
@@ -105,7 +106,7 @@ final class PivotUnpivotExecutor {
                 shown.getCharPositionInLine(), pivotColumn));
         }
         PivotAggregateCall.requireArity(pivotCtx, table, executor.getFunctionRegistry(),
-            PivotRewrite.relation((FrostlakeParser.TableReferenceContext) pivotCtx.getParent()), aggColumn,
+            PivotRewrite.relation(PivotChain.item(pivotCtx)), aggColumn,
             pivotColumn);
         final String aggregateAlias = pivotCtx.pivotAggregateAlias == null ? null
             : ParseTreeText.getIdentifier(pivotCtx.pivotAggregateAlias);
@@ -218,7 +219,7 @@ final class PivotUnpivotExecutor {
         final DataType defaultType = pivotCtx.DEFAULT() != null ? constantType(pivotCtx.expression()) : null;
         // Get all non-pivot/non-agg columns for grouping
         final List<Integer> groupByColIndices = new ArrayList<>();
-        for (int i = 0; i < table.getColumns().size(); i++) {
+        for (int i = 0; i < table.columnCount(); i++) {
             if (i != aggColIndex && i != pivotColIndex) {
                 groupByColIndices.add(i);
             }
@@ -228,7 +229,7 @@ final class PivotUnpivotExecutor {
         final boolean declared = table.residentSource() != null;
         final List<ResultSetColumn> resultColumns = new ArrayList<>();
         for (final int idx : groupByColIndices) {
-            final TableColumn col = table.getColumns().get(idx);
+            final TableColumn col = table.columnsView().get(idx);
             resultColumns.add(withPolicy(new ResultSetColumn(col.getName(), col.getDataType(), null,
                 declared || col.isStaticallyTyped() ? col.getDataType() : null), col.getProjectionPolicyName()));
         }
@@ -236,8 +237,8 @@ final class PivotUnpivotExecutor {
         // the aggregate only counts them (live-verified: MAX(ssn) is refused by the pivoted columns, COUNT(ssn) is
         // not).
         final String pivotedPolicy = aggColIndex < 0 || COUNTING.contains(aggFuncName.toUpperCase(Locale.ROOT)) ? null
-            : table.getColumns().get(aggColIndex).getProjectionPolicyName();
-        final DataType aggregated = aggColIndex >= 0 ? table.getColumns().get(aggColIndex).getDataType() : null;
+            : table.columnsView().get(aggColIndex).getProjectionPolicyName();
+        final DataType aggregated = aggColIndex >= 0 ? table.columnsView().get(aggColIndex).getDataType() : null;
         requireAggregable(aggFuncName, aggregated);
         final DataType aggregateType = pivotColumnType(aggFuncName, aggregated, aggregateText, table,
             inList.pivotValueList() != null);
@@ -245,7 +246,7 @@ final class PivotUnpivotExecutor {
         // A default that widens the columns' type widens every cell's value to it.
         final boolean widened = pivotedType != aggregateType;
         final boolean aggregatedKnown = aggColIndex < 0 || declared
-            || table.getColumns().get(aggColIndex).isStaticallyTyped();
+            || table.columnsView().get(aggColIndex).isStaticallyTyped();
         boolean rowValued = false;
         for (final PivotValue pivotValue : pivotValues) {
             resultColumns.add(withPolicy(new ResultSetColumn(pivotValue.name(aggregateAlias), pivotedType, null,
@@ -355,9 +356,10 @@ final class PivotUnpivotExecutor {
                             }
                             aggResult = cellDefault[0];
                         }
+                        QueryMemory.chargeAggregate(aggResult, cellRows);
                         rowValues.add(aggResult);
                     }
-                    resultRows.add(new Row(rowValues));
+                    resultRows.add(QueryMemory.charge(new Row(rowValues), null));
                 }
                 return resultRows;
             }
@@ -391,12 +393,19 @@ final class PivotUnpivotExecutor {
         }
         // Get column indices for unpivot columns
         final List<Integer> unpivotColIndices = new ArrayList<>();
-        for (final String colName : unpivotColumns) {
-            unpivotColIndices.add(table.getColumnIndex(colName));
+        for (int i = 0; i < unpivotColumns.size(); i++) {
+            if (!table.hasColumn(unpivotColumns.get(i))) {
+                // Placed at the name as the list writes it (live-verified).
+                final Token written = unpivotCtx.unpivotColumnList().unpivotColumn(i).getStart();
+                final SourcePosition at = ExpressionSource.place(written.getLine(), written.getCharPositionInLine());
+                throw new RuntimeException(SqlCompilationError.invalidIdentifier(at.getLine(),
+                    at.getCharPositionInLine(), unpivotColumns.get(i)));
+            }
+            unpivotColIndices.add(table.getColumnIndex(unpivotColumns.get(i)));
         }
         // Get indices of columns to preserve
         final List<Integer> preserveColIndices = new ArrayList<>();
-        for (int i = 0; i < table.getColumns().size(); i++) {
+        for (int i = 0; i < table.columnCount(); i++) {
             if (!unpivotColIndices.contains(i)) {
                 preserveColIndices.add(i);
             }
@@ -408,11 +417,11 @@ final class PivotUnpivotExecutor {
         final boolean declared = table.residentSource() != null;
         boolean unpivotedKnown = true;
         for (final int idx : unpivotColIndices) {
-            final TableColumn col = table.getColumns().get(idx);
+            final TableColumn col = table.columnsView().get(idx);
             unpivotedKnown &= declared || col.isStaticallyTyped();
         }
         for (final int idx : preserveColIndices) {
-            final TableColumn col = table.getColumns().get(idx);
+            final TableColumn col = table.columnsView().get(idx);
             resultColumns.add(withPolicy(new ResultSetColumn(col.getName(), col.getDataType(), null,
                 declared || col.isStaticallyTyped() ? col.getDataType() : null), col.getProjectionPolicyName()));
         }
@@ -424,7 +433,7 @@ final class PivotUnpivotExecutor {
         String valuePolicy = null;
         for (final int idx : unpivotColIndices) {
             if (valuePolicy == null) {
-                valuePolicy = table.getColumns().get(idx).getProjectionPolicyName();
+                valuePolicy = table.columnsView().get(idx).getProjectionPolicyName();
             }
         }
         resultColumns.add(withPolicy(new ResultSetColumn(valueColumn, valueType, null,
@@ -456,13 +465,68 @@ final class PivotUnpivotExecutor {
                         rowValues.add(unpivotNames.get(i));
                         // Add column value
                         rowValues.add(value);
-                        resultRows.add(new Row(rowValues));
+                        resultRows.add(QueryMemory.charge(new Row(rowValues), row));
                     }
                 }
                 return resultRows;
             }
         };
         return new PlannedRelation(stage, shape, null);
+    }
+
+    /**
+     * The stage of every PIVOT and UNPIVOT a FROM item is written with, and the relation the last one answers. Each
+     * step reads what the one before it made under the names that one gave: the column list of an alias renames the
+     * last step's columns alone, so {@code PIVOT (…) q (c, one, two) UNPIVOT (v FOR n IN (one, two))} is refused at
+     * {@code one} (live-verified).
+     *
+     * @param table        the item's relation
+     * @param ref          the item
+     * @param rows         the relation's rows, needed where a PIVOT reads its values off them, else null
+     * @param relationName the name the relation takes
+     * @return the stage and its shape
+     */
+    PlannedRelation planChain(final Table table, final FrostlakeParser.TableReferenceContext ref, final List<Row> rows,
+                              final String relationName) {
+        final List<ParserRuleContext> clauses = PivotChain.clauses(ref);
+        PlannedRelation made = null;
+        for (int i = 0; i < clauses.size(); i++) {
+            final Table read = made == null ? table : made.table;
+            final FrostlakeParser.PivotAliasContext alias = i < clauses.size() - 1 ? null
+                : PivotChain.aliasAfter(ref, i);
+            final List<String> names = alias == null ? null : executor.columnAliasList(alias.identifierList());
+            final PlannedRelation step;
+            if (clauses.get(i) instanceof FrostlakeParser.PivotClauseContext) {
+                final List<Row> rowsForAny = !PivotChain.readsValuesFromRows(clauses.get(i)) ? null
+                    : made == null ? rows : made.stage.execute(rows, contextOf(table));
+                step = planPivot(read, (FrostlakeParser.PivotClauseContext) clauses.get(i), rowsForAny, names,
+                    relationName);
+            } else {
+                step = planUnpivot(read, (FrostlakeParser.UnpivotClauseContext) clauses.get(i), names, relationName);
+            }
+            made = made == null ? step : following(made, step);
+        }
+        return made;
+    }
+
+    private OperatorContext contextOf(final Table table) {
+        return OperatorContext.builder().table(table).functionRegistry(executor.getFunctionRegistry())
+            .queryExecutor(executor).build();
+    }
+
+    /** One stage running a step over the rows of the steps before it, and the relation the step answers. */
+    private static PlannedRelation following(final PlannedRelation before, final PlannedRelation step) {
+        return new PlannedRelation(new Operator() {
+            @Override
+            public List<Row> execute(final List<Row> rows, final OperatorContext context) {
+                return step.stage.execute(before.stage.execute(rows, context), context);
+            }
+
+            @Override
+            public String getDescription() {
+                return before.stage.getDescription() + " -> " + step.stage.getDescription();
+            }
+        }, step.table, null);
     }
 
     /**
@@ -503,9 +567,9 @@ final class PivotUnpivotExecutor {
     private static DataType unpivotedType(final Table table, final List<Integer> indices) {
         final List<Integer> inColumnOrder = new ArrayList<>(indices);
         Collections.sort(inColumnOrder);
-        DataType shared = table.getColumns().get(inColumnOrder.get(0)).getDataType();
+        DataType shared = table.columnsView().get(inColumnOrder.get(0)).getDataType();
         for (int i = 1; i < inColumnOrder.size(); i++) {
-            final TableColumn column = table.getColumns().get(inColumnOrder.get(i));
+            final TableColumn column = table.columnsView().get(inColumnOrder.get(i));
             final DataType type = column.getDataType();
             if (shared instanceof StringType && type instanceof StringType) {
                 if (((StringType) type).getMaxLength() > ((StringType) shared).getMaxLength()) {

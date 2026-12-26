@@ -43,14 +43,15 @@ public class ToDouble extends BuiltInFunction {
 
     @Override
     public Object evaluate(final List<Object> args) {
-        if (args.get(0) == null) return null;
+        // A NULL format answers NULL as a NULL value does, the bare NULL literal being refused at compile time.
+        if (anyNull(args)) return null;
         if (args.get(0) instanceof Number) return ((Number) args.get(0)).doubleValue();
         // A VARIANT reads through its member, and anything that is no number fails its cast to REAL.
         if (args.get(0) instanceof VariantValue) {
             final Number member = VariantNumbers.numberOf((VariantValue) args.get(0), VariantNumbers.REAL);
             return member == null ? null : Double.valueOf(member.doubleValue());
         }
-        if (args.size() > 1 && args.get(1) != null) {
+        if (args.size() > 1) {
             return formatted(args.get(0).toString(), args.get(1).toString(), NumericFormatModel.REAL);
         }
         return textValue(args.get(0).toString());

@@ -29,11 +29,11 @@ public class TextConditionalNumberEchoTest extends MeasuredCellsTestSupport {
 
     @Test
     public void aProductASumAndAQuotient() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
-        answer(
+        engine.execute(
             "INSERT INTO t VALUES (1, 2), (3, 4)");
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TAG tg2");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 1 to function LAST_QUERY_ID needs to be constant, found "
@@ -226,7 +226,9 @@ public class TextConditionalNumberEchoTest extends MeasuredCellsTestSupport {
                 + "'CAST(CAST(TO_NUMBER(IFF(CAST(TRUE AS BOOLEAN), 'abc', '2'), 18, 5) AS NUMBER(19,5)) AS NUMBER(18,"
                 + "0))'",
             "SELECT LAST_QUERY_ID(IFF(TRUE, 'abc', '2') * 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 1 to function LAST_QUERY_ID needs to be constant, found "
+                + "'(TO_NUMBER(IFF(CAST(TRUE AS BOOLEAN), '1.50', SYSTEM$NULL_TO_TEXT(null)), 18, 1)) * 1'",
             "SELECT LAST_QUERY_ID(IFF(TRUE, '1.50', NULL) * 1)");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 1 to function LAST_QUERY_ID needs to be constant, found "
@@ -249,15 +251,21 @@ public class TextConditionalNumberEchoTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | argument 1 to function LAST_QUERY_ID needs to be constant, found "
                 + "'CAST(CAST(0 AS NUMBER(19,1)) AS NUMBER(18,0))'",
             "SELECT LAST_QUERY_ID(IFF(TRUE, '1.50', '2') * 0)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 1 to function LAST_QUERY_ID needs to be constant, found "
+                + "'(TO_NUMBER(CASE_FLATTENED(CAST(TRUE AS BOOLEAN), '1.50', SYSTEM$NULL_TO_TEXT(null)), 18, 1)) * 1'",
             "SELECT LAST_QUERY_ID(CASE WHEN TRUE THEN '1.50' END * 1)");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 1 to function LAST_QUERY_ID needs to be constant, found "
                 + "'(CASE_FLATTENED(CAST(TRUE AS BOOLEAN), 1, 2)) + 1'",
             "SELECT LAST_QUERY_ID(CASE WHEN TRUE THEN 1 ELSE 2 END + 1)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'CASE_FLATTENED(CAST(TRUE AS BOOLEAN), 'a', 'b')'",
             "SELECT GETVARIABLE(CASE WHEN TRUE THEN 'a' ELSE 'b' END)");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | argument 0 to function GETVARIABLE needs to be constant, found "
+                + "'IFF(CAST(TRUE AS BOOLEAN), 'a', 'b')'",
             "SELECT GETVARIABLE(IFF(TRUE, 'a', 'b'))");
         assertAnswer(
             "REFUSED SQL compilation error: | argument 1 to function LAST_QUERY_ID needs to be constant, found "

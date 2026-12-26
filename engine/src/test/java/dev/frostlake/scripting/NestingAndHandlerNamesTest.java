@@ -82,9 +82,9 @@ public class NestingAndHandlerNamesTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: error line 1 at position 31 | invalid identifier 'NO_SUCH_EXC'",
                 "BEGIN RETURN 1; EXCEPTION WHEN no_such_exc OR statement_error THEN RETURN 2; END;");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS dh()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jrec(FLOAT)");
         }
     }
@@ -108,9 +108,9 @@ public class NestingAndHandlerNamesTest extends MeasuredCellsTestSupport {
                 "bottom",
                 "CALL jrec(30)");
         } finally {
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS dh()");
-            answer(
+            engine.execute(
                 "DROP PROCEDURE IF EXISTS jrec(FLOAT)");
         }
     }

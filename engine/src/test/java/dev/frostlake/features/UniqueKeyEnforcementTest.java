@@ -70,23 +70,23 @@ public class UniqueKeyEnforcementTest {
     public void enabledRejectsDuplicateAcrossStatements() {
         newEngine(true);
         engine.execute("INSERT INTO t VALUES (1, 'a@x')");
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Duplicate unique key on column 'EMAIL': a@x", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO t VALUES (2, 'a@x')");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void enabledRejectsDuplicateWithinOneStatement() {
         newEngine(true);
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Duplicate unique key on column 'EMAIL': a@x", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("INSERT INTO t VALUES (1, 'a@x'), (2, 'a@x')");
             }
-        });
+        }).getMessage());
     }
 
     @Test

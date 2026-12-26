@@ -73,6 +73,17 @@ public final class SessionDirectory {
     }
 
     /**
+     * The session of that number, when the engine serves one that has not ended.
+     *
+     * @param sessionNumber the session's number
+     * @return the session, or null
+     */
+    public AbortableSession find(final long sessionNumber) {
+        final SessionReference entry = sessions.get(Long.valueOf(sessionNumber));
+        return entry == null ? null : entry.get();
+    }
+
+    /**
      * Mark the session of that number aborted, when the engine serves one.
      *
      * @param sessionNumber the number given to SYSTEM$ABORT_SESSION

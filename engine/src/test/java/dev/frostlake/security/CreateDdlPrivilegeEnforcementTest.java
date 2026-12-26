@@ -23,6 +23,7 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
+import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
 /**
@@ -71,68 +72,68 @@ public class CreateDdlPrivilegeEnforcementTest {
     @Test
     public void nonOwnerCannotCreateView() {
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'PUBLIC'. Your primary role APP_ROLE must have CREATE VIEW granted on SCHEMA DB.PUBLIC.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE VIEW v AS SELECT 1 AS x");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void nonOwnerCannotCreateStream() {
         engine.execute("CREATE TABLE base (id INTEGER)"); // as SYSTEM
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL compilation error:\nSchema 'DB.PUBLIC' does not exist or not authorized. Your primary role APP_ROLE or one of your secondary roles must have USAGE or any other privilege granted on SCHEMA DB.PUBLIC.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE STREAM strm ON TABLE base");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void nonOwnerCannotCreateSequence() {
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'PUBLIC'. Your primary role APP_ROLE must have CREATE SEQUENCE granted on SCHEMA DB.PUBLIC.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE SEQUENCE seq START = 1 INCREMENT = 1");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void nonOwnerCannotCreateFunction() {
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'PUBLIC'. Your primary role APP_ROLE must have CREATE FUNCTION granted on SCHEMA DB.PUBLIC.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE FUNCTION f(x INTEGER) RETURNS INTEGER AS 'x + 1'");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void nonOwnerCannotCreateTag() {
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'PUBLIC'. Your primary role APP_ROLE must have CREATE TAG granted on SCHEMA DB.PUBLIC.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE TAG cost_center");
             }
-        });
+        }).getMessage());
     }
 
     @Test
     public void nonOwnerCannotCreateSchema() {
         asAppRole();
-        assertThrows(SecurityException.class, new Executable() {
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on database 'DB'. Your primary role APP_ROLE must have CREATE SCHEMA granted on DATABASE DB.", assertThrows(SecurityException.class, new Executable() {
             @Override
             public void execute() {
                 engine.execute("CREATE SCHEMA sch1");
             }
-        });
+        }).getMessage());
     }
 
     // ── Ownership / admin authorizes CREATE ──────────────────────────────────────────────────────

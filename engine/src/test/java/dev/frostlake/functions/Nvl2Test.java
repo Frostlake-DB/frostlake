@@ -51,4 +51,20 @@ public class Nvl2Test extends BaseDatabaseTest {
     public void thirdMayBeNull() {
         assertNull(scalar("SELECT NVL2(NULL, 'a', NULL)"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo, and a text beside a number must read as one. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [NVL2(1, 2)], expected 3, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT NVL2(1, 2)"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [NVL2(1, 2, 3, 4)] expected 3, got 4",
+            StatementAnswers.refusalOf(engine, "SELECT NVL2(1, 2, 3, 4)"));
+        assertEquals(
+            "Numeric value 'a' is not recognized",
+            StatementAnswers.refusalOf(engine, "SELECT NVL2(1, 'a', 2)"));
+    }
 }

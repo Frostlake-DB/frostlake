@@ -146,7 +146,7 @@ final class DuplicateBlindReading {
         }
         final List<String> keys = new ArrayList<>();
         final FrostlakeParser.GroupByClauseContext groupBy = block.groupByClause();
-        boolean positional = groupBy.ALL() != null;
+        final List<FrostlakeParser.SelectItemContext> items = block.selectList().selectItem();
         for (final FrostlakeParser.GroupByElementContext element : groupBy.groupByElement()) {
             final List<FrostlakeParser.BooleanExprContext> written = new ArrayList<>();
             if (element.GROUPING() != null) {
@@ -166,18 +166,27 @@ final class DuplicateBlindReading {
                     keys.add(((ColumnReferenceExpression) parsedKey).getColumnName().toUpperCase(Locale.ROOT));
                 } else if (parsedKey instanceof LiteralExpression
                         && ((LiteralExpression) parsedKey).getType() == LiteralType.INTEGER) {
-                    positional = true;
+                    // A position groups by the item there and by no other: SELECT x, y … GROUP BY 1 leaves y ungrouped.
+                    final int place = ((Number) ((LiteralExpression) parsedKey).getValue()).intValue();
+                    final Expression item = place < 1 || place > items.size()
+                            || !(items.get(place - 1) instanceof FrostlakeParser.ExprItemContext) ? null
+                        : parsed(((FrostlakeParser.ExprItemContext) items.get(place - 1)).booleanExpr());
+                    if (item instanceof ColumnReferenceExpression) {
+                        keys.add(((ColumnReferenceExpression) item).getColumnName().toUpperCase(Locale.ROOT));
+                    } else if (!(item instanceof LiteralExpression)) {
+                        return null;
+                    }
                 } else {
                     return null;
                 }
             }
         }
-        for (final FrostlakeParser.SelectItemContext item : block.selectList().selectItem()) {
+        for (final FrostlakeParser.SelectItemContext item : items) {
             final Expression expression = item instanceof FrostlakeParser.ExprItemContext
                 ? parsed(((FrostlakeParser.ExprItemContext) item).booleanExpr()) : null;
             if (expression instanceof ColumnReferenceExpression) {
                 final String name = ((ColumnReferenceExpression) expression).getColumnName().toUpperCase(Locale.ROOT);
-                if (!positional && !keys.contains(name)) {
+                if (groupBy.ALL() == null && !keys.contains(name)) {
                     return null;
                 }
             } else if (!(expression instanceof LiteralExpression)) {

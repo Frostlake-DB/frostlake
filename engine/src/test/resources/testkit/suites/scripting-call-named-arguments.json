@@ -29,7 +29,7 @@
     ]},
     {"name": "an-unknown-argument-name-is-rejected", "steps": [
       {"sql": "CREATE OR REPLACE PROCEDURE p_ab(a INT, b INT) RETURNS INT LANGUAGE SQL AS $$ BEGIN RETURN :a * 10 + :b; END $$"},
-      {"sql": "CALL p_ab(a => 1, nope => 2)", "expect": {"error": {}}}
+      {"sql": "CALL p_ab(a => 1, nope => 2)", "expect": {"error": {"messageContains": "named arguments [A, NOPE] do not match any signature for function P_AB"}}}
     ]}
   ]
 }

@@ -39,6 +39,11 @@ public final class WhereAliasValues {
     /** The values kept for select items by their place in the select list, for an item with no alias. */
     private final Map<Row, Map<Integer, Object>> byItem = new IdentityHashMap<>();
 
+    /** Whether no value of any row is kept. */
+    public boolean isEmpty() {
+        return byRow.isEmpty() && byItem.isEmpty();
+    }
+
     /** Drops every value kept, before the plan filters its rows again. */
     public void clear() {
         byRow.clear();

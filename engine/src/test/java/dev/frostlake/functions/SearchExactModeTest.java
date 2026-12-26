@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
  * must stand in the data, case apart, with no token running on before it or after it. A query's leading or
  * trailing delimiter has to be there too, a token is no part of a longer one, an empty query finds a text
  * with no token, and nothing is found across two columns. Under the NO_OP_ANALYZER the two must be equal; the
- * UNICODE_ANALYZER does not take the mode. A data literal written in capitals is run unasserted: the account
+ * UNICODE_ANALYZER does not take the mode. A data literal written in capitals must only be answered: the account
  * answers it otherwise than the same text in a column (live-verified).
  */
 public class SearchExactModeTest extends MeasuredCellsTestSupport {
@@ -77,7 +77,7 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "true",
             "SELECT SEARCH('a b', 'A B', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A B', 'a b', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "false",
@@ -218,9 +218,13 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "false",
             "SELECT SEARCH('a b', 'A B', ANALYZER => 'NO_OP_ANALYZER', SEARCH_MODE => 'EXACT')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Search mode 'EXACT' is not supported with the 'UNICODE_ANALYZER' "
+                + "analyzer.",
             "SELECT SEARCH('a, b', 'a, b', ANALYZER => 'UNICODE_ANALYZER', SEARCH_MODE => 'EXACT')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Search mode 'EXACT' is not supported with the 'UNICODE_ANALYZER' "
+                + "analyzer.",
             "SELECT SEARCH('a, b', 'a b', ANALYZER => 'UNICODE_ANALYZER', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "REFUSED SQL compilation error: | Object 'Analyzer type 'ENTITY_ANALYZER'' does not exist or not "
@@ -281,25 +285,25 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void caseAndWhereAMatchMayStartAndEnd() {
-        answer(
+        engine.execute(
             "SELECT SEARCH('A B', 'A B', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A B', 'A', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A B', 'a', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A B', 'B', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('a B', 'a b', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A b', 'a b', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A B', 'a B', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('Ab Cd', 'ab cd', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('Ab Cd', 'Ab Cd', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('Ab Cd', 'AB CD', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "true",
@@ -307,12 +311,12 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "true",
             "SELECT SEARCH('ab cd', 'Ab Cd', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A', 'a', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "true",
             "SELECT SEARCH('a', 'A', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A', 'A', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "true",
@@ -401,7 +405,7 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "false",
             "SELECT SEARCH('a_b c', '_b c', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('\u00c9 b', '\u00e9', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "true",
@@ -410,9 +414,9 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
 
     @Test
     public void overAColumn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE ts (c VARCHAR)");
-        answer(
+        engine.execute(
             "INSERT INTO ts VALUES ('A B'), ('a b'), ('Why, how now, Ajax! wherefore')");
         assertAnswer(
             "A B ;; a b",
@@ -460,8 +464,7 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "2",
             "SELECT COUNT(*) FROM ts WHERE SEARCH((c), 'a b', SEARCH_MODE => 'EXACT')");
-        answer(
-            "SELECT COUNT(*) FROM ts WHERE SEARCH(*, 'a b', SEARCH_MODE => 'EXACT')");
+        assertEngineAnswer("2", "SELECT COUNT(*) FROM ts WHERE SEARCH(*, 'a b', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "1",
             "SELECT COUNT(*) FROM ts WHERE SEARCH(c, 'A B', ANALYZER => 'NO_OP_ANALYZER', SEARCH_MODE => 'EXACT')");
@@ -481,16 +484,22 @@ public class SearchExactModeTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "true",
             "SELECT SEARCH('a b', 'a b', ANALYZER => 'DEFAULT_ANALYZER', SEARCH_MODE => 'EXACT')");
-        answer(
+        engine.execute(
             "SELECT SEARCH('A B', 'a b', ANALYZER => 'DEFAULT_ANALYZER', SEARCH_MODE => 'EXACT')");
         assertAnswer(
             "true",
             "SELECT SEARCH('a b', 'a b', ANALYZER => 'default_analyzer', SEARCH_MODE => 'EXACT')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: error line 1 at position 7: Expected non-empty set of columns supporting "
+                + "full-text search.",
             "SELECT SEARCH(12, '12', SEARCH_MODE => 'EXACT')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Search mode 'EXACT' is not supported with the 'UNICODE_ANALYZER' "
+                + "analyzer.",
             "SELECT SEARCH('a b', 'a b', SEARCH_MODE => 'EXACT', ANALYZER => 'UNICODE_ANALYZER')");
-        answer(
+        assertEngineAnswer(
+            "REFUSED SQL compilation error: | Search mode 'EXACT' is not supported with the 'UNICODE_ANALYZER' "
+                + "analyzer.",
             "SELECT SEARCH('a b', 'a b', ANALYZER => 'unicode_analyzer', SEARCH_MODE => 'exact')");
     }
 }

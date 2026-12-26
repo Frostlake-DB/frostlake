@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import dev.frostlake.EngineThreadLocal;
 import dev.frostlake.executor.expressions.AggregateOuterRow;
 import dev.frostlake.executor.expressions.AstPrinterVisitor;
 import dev.frostlake.executor.expressions.CollatedKey;
@@ -37,6 +38,7 @@ import dev.frostlake.executor.operators.GroupByOperator;
 import dev.frostlake.executor.operators.OperatorContext;
 import dev.frostlake.executor.operators.PipelineStage;
 import dev.frostlake.executor.operators.RowExpressionEvaluator;
+import dev.frostlake.executor.operators.SmallGroupFold;
 import dev.frostlake.executor.operators.StageOperator;
 import dev.frostlake.executor.operators.WhereAliasValues;
 import dev.frostlake.executor.udf.UserAggregateFunction;
@@ -46,6 +48,7 @@ import dev.frostlake.functions.aggregate.AggregateNumerics;
 import dev.frostlake.functions.aggregate.ApproxPercentileAccumulator;
 import dev.frostlake.functions.aggregate.ApproximateAwareAccumulator;
 import dev.frostlake.functions.aggregate.CoercedNumericArgumentAccumulator;
+import dev.frostlake.functions.aggregate.ConstantArgumentTexts;
 import dev.frostlake.functions.aggregate.ConstantArgumentsAccumulator;
 import dev.frostlake.functions.aggregate.CorrAccumulator;
 import dev.frostlake.functions.aggregate.CovarAccumulator;
@@ -55,6 +58,7 @@ import dev.frostlake.functions.aggregate.DeclaredArgumentAccumulator;
 import dev.frostlake.functions.aggregate.ListAggAccumulator;
 import dev.frostlake.functions.aggregate.MaxByMinByAccumulator;
 import dev.frostlake.functions.aggregate.MedianAccumulator;
+import dev.frostlake.functions.aggregate.NumericAggregateInput;
 import dev.frostlake.functions.aggregate.ObjectAggAccumulator;
 import dev.frostlake.functions.aggregate.PairStatisticAccumulator;
 import dev.frostlake.functions.aggregate.PinnedArgument;
@@ -67,10 +71,10 @@ import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.KeyContexts;
 import dev.frostlake.storage.Row;
 import dev.frostlake.types.DataType;
-import dev.frostlake.types.DecimalText;
 import dev.frostlake.types.NumericType;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.VariantType;
+import dev.frostlake.values.ApproximateText;
 import dev.frostlake.values.FloatOriginNode;
 import dev.frostlake.values.ValueRange;
 import dev.frostlake.values.VariantJsonNulls;
@@ -476,6 +480,7 @@ final class GroupByAggregateEvaluator {
      *
      * @param whereAliasValues the values the WHERE computes for the aliases it reads, which a key naming one reads
      *                         (see GroupByOperator.readWhereAliasValues); null where the items are computed again
+     * @param floors           the aggregation policies the query is under, which fold its small groups
      */
     PipelineStage planGroupBy(final Table table,
                               final FrostlakeParser.SelectClauseContext ctx,
@@ -483,7 +488,8 @@ final class GroupByAggregateEvaluator {
                               final List<Table> allTables,
                               final List<List<Row>> groupRowsSink,
                               final Map<String, Object> outerRow,
-                              final WhereAliasValues whereAliasValues) {
+                              final WhereAliasValues whereAliasValues,
+                              final GroupFloors floors) {
         validateSelectItemArguments(ctx, table, aliasToTable, allTables);
         validateGroupKeyScope(ctx, table, aliasToTable, allTables);
 
@@ -559,6 +565,10 @@ final class GroupByAggregateEvaluator {
             final AggregateEvaluator aggEval = new AggregateEvaluator() {
                 @Override
                 public Object evaluate(final int index, final List<Row> groupRows) {
+                    if (groupRows instanceof SuperGroupRows) {
+                        return evaluateRemainderItem(allItemByIndex.get(index), allStarColumnByIndex.get(index),
+                            (SuperGroupRows) groupRows, table, aliasToTable, fAllTables, allLateralAliases);
+                    }
                     // A star-expanded column is grouped under GROUP BY ALL, hence constant within its
                     // group: read it off the group's first row.
                     final String starColumn = allStarColumnByIndex.get(index);
@@ -578,6 +588,7 @@ final class GroupByAggregateEvaluator {
             allGroupByOp.collateKeys(keyCollations(groupKeys, colEvalEv));
             allGroupByOp.bindKeyItems(allKeyItems);
             allGroupByOp.readWhereAliasValues(whereAliasValues, keyAliases(allKeyItems, allAliasNames));
+            allGroupByOp.foldSmallGroups(smallGroupFold(floors, table, groupKeys, null));
             allGroupByOp.captureGroupRows(groupRowsSink);
             allGroupByOp.captureLateralAliases(allAliasNames, allLateralAliases);
             allGroupByOp.seedOuterBindings(outerRow);
@@ -674,7 +685,7 @@ final class GroupByAggregateEvaluator {
                 protected List<Row> apply(final List<Row> input) {
                     return applySuperGroupBy(input, table, ctx, aliasToTable, allTables, resolvedSets, resolvedSetItems,
                         selectExpressions, aliasNames, itemByIndex, starColumnByIndex, groupRowsSink, outerRow,
-                        whereAliasValues);
+                        whereAliasValues, floors);
                 }
             }, null);
         }
@@ -764,6 +775,10 @@ final class GroupByAggregateEvaluator {
                     return Long.valueOf(computeGroupingMask(SelectItemAccessors.getItemValueExpr(item),
                         new HashSet<>(groupKeyForms)));
                 }
+                if (groupRows instanceof SuperGroupRows) {
+                    return evaluateRemainderItem(item, null, (SuperGroupRows) groupRows, table, aliasToTable,
+                        allTables, lateralAliases);
+                }
                 if (SelectItemAccessors.isExprItem(item)) {
                     if (!aggPlanResolved[index]) {
                         aggPlans[index] = resolveAggregatePlan(SelectItemAccessors.getItemValueExpr(item), table, allTables);
@@ -792,15 +807,8 @@ final class GroupByAggregateEvaluator {
         groupByOp.collateKeys(keyCollations(groupByExpressions, groupKeyEval));
         groupByOp.bindKeyItems(keyItems);
         groupByOp.readWhereAliasValues(whereAliasValues, keyAliases(keyItems, aliasNames));
-        // An aggregation policy on the source table folds its small groups away.
-        final int minGroupSize = executor.minimumGroupSize(table);
-        if (minGroupSize > 0) {
-            final List<String> columnNames = new ArrayList<>();
-            for (final TableColumn column : table.getColumns()) {
-                columnNames.add(column.getName().toUpperCase(Locale.ROOT));
-            }
-            groupByOp.foldSmallGroups(minGroupSize, table.getAggregationEntityKey(), columnNames);
-        }
+        // The aggregation policies the select is under fold its small groups away.
+        groupByOp.foldSmallGroups(smallGroupFold(floors, table, groupByExpressions, null));
         groupByOp.captureGroupRows(groupRowsSink);
         groupByOp.captureLateralAliases(aliasNames, lateralAliases);
         groupByOp.seedOuterBindings(outerRow);
@@ -817,7 +825,7 @@ final class GroupByAggregateEvaluator {
         if (ctx.groupByClause() == null) {
             return rows;
         }
-        return planGroupBy(table, ctx, aliasToTable, allTables, groupRowsSink, outerRow, null).run(rows);
+        return planGroupBy(table, ctx, aliasToTable, allTables, groupRowsSink, outerRow, null, GroupFloors.NONE).run(rows);
     }
 
     // ── ROLLUP / CUBE / GROUPING SETS helpers ────────────────────────────────
@@ -961,7 +969,7 @@ final class GroupByAggregateEvaluator {
      * @param rules  the collation they fold under
      * @return the folded values
      */
-    private static List<Object> collatedDistinctValues(final List<Object> values, final CollationSpec rules) {
+    static List<Object> collatedDistinctValues(final List<Object> values, final CollationSpec rules) {
         final Map<Object, Object> folded = new LinkedHashMap<>();
         for (final Object value : values) {
             if (value == null) {
@@ -991,7 +999,7 @@ final class GroupByAggregateEvaluator {
         if (rules != null && left instanceof String && right instanceof String) {
             return rules.compare((String) left, (String) right);
         }
-        return ValueComparisons.compareForExtreme(left, right);
+        return ValueComparisons.compareForRowExtreme(left, right);
     }
 
     /** A DISTINCT key under a collation: values equal by its rules share one key. */
@@ -1033,7 +1041,8 @@ final class GroupByAggregateEvaluator {
                                          final List<String> starColumnByIndex,
                                          final List<List<Row>> groupRowsSink,
                                          final Map<String, Object> outerRow,
-                                         final WhereAliasValues whereAliasValues) {
+                                         final WhereAliasValues whereAliasValues,
+                                         final GroupFloors floors) {
         // All dimension columns across all grouping sets (for NULL-out logic)
         final Set<String> allDimCols = new LinkedHashSet<>();
         for (final List<String> set : allGroupingSets) allDimCols.addAll(set);
@@ -1075,6 +1084,10 @@ final class GroupByAggregateEvaluator {
             final AggregateEvaluator aggregateEvaluator = new AggregateEvaluator() {
                 @Override
                 public Object evaluate(final int index, final List<Row> groupRows) {
+                    if (groupRows instanceof SuperGroupRows) {
+                        return evaluateRemainderItem(itemByIndex.get(index), starColumnByIndex.get(index),
+                            (SuperGroupRows) groupRows, table, aliasToTable, allTables, lateralAliases);
+                    }
                     // A star-expanded column is grouped (validated), hence constant within its group:
                     // read it off the group's first row.
                     final String starColumn = starColumnByIndex.get(index);
@@ -1119,6 +1132,7 @@ final class GroupByAggregateEvaluator {
             // handed over have those columns nulled: evaluating the key over them then answers NULL
             // by itself, and the grand-total row sorts where live puts it.
             final List<List<Row>> setGroups = new ArrayList<>();
+            op.foldSmallGroups(smallGroupFold(floors, table, new ArrayList<>(allDimCols), groupingKeys));
             op.captureGroupRows(setGroups);
             // A dimension that this grouping set aggregates over is NULLed out below, so it must not be
             // offered to later items with the representative row's value — otherwise LOWER(n) on a ROLLUP
@@ -1151,6 +1165,10 @@ final class GroupByAggregateEvaluator {
                 // The clauses after the grouping read a rolled-up dimension as NULL outside an aggregate, the rows
                 // as stored inside one, and GROUPING from the set (see SuperGroupRows).
                 for (final List<Row> sourceRows : setGroups) {
+                    if (sourceRows instanceof SuperGroupRows) {
+                        groupRowsSink.add(sourceRows);
+                        continue;
+                    }
                     groupRowsSink.add(new SuperGroupRows(maskedColumns.isEmpty() ? sourceRows
                         : withColumnsNulled(sourceRows, maskedColumns), sourceRows, groupingKeys, rolledUp));
                 }
@@ -1176,7 +1194,7 @@ final class GroupByAggregateEvaluator {
                         vals.set(i, computeGroupingMask(valueExpr, activeKeys));
                     }
                 }
-                combined.add(new Row(vals));
+                combined.add(QueryMemory.charge(new Row(vals), r));
             }
         }
         return combined;
@@ -1272,7 +1290,7 @@ final class GroupByAggregateEvaluator {
                     values.set(column.intValue(), null);
                 }
             }
-            blanked.add(new Row(values));
+            blanked.add(QueryMemory.chargeShared(new Row(values)));
         }
         return blanked;
     }
@@ -1463,7 +1481,7 @@ final class GroupByAggregateEvaluator {
             final SourcePosition displacedItem = ExpressionSource.beginNested(new SourcePosition(
                 expr.getStart().getLine(), expr.getStart().getCharPositionInLine()));
             try {
-                strictEval.validateStrict(ExpressionEvaluator.parse(ParseTreeText.getOriginalText(expr)));
+                strictEval.validateStrictSelectItem(ExpressionEvaluator.parse(ParseTreeText.getOriginalText(expr)), ctx);
                 validateWithinGroupValues(expr, strictEval);
             } finally {
                 ExpressionSource.end(displacedItem);
@@ -1524,7 +1542,8 @@ final class GroupByAggregateEvaluator {
                                       final FrostlakeParser.SelectClauseContext ctx,
                                       final Map<String, Table> aliasToTable, final List<Table> allTables,
                                       final List<List<Row>> groupRowsSink,
-                                      final Map<String, Object> outerRow) {
+                                      final Map<String, Object> outerRow,
+                                      final GroupFloors floors) {
         validateImplicitSelectList(ctx, table, aliasToTable, allTables);
         requireNoWindowKey(ctx, table, aliasToTable, allTables);
         // Extract SELECT expressions, and each one's lateral-alias name (1:1). Stars expand to
@@ -1565,6 +1584,10 @@ final class GroupByAggregateEvaluator {
                 }
                 // A star-expanded column reads off the representative first row of the fold.
                 final String starColumn = starColumnByIndex.get(index);
+                if (allRows instanceof SuperGroupRows) {
+                    return evaluateRemainderItem(itemByIndex.get(index), starColumn, (SuperGroupRows) allRows, table,
+                        aliasToTable, allTables, lateralAliases);
+                }
                 if (starColumn != null) {
                     if (allRows.isEmpty()) {
                         return null;
@@ -1588,10 +1611,76 @@ final class GroupByAggregateEvaluator {
 
         // Create and execute implicit GROUP BY operator
         final GroupByOperator groupByOp = GroupByOperator.createImplicit(selectExpressions, aggregateEvaluator);
+        groupByOp.foldSmallGroups(smallGroupFold(floors, table, new ArrayList<String>(), null));
         groupByOp.captureGroupRows(groupRowsSink);
         groupByOp.captureLateralAliases(aliasNames, lateralAliases);
         groupByOp.seedOuterBindings(outerRow);
         return new PipelineStage(groupByOp, context);
+    }
+
+    /**
+     * How the small groups of a grouping under aggregation policies fold, or null where it is under none. The
+     * remainder stands for groups of different keys, so whatever reads a key of it outside an aggregate - an item
+     * computed over the key, a HAVING, an ORDER BY - reads NULL, as on a super-group's row; and where the remainder is
+     * itself too small, an aggregate after the grouping reads no row of it.
+     *
+     * @param floors       the policies the select is under
+     * @param table        the relation grouped
+     * @param keys         the group keys, those of every grouping set
+     * @param groupingKeys what GROUPING reads, or null for a plain grouping
+     */
+    private static SmallGroupFold smallGroupFold(final GroupFloors floors, final Table table, final List<String> keys,
+                                                 final GroupingKeys groupingKeys) {
+        if (floors.isEmpty()) {
+            return null;
+        }
+        final Map<String, Object> keyForms = inactiveDimensionExpressions(table, new LinkedHashSet<>(keys),
+            new HashSet<String>());
+        return new SmallGroupFold() {
+            @Override
+            public boolean reachesFloor(final List<Row> groupRows) {
+                return floors.reachedBy(groupRows);
+            }
+
+            @Override
+            public boolean showsRemainder() {
+                return !floors.isMatchedByKey();
+            }
+
+            @Override
+            public List<Row> remainder(final List<Row> foldedRows, final boolean shown) {
+                final List<Object> nulls = new ArrayList<>();
+                final int width = foldedRows.isEmpty() ? table.columnCount() : foldedRows.get(0).getValues().size();
+                for (int i = 0; i < width; i++) {
+                    nulls.add(null);
+                }
+                final Row blank = new Row(nulls);
+                final List<Row> read = new ArrayList<>(foldedRows.size());
+                read.add(blank);
+                for (int i = 1; i < foldedRows.size(); i++) {
+                    read.add(blank);
+                }
+                final SuperGroupRows rows = new SuperGroupRows(read, foldedRows, groupingKeys, keyForms);
+                return shown ? rows : rows.hidden();
+            }
+        };
+    }
+
+    /** A select item over the remainder of an aggregation policy's small groups (see {@link #smallGroupFold}). */
+    private Object evaluateRemainderItem(final FrostlakeParser.SelectItemContext item, final String starColumn,
+                                         final SuperGroupRows rows, final Table table,
+                                         final Map<String, Table> aliasToTable, final List<Table> allTables,
+                                         final Map<String, Object> lateralAliases) {
+        if (starColumn != null) {
+            return null;
+        }
+        if (SelectItemAccessors.isObjectStarItem(item)) {
+            return evaluateObjectStarItem(item, rows, table, aliasToTable, allTables);
+        }
+        return readsAnAggregate(item)
+            ? evaluateGroupItemAround(item, SuperGroupRows.isHidden(rows) ? rows : rows.sourceRows(), rows.get(0), table, aliasToTable, allTables,
+                lateralAliases, rows.rolledUp())
+            : evaluateGroupItem(item, rows, table, aliasToTable, allTables, lateralAliases, rows.rolledUp());
     }
 
     /**
@@ -1752,7 +1841,7 @@ final class GroupByAggregateEvaluator {
             // beside it answers no row (live-verified). What a subquery raises ahead of the rows is raised here
             // (see SubqueryAhead).
             final List<Object> noValues = new ArrayList<>();
-            for (int i = 0; table != null && i < table.getColumns().size(); i++) {
+            for (int i = 0; table != null && i < table.columnCount(); i++) {
                 noValues.add(null);
             }
             final SourcePosition displacedItem = placeOf(item);
@@ -1828,6 +1917,15 @@ final class GroupByAggregateEvaluator {
                 aliasToTable, allTables, lateralAliases, true, representative, rolledUp);
         }
         return evaluateGroupItem(item, groupRows, table, aliasToTable, allTables, lateralAliases, rolledUp);
+    }
+
+    /** Whether an expression is a call of an aggregate, over a star or over arguments. */
+    private boolean isAggregateCall(final FrostlakeParser.ExpressionContext expr) {
+        return expr instanceof FrostlakeParser.FunctionCallStarExprContext
+            ? executor.getFunctionRegistry().hasAggregateFunction(aggregateName(
+                ((FrostlakeParser.FunctionCallStarExprContext) expr).functionName().getText()))
+            : expr instanceof FrostlakeParser.FunctionCallExprContext
+                && isAggregateCall((FrostlakeParser.FunctionCallExprContext) expr);
     }
 
     /** Whether a call is itself an aggregate - SUM(v) - and not a scalar function around one - IFF(c, SUM(v), 0). */
@@ -1959,8 +2057,10 @@ final class GroupByAggregateEvaluator {
     private long countDistinctTuples(final List<String> args, final List<Row> groupRows, final Table table,
                                      final Map<String, Table> aliasToTable, final List<Table> allTables) {
         final List<List<Object>> perArgValues = new ArrayList<>();
+        final List<CollationSpec> rules = new ArrayList<>();
         for (final String arg : args) {
             perArgValues.add(aggArgValues("COUNT", arg, groupRows, table, aliasToTable, allTables));
+            rules.add(argumentCollation(arg, table, aliasToTable, allTables));
         }
         final Set<List<Object>> seen = new HashSet<>();
         final int rowCount = perArgValues.isEmpty() ? 0 : perArgValues.get(0).size();
@@ -1973,10 +2073,10 @@ final class GroupByAggregateEvaluator {
                     anyNull = true;
                     break;
                 }
-                tuple.add(ValueComparisons.normalizeValueForDistinct(value));
+                tuple.add(distinctKeyUnder(rules.get(tuple.size()), value));
             }
             if (!anyNull) {
-                seen.add(tuple);
+                QueryMemory.addKey(seen, tuple, null);
             }
         }
         return seen.size();
@@ -2022,7 +2122,10 @@ final class GroupByAggregateEvaluator {
                     return idx >= 0 && !(distinct && isCollatedColumn(table, args.get(0)))
                         ? new AggregatePlan(AggregateKind.COUNT, idx, distinct) : null;
                 case "SUM": case "AVG":
-                    return idx >= 0 && !NumericType.isDecfloat(table.getColumns().get(idx).getDataType())
+                    // A column carrying a folded text out of a derived relation reads it as the plan folds it, on
+                    // the per-group path (see foldedOverflowTexts).
+                    return idx >= 0 && !NumericType.isDecfloat(table.columnsView().get(idx).getDataType())
+                            && !table.columnsView().get(idx).isFoldedText()
                         ? new AggregatePlan("SUM".equals(funcName) ? AggregateKind.SUM : AggregateKind.AVG, idx, distinct)
                         : null;
                 case "MIN":
@@ -2139,7 +2242,7 @@ final class GroupByAggregateEvaluator {
     // so stale entries can never be read; bounded by wholesale clear. Thread-local because this
     // evaluator is a per-engine singleton serving concurrent read-locked queries.
     private final ThreadLocal<Map<AggFactKey, Object>> genericAggFacts =
-        new ThreadLocal<Map<AggFactKey, Object>>() {
+        new EngineThreadLocal<Map<AggFactKey, Object>>() {
             @Override
             protected Map<AggFactKey, Object> initialValue() {
                 return new HashMap<AggFactKey, Object>();
@@ -2149,6 +2252,14 @@ final class GroupByAggregateEvaluator {
     /** A table's shape as the facts about it are keyed by: its columns change in place under ALTER TABLE. */
     private static int shapeOf(final Table table) {
         return table == null ? 0 : table.getShapeVersion();
+    }
+
+    /**
+     * Forgets the facts this thread kept: its statement is over. They are keyed by the statement's tables, so a
+     * thread that kept them until its map filled held every table its last statements read, dropped ones too.
+     */
+    void forgetStatementFacts() {
+        genericAggFacts.get().clear();
     }
 
     private Map<AggFactKey, Object> genericAggFactsMap() {
@@ -2228,7 +2339,7 @@ final class GroupByAggregateEvaluator {
                     for (final Row r : groupRows) {
                         final Object v = planInput(plan, DeferredFault.read(r.getValue(plan.colIndex)));
                         if (v != null) {
-                            seen.add(ValueComparisons.normalizeValueForDistinct(v));
+                            QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v);
                         }
                     }
                     return (long) seen.size();
@@ -2246,7 +2357,8 @@ final class GroupByAggregateEvaluator {
                 final List<Object> values = new ArrayList<>();
                 for (final Row r : groupRows) {
                     final Object v = planInput(plan, DeferredFault.read(r.getValue(plan.colIndex)));
-                    if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                    if (v != null && (seen == null
+                            || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                         values.add(v);
                     }
                 }
@@ -2259,7 +2371,8 @@ final class GroupByAggregateEvaluator {
                 final List<Object> values = new ArrayList<>();
                 for (final Row r : groupRows) {
                     final Object v = planInput(plan, DeferredFault.read(r.getValue(plan.colIndex)));
-                    if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                    if (v != null && (seen == null
+                            || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                         values.add(v);
                     }
                 }
@@ -2277,7 +2390,7 @@ final class GroupByAggregateEvaluator {
                 Object min = null;
                 for (final Row r : groupRows) {
                     final Object v = DeferredFault.read(r.getValue(plan.colIndex));
-                    if (v != null && (min == null || ValueComparisons.compareForExtreme(v, min) < 0)) {
+                    if (v != null && (min == null || ValueComparisons.compareForRowExtreme(v, min) < 0)) {
                         min = v;
                     }
                 }
@@ -2287,7 +2400,7 @@ final class GroupByAggregateEvaluator {
                 Object max = null;
                 for (final Row r : groupRows) {
                     final Object v = DeferredFault.read(r.getValue(plan.colIndex));
-                    if (v != null && (max == null || ValueComparisons.compareForExtreme(v, max) > 0)) {
+                    if (v != null && (max == null || ValueComparisons.compareForRowExtreme(v, max) > 0)) {
                         max = v;
                     }
                 }
@@ -2324,6 +2437,22 @@ final class GroupByAggregateEvaluator {
     private Object evaluateSelectItem(final FrostlakeParser.ExpressionContext expr, final List<Row> groupRows, final Table table,
                                      final Map<String, Table> aliasToTable, final List<Table> allTables,
                                      final Map<String, Object> lateralAliases, final boolean itemCell) {
+        final MemoryMark mark = QueryMemory.beginGathering();
+        if (mark == null) {
+            return selectItemValue(expr, groupRows, table, aliasToTable, allTables, lateralAliases, itemCell);
+        }
+        // What its aggregates collect of the group is let go with their answers.
+        try {
+            return selectItemValue(expr, groupRows, table, aliasToTable, allTables, lateralAliases, itemCell);
+        } finally {
+            QueryMemory.backTo(mark);
+        }
+    }
+
+    private Object selectItemValue(final FrostlakeParser.ExpressionContext expr, final List<Row> groupRows,
+                                   final Table table, final Map<String, Table> aliasToTable,
+                                   final List<Table> allTables, final Map<String, Object> lateralAliases,
+                                   final boolean itemCell) {
         // A null value expression means a boolean (AND/OR/NOT) projection. This grouped-evaluation
         // path is column/aggregate-oriented and does not evaluate general expressions (the same
         // limitation applies to e.g. an arithmetic projection in a grouped query), so there is no
@@ -2340,6 +2469,9 @@ final class GroupByAggregateEvaluator {
             } finally {
                 GroupingSetScope.leave(outerGrouping);
             }
+        }
+        if (SuperGroupRows.isHidden(groupRows) && isAggregateCall(expr)) {
+            return null;
         }
         // An aggregate reads a super-group's rows as stored, its rolled-up dimensions included.
         final List<Row> aggregatedRows = SuperGroupRows.aggregated(groupRows);
@@ -2418,7 +2550,7 @@ final class GroupByAggregateEvaluator {
                         final Set<Object> seen = new HashSet<>();
                         for (final Object v : vals) {
                             if (v != null) {
-                                seen.add(distinctKeyUnder(countRules, v));
+                                QueryMemory.addKey(seen, distinctKeyUnder(countRules, v), v);
                             }
                         }
                         return (long) seen.size();
@@ -2433,7 +2565,8 @@ final class GroupByAggregateEvaluator {
                     final Set<Object> seen = distinct ? new HashSet<>() : null;
                     final List<Object> values = new ArrayList<>();
                     for (final Object v : aggArgValues(funcName, arg0, aggregateInputRows, table, aliasToTable, allTables)) {
-                        if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                        if (v != null && (seen == null
+                                || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                             values.add(v);
                         }
                     }
@@ -2450,7 +2583,8 @@ final class GroupByAggregateEvaluator {
                     final Set<Object> seen = distinct ? new HashSet<>() : null;
                     final List<Object> values = new ArrayList<>();
                     for (final Object v : aggArgValues(funcName, arg0, aggregateInputRows, table, aliasToTable, allTables)) {
-                        if (v != null && (seen == null || seen.add(ValueComparisons.normalizeValueForDistinct(v)))) {
+                        if (v != null && (seen == null
+                                || QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v))) {
                             values.add(v);
                         }
                     }
@@ -3041,7 +3175,7 @@ final class GroupByAggregateEvaluator {
                 for (final List<Object> argumentValues : perArgument) {
                     tuple.add(row < argumentValues.size() ? argumentValues.get(row) : null);
                 }
-                if (seenTuples != null && !seenTuples.add(distinctKey(tuple))) {
+                if (seenTuples != null && !QueryMemory.addKey(seenTuples, distinctKey(tuple), null)) {
                     continue;
                 }
                 ((MultiArgumentAccumulator) acc).accumulate(tuple);
@@ -3058,14 +3192,14 @@ final class GroupByAggregateEvaluator {
                 : aggArgValues(funcName, args.get(0), aggRows, table, aliasToTable, allTables);
             for (final Object v : argumentValues) {
                 if (seen != null && argRules == null && v != null
-                        && !seen.add(ValueComparisons.normalizeValueForDistinct(v))) {
+                        && !QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v)) {
                     continue;
                 }
                 acc.accumulate(v);
             }
         } else if (hasTwoArgs && acc instanceof ApproxPercentileAccumulator) {
             // APPROX_PERCENTILE(<expr>, <percentile>): the 2nd argument is a constant percentile in [0, 1].
-            ((ApproxPercentileAccumulator) acc).setPercentile(DecimalText.parse(args.get(1).trim()).doubleValue());
+            ((ApproxPercentileAccumulator) acc).setPercentile(ConstantArgumentTexts.fraction(args.get(1)));
             for (final Object v : aggArgValues(funcName, args.get(0), aggRows, table, aliasToTable, allTables)) {
                 acc.accumulate(v);
             }
@@ -3081,7 +3215,8 @@ final class GroupByAggregateEvaluator {
             final List<Object> values = aggArgValues(funcName, args.get(0), aggRows, table, aliasToTable, allTables);
             final List<Object> keys = aggArgValues(funcName, args.get(1), aggRows, table, aliasToTable, allTables);
             for (int i = 0; i < values.size(); i++) {
-                if (seenPairs != null && !seenPairs.add(MaxByCountRule.distinctPair(values.get(i), keys.get(i)))) {
+                if (seenPairs != null
+                        && !QueryMemory.addKey(seenPairs, MaxByCountRule.distinctPair(values.get(i), keys.get(i)), null)) {
                     continue;
                 }
                 ((MaxByMinByAccumulator) acc).accumulate(values.get(i), keys.get(i));
@@ -3097,7 +3232,7 @@ final class GroupByAggregateEvaluator {
                 final List<Object> pair = new ArrayList<>(2);
                 pair.add(keys.get(i));
                 pair.add(values.get(i));
-                if (seenPairs != null && !seenPairs.add(distinctKey(pair))) {
+                if (seenPairs != null && !QueryMemory.addKey(seenPairs, distinctKey(pair), null)) {
                     continue;
                 }
                 ((ObjectAggAccumulator) acc).accumulate(keys.get(i), values.get(i));
@@ -3147,7 +3282,7 @@ final class GroupByAggregateEvaluator {
                 : aggArgValues(funcName, singleArg, aggRows, table, aliasToTable, allTables);
             for (final Object v : argumentValues) {
                 if (seen != null && argRules == null && v != null
-                        && !seen.add(ValueComparisons.normalizeValueForDistinct(v))) {
+                        && !QueryMemory.addKey(seen, ValueComparisons.normalizeValueForDistinct(v), v)) {
                     continue;
                 }
                 acc.accumulate(v);
@@ -3212,7 +3347,60 @@ final class GroupByAggregateEvaluator {
         for (final Object v : raw) {
             values.add(VariantJsonNulls.asAggregateInput(aggregateName, v));
         }
+        return foldedOverflowTexts(aggregateName, arg, values, table, aliasToTable, allTables);
+    }
+
+    /**
+     * The aggregates that read a text argument as a FLOAT, refusing a column's text past the double's range: SUM,
+     * AVG, the variance family, SKEW, KURTOSIS and the statistics of pairs.
+     */
+    private static final Set<String> TEXT_AS_DOUBLE_AGGREGATES = Set.of("SUM", "AVG", "VARIANCE", "VARIANCE_SAMP",
+        "VARIANCE_POP", "VAR_SAMP", "VAR_POP", "STDDEV", "STDDEV_SAMP", "STDDEV_POP", "SKEW", "KURTOSIS", "CORR",
+        "COVAR_POP", "COVAR_SAMP", "REGR_SLOPE", "REGR_INTERCEPT", "REGR_R2", "REGR_SXX", "REGR_SYY", "REGR_SXY",
+        "REGR_AVGX", "REGR_AVGY", "REGR_COUNT");
+
+    /**
+     * An aggregate's argument values with a text past the double's range read as the infinity of its sign where the
+     * plan folds the argument to a constant: {@code SUM('2e308')} and {@code VARIANCE('2e308')} read inf, where the
+     * same text in a column is "Numeric value '5e308' is not recognized" (live-verified; see NumericAggregateInput).
+     * Any other value, and every value of an aggregate that does not read its text as a FLOAT, is left as it is.
+     */
+    private List<Object> foldedOverflowTexts(final String aggregateName, final String arg, final List<Object> values,
+                                             final Table table, final Map<String, Table> aliasToTable,
+                                             final List<Table> allTables) {
+        if (!TEXT_AS_DOUBLE_AGGREGATES.contains(aggregateName)) {
+            return values;
+        }
+        Boolean folds = null;
+        for (int i = 0; i < values.size(); i++) {
+            final Object value = values.get(i);
+            if (!(value instanceof CharSequence) || !ApproximateText.overflows(value.toString())) {
+                continue;
+            }
+            if (folds == null) {
+                folds = Boolean.valueOf(argumentFolds(arg, table, aliasToTable, allTables));
+            }
+            if (!folds.booleanValue()) {
+                return values;
+            }
+            values.set(i, ApproximateText.folded(value.toString()));
+        }
         return values;
+    }
+
+    /** Whether the plan folds an aggregate's argument to a constant text (see ExpressionEvaluator#projectsFoldedText). */
+    private boolean argumentFolds(final String arg, final Table table, final Map<String, Table> aliasToTable,
+                                  final List<Table> allTables) {
+        try {
+            final ExpressionEvaluator ev =
+                new ExpressionEvaluator(table, executor.getFunctionRegistry(), executor.getCatalog(), executor);
+            if (aliasToTable != null && allTables != null && !allTables.isEmpty()) {
+                ev.setMultiTableContext(aliasToTable, allTables);
+            }
+            return ev.projectsFoldedText(ExpressionEvaluator.parse(arg));
+        } catch (final RuntimeException undetermined) {
+            return false;
+        }
     }
 
     /**
@@ -3267,6 +3455,7 @@ final class GroupByAggregateEvaluator {
             facts.put(colKey, Integer.valueOf(colIndex));
         }
         if (colIndex >= 0) {
+            QueryMemory.gatherRows(groupRows.size());
             for (final Row r : groupRows) {
                 values.add(DeferredFault.read(r.getValue(colIndex)));
             }
@@ -3292,7 +3481,9 @@ final class GroupByAggregateEvaluator {
                     RowOrdinal.begin(RowOrdinal.scanPosition(groupRows.get(rowIndex), rowIndex));
                 try {
                     // A value that cannot be computed fails the query; it used to become a NULL input.
-                    values.add(ev.evaluate(parsed, groupRows.get(rowIndex)));
+                    final Object value = ev.evaluate(parsed, groupRows.get(rowIndex));
+                    values.add(value);
+                    QueryMemory.gather(value, groupRows.get(rowIndex));
                 } finally {
                     RowOrdinal.end(displacedOrdinal);
                 }
@@ -3348,7 +3539,7 @@ final class GroupByAggregateEvaluator {
         if (index < 0 || table.getJoinKeyNames() == null) {
             return index;
         }
-        final String name = table.getColumns().get(index).getName();
+        final String name = table.columnsView().get(index).getName();
         if (!table.getJoinKeyNames().contains(name)) {
             return index;
         }
@@ -3370,7 +3561,7 @@ final class GroupByAggregateEvaluator {
         if (v instanceof Number) {
             return ((Number) v).doubleValue();
         }
-        return DecimalText.parse(v.toString()).doubleValue();
+        return NumericAggregateInput.asDouble(v);
     }
 
     /**

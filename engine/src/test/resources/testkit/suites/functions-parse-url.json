@@ -16,7 +16,7 @@
        "expect": {"value": "{\"error\":\"scheme not specified\"}"}}
     ]},
     {"name": "a-non-permissive-missing-scheme-throws", "steps": [
-      {"sql": "SELECT PARSE_URL('example.int/hello.php?user=12')", "expect": {"error": {}}}
+      {"sql": "SELECT PARSE_URL('example.int/hello.php?user=12')", "expect": {"error": {"messageContains": "Error parsing URL: scheme not specified"}}}
     ]},
     {"name": "a-null-input-yields-null", "steps": [
       {"sql": "SELECT PARSE_URL(NULL)", "expect": {"rows": [[null]]}}

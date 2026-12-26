@@ -19,11 +19,13 @@ package dev.frostlake.features;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.LiveFeatureGate;
 
+import dev.frostlake.storage.ResultSet;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
@@ -96,6 +98,10 @@ public class WarehouseReferenceTest extends BaseDatabaseTest {
         engine.execute("CREATE TASK tk WAREHOUSE = present_wh SCHEDULE = '1 minute' AS SELECT 1");
         engine.execute("CREATE DYNAMIC TABLE dt TARGET_LAG = '1 hour' WAREHOUSE = present_wh"
             + " AS SELECT id FROM src");
+        final ResultSet tasks = engine.executeQuery("SHOW TASKS LIKE 'tk'");
+        assertEquals("PRESENT_WH", cell(tasks, soleRowWhere(tasks, "name", "TK"), "warehouse"));
+        final ResultSet tables = engine.executeQuery("SHOW DYNAMIC TABLES LIKE 'dt'");
+        assertEquals("PRESENT_WH", cell(tables, soleRowWhere(tables, "name", "DT"), "warehouse"));
     }
 
     /**
@@ -111,12 +117,17 @@ public class WarehouseReferenceTest extends BaseDatabaseTest {
         } catch (final RuntimeException refused) {
             LiveFeatureGate.skipIfAccountTierBlocks(refused);
         }
+        final ResultSet services = engine.executeQuery("SHOW CORTEX SEARCH SERVICES LIKE 'svc'");
+        assertEquals("PRESENT_WH", cell(services, soleRowWhere(services, "name", "SVC"), "warehouse"));
     }
 
     /** A statement that names no warehouse at all is not a reference, so nothing is checked. */
     @Test
     public void aStatementWithNoWarehouseClauseIsUnaffected() {
         engine.execute("CREATE TASK tk2 SCHEDULE = '1 minute' AS SELECT 1");
+        final ResultSet tasks = engine.executeQuery("SHOW TASKS LIKE 'tk2'");
+        assertNull(cell(tasks, soleRowWhere(tasks, "name", "tk2"), "warehouse"));
+        assertEquals("SELECT 1", cell(tasks, soleRowWhere(tasks, "name", "tk2"), "definition"));
     }
 
     // ── the one live does NOT check ───────────────────────────────────────────────
@@ -128,5 +139,7 @@ public class WarehouseReferenceTest extends BaseDatabaseTest {
     @Test
     public void aUsersDefaultWarehouseIsNotValidated() {
         engine.execute("CREATE USER u1 DEFAULT_WAREHOUSE = nosuch_wh");
+        final ResultSet users = engine.executeQuery("SHOW USERS LIKE 'u1'");
+        assertEquals("NOSUCH_WH", cell(users, soleRowWhere(users, "name", "u1"), "default_warehouse"));
     }
 }

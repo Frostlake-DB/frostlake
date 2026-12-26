@@ -30,6 +30,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class JsonNullDistinctTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private Object scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0);
     }
@@ -74,12 +85,8 @@ public class JsonNullDistinctTest extends BaseDatabaseTest {
         //: TRY_CAST(<variant> AS DATE) fails "Function TRY_CAST cannot be used with
         // arguments of types VARIANT and DATE" for every target type tried, and OBJECT / ARRAY sources
         // fail the same way — while the plain :: cast above succeeds.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                scalar("SELECT TRY_CAST(PARSE_JSON('{\"a\":null}'):a AS DATE)");
-            }
-        });
+        assertEquals("SQL compilation error:\nFunction TRY_CAST cannot be used with arguments of types VARIANT and DATE",
+            refusal("SELECT TRY_CAST(PARSE_JSON('{\"a\":null}'):a AS DATE)"));
     }
 
     @Test

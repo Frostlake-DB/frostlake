@@ -18,11 +18,9 @@ package dev.frostlake.functions.scalar.semistructured;
 
 import dev.frostlake.functions.BuiltInFunction;
 import dev.frostlake.functions.SemiStructuredRejection;
-import dev.frostlake.functions.aggregate.HllAccumulator;
 import dev.frostlake.functions.aggregate.HllSketch;
 import dev.frostlake.functions.scalar.ArrayFunctionHelper;
 import dev.frostlake.types.BinaryType;
-import dev.frostlake.values.BinaryValue;
 
 import java.util.List;
 
@@ -31,9 +29,14 @@ import tools.jackson.databind.JsonNode;
 /**
  * {@code HLL_IMPORT(object)} — the BINARY state an exported OBJECT stands for, the other half of
  * {@code HLL_EXPORT}. The object carries its own precision, so a state exported ANYWHERE reads back here
- * and estimates from the registers it declares.
+ * and estimates from the registers it declares, at that precision. An object that is no exported state - no
+ * precision a state is counted at, neither its dense registers nor its sparse ones, registers that do not fit the
+ * precision, indices without a count each - is refused on the row.
  */
 public class HllImport extends BuiltInFunction {
+
+    private static final String NOT_A_STATE =
+        "Invalid parameter value: HyperLogLog state. Reason: the object is no exported state";
 
     /** Registers the function as {@code HLL_IMPORT} returning BINARY. */
     public HllImport() {
@@ -47,36 +50,49 @@ public class HllImport extends BuiltInFunction {
             return null;
         }
         final JsonNode node = ArrayFunctionHelper.parseNode(exported);
-        if (node == null || !node.isObject()) {
-            // A text argument is refused by the type rule above, before any value is read; anything else
-            // that is no state carries no registers at all.
-            return BinaryValue.of(new byte[0]);
+        if (node == null || node.isNull()) {
+            return null;
         }
-        final int precision = node.has("precision") && node.get("precision").isNumber()
-            ? node.get("precision").asInt() : HllAccumulator.precision();
+        final JsonNode declared = node.get("precision");
+        if (!node.isObject() || declared == null || !declared.isIntegralNumber()
+                || !HllSketch.isPrecision(declared.asInt())) {
+            throw new RuntimeException(NOT_A_STATE);
+        }
+        final int precision = declared.asInt();
         final byte[] registers = new byte[1 << precision];
         final JsonNode dense = node.get("dense");
-        if (dense != null && dense.isArray()) {
-            for (int i = 0; i < dense.size() && i < registers.length; i++) {
-                registers[i] = (byte) dense.get(i).asInt();
-            }
-            return new HllSketch(precision, registers).toBinary();
-        }
         final JsonNode sparse = node.get("sparse");
-        if (sparse != null && sparse.isObject()) {
-            final JsonNode indices = sparse.get("indices");
-            final JsonNode counts = sparse.get("maxLzCounts");
-            if (indices != null && indices.isArray() && counts != null && counts.isArray()) {
-                for (int i = 0; i < indices.size() && i < counts.size(); i++) {
-                    final int index = indices.get(i).asInt();
-                    if (index >= 0 && index < registers.length) {
-                        registers[index] = (byte) counts.get(i).asInt();
-                    }
-                }
+        if (dense != null && dense.isArray() && sparse == null) {
+            if (dense.size() != registers.length) {
+                throw new RuntimeException(NOT_A_STATE);
+            }
+            for (int i = 0; i < registers.length; i++) {
+                registers[i] = count(dense.get(i), precision);
             }
             return new HllSketch(precision, registers).toBinary();
         }
-        return BinaryValue.of(new byte[0]);
+        final JsonNode indices = sparse != null && dense == null ? sparse.get("indices") : null;
+        final JsonNode counts = indices != null ? sparse.get("maxLzCounts") : null;
+        if (indices == null || !indices.isArray() || counts == null || !counts.isArray()
+                || indices.size() != counts.size()) {
+            throw new RuntimeException(NOT_A_STATE);
+        }
+        for (int i = 0; i < indices.size(); i++) {
+            final JsonNode index = indices.get(i);
+            if (!index.isIntegralNumber() || index.asLong() < 0 || index.asLong() >= registers.length) {
+                throw new RuntimeException(NOT_A_STATE);
+            }
+            registers[index.asInt()] = count(counts.get(i), precision);
+        }
+        return new HllSketch(precision, registers).toBinary();
+    }
+
+    /** One register's count: a whole number no larger than a hash has bits left after the index. */
+    private static byte count(final JsonNode count, final int precision) {
+        if (!count.isIntegralNumber() || count.asLong() < 0 || count.asLong() > Long.SIZE - precision + 1) {
+            throw new RuntimeException(NOT_A_STATE);
+        }
+        return (byte) count.asInt();
     }
 
     /**

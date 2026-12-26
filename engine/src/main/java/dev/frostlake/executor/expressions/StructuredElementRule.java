@@ -16,12 +16,14 @@
 
 package dev.frostlake.executor.expressions;
 
+import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.types.BinaryType;
 import dev.frostlake.types.BooleanType;
 import dev.frostlake.types.DataType;
 import dev.frostlake.types.DateTimeType;
 import dev.frostlake.types.MapType;
 import dev.frostlake.types.NumericType;
+import dev.frostlake.types.SqlTypeNames;
 import dev.frostlake.types.StringType;
 import dev.frostlake.types.StructuredArrayType;
 import dev.frostlake.types.StructuredTypes;
@@ -101,6 +103,57 @@ final class StructuredElementRule {
             types.append(types.length() > 0 ? ", " : "").append(context.argumentTypeText(arg));
         }
         throw context.refusedAt(call, "Invalid argument types for function '" + funcName + "': (" + types + ")");
+    }
+
+    /**
+     * Refuses the value ARRAY_CONTAINS or ARRAY_POSITION looks for in a structured array where it is not of the
+     * array's element family (see {@link #sameFamily}), a VARIANT included: {@code Invalid type [VARIANT] for function 'ARRAY_CONTAINS' at
+     * position 1}, placed nowhere (live-verified).
+     *
+     * @param funcName the call's name, upper-cased
+     * @param call     the call
+     * @param context  the evaluator, which types the arguments
+     */
+    static void requireNeedle(final String funcName, final FunctionCallExpression call,
+                              final ExpressionEvaluatorVisitor context) {
+        final List<Expression> args = call.getArguments();
+        if (!("ARRAY_CONTAINS".equals(funcName) || "ARRAY_POSITION".equals(funcName)) || args.size() != 2
+                || isNull(args.get(0))) {
+            return;
+        }
+        final DataType array = context.inferStaticType(args.get(1));
+        if (!(array instanceof StructuredArrayType)) {
+            return;
+        }
+        final DataType needle = context.inferStaticType(args.get(0));
+        final DataType elementType = ((StructuredArrayType) array).getElementType();
+        if (needle == null || sameFamily(needle, elementType)) {
+            return;
+        }
+        throw new RuntimeException(SqlCompilationError.of("Invalid type [" + context.argumentTypeText(args.get(0))
+            + "] for function '" + funcName + "' at position 1"));
+    }
+
+    /**
+     * Whether a value looked for is of an array's element family: any number for a numeric element, a structured
+     * value of the element's kind for a structured one, and otherwise the element's own type, its length or precision
+     * aside (live-verified: a text is no NUMBER, a NUMBER no VARIANT, an ARRAY no ARRAY(NUMBER)).
+     */
+    private static boolean sameFamily(final DataType needle, final DataType element) {
+        if (StructuredTypes.isStructured(element)) {
+            return StructuredTypes.isStructured(needle) && sameStructuredKind(element, needle);
+        }
+        if (element instanceof NumericType) {
+            return needle instanceof NumericType;
+        }
+        return !StructuredTypes.isStructured(needle) && baseName(needle).equals(baseName(element));
+    }
+
+    /** A type's name without its length or precision: VARCHAR for VARCHAR(10). */
+    private static String baseName(final DataType type) {
+        final String name = SqlTypeNames.canonical(type);
+        final int paren = name.indexOf('(');
+        return paren < 0 ? name : name.substring(0, paren);
     }
 
     /**

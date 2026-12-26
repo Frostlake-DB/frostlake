@@ -16,6 +16,7 @@
 
 package dev.frostlake.executor;
 
+import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
 
@@ -28,21 +29,36 @@ import java.util.Map;
  * otherwise retain every parse tree forever — and ANTLR trees run on the order of 100x their source text.
  *
  * <p>This caps the entry count, evicting the least-recently-used entry, so a genuinely hot entry accessed
- * every row survives the loop while one-off statements age out. It also refuses to cache oversized text:
- * a giant one-off statement (e.g. a multi-thousand-row INSERT) whose tree dwarfs any normal query is never
- * worth a slot. Access is synchronized, but a cache lookup is cheap relative to the parse it avoids, so
- * the shared monitor is not a meaningful contention point.
+ * every row survives the loop while one-off statements age out.
+ *
+ * <p>A key longer than {@code maxKeyLength} is kept apart, in a second LRU bounded by the total length of its keys
+ * rather than by their count, so a few large texts (a multi-row INSERT, generated SQL) parse once however many
+ * consumers of one request ask for them, without ever displacing the many small entries; a key longer than that whole
+ * budget is not kept. With no budget, a key over {@code maxKeyLength} is never kept. Access is synchronized, but a
+ * cache lookup is cheap relative to the parse it avoids, so the shared monitor is not a meaningful contention point.
  */
 public final class BoundedParseCache<V> {
 
     private final int maxKeyLength;
     private final Map<String, V> entries;
+    private final long largeBudget;
+    private final Map<String, V> large;
+    private long largeLength;
 
     /**
      * @param capacity     the most entries kept
      * @param maxKeyLength the longest key kept
      */
     public BoundedParseCache(final int capacity, final int maxKeyLength) {
+        this(capacity, maxKeyLength, 0L);
+    }
+
+    /**
+     * @param capacity     the most entries of keys up to {@code maxKeyLength} kept
+     * @param maxKeyLength the longest key kept among the counted entries
+     * @param largeBudget  the most characters the keys longer than {@code maxKeyLength} hold together
+     */
+    public BoundedParseCache(final int capacity, final int maxKeyLength, final long largeBudget) {
         this.maxKeyLength = maxKeyLength;
         this.entries = new LinkedHashMap<String, V>(capacity * 2, 0.75f, true) {
             @Override
@@ -50,6 +66,8 @@ public final class BoundedParseCache<V> {
                 return size() > capacity;
             }
         };
+        this.largeBudget = largeBudget;
+        this.large = new LinkedHashMap<String, V>(16, 0.75f, true);
     }
 
     /**
@@ -57,7 +75,7 @@ public final class BoundedParseCache<V> {
      * @return the value kept for it, or null
      */
     public synchronized V get(final String key) {
-        return entries.get(key);
+        return key.length() <= maxKeyLength ? entries.get(key) : large.get(key);
     }
 
     /**
@@ -69,6 +87,20 @@ public final class BoundedParseCache<V> {
     public synchronized void put(final String key, final V value) {
         if (key.length() <= maxKeyLength) {
             entries.put(key, value);
+            return;
+        }
+        if (key.length() > largeBudget) {
+            return;
+        }
+        if (large.put(key, value) == null) {
+            largeLength += key.length();
+        }
+        // The key just kept is the youngest and fits the budget alone, so the eldest go before it does.
+        final Iterator<Map.Entry<String, V>> eldest = large.entrySet().iterator();
+        while (largeLength > largeBudget && eldest.hasNext()) {
+            final String evicted = eldest.next().getKey();
+            eldest.remove();
+            largeLength -= evicted.length();
         }
     }
 
@@ -78,6 +110,10 @@ public final class BoundedParseCache<V> {
      * @param key the key
      */
     public synchronized void remove(final String key) {
-        entries.remove(key);
+        if (key.length() <= maxKeyLength) {
+            entries.remove(key);
+        } else if (large.remove(key) != null) {
+            largeLength -= key.length();
+        }
     }
 }

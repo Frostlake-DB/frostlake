@@ -16,14 +16,18 @@
 
 package dev.frostlake.query;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
+
 import org.junit.jupiter.api.Test;
 
 /**
- * A bare USING or NATURAL key read by a correlated subquery is the merged key, the first of its copies that is
- * not NULL, in the select list, WHERE, IN, under GROUP BY and past a later join; a LATERAL derived table reads
- * the relations to its left one by one and refuses the bare key as ambiguous, while a LATERAL table function's
- * argument reads the merged key and refuses a name an ON join shares (all live-verified).
+ * A bare USING or NATURAL key read by a correlated subquery is the merged key, the first of its copies that is not
+ * NULL, in the select list, WHERE, IN, under GROUP BY and past a later join; a LATERAL derived table reads the
+ * relations to its left one by one and refuses the bare key as ambiguous, while a LATERAL table function's argument
+ * reads the merged key and refuses a name an ON join shares. One cell, a subquery two levels down, is the engine's own
+ * answer; every other cell is live-verified.
  */
+@AnyCorrelatedSubqueries
 public class MergedKeyCorrelationTest extends MeasuredCellsTestSupport {
 
     @Test
@@ -101,8 +105,7 @@ public class MergedKeyCorrelationTest extends MeasuredCellsTestSupport {
         assertAnswer("1 ;; 2 ;; 3",
             "SELECT kk FROM p727 FULL JOIN q727 USING (kk) WHERE kk IN (SELECT k FROM r727 WHERE r727.k <= kk) ORDER "
                 + "BY 1");
-        assertAnswer("REFUSED SQL compilation error: | Unsupported subquery type cannot be evaluated at line 1, "
-                + "position 12",
+        assertEngineAnswer("1|1 ;; 2|2 ;; 3|3",
             "SELECT kk, (SELECT COUNT(*) FROM r727 WHERE r727.k IN (SELECT r2.k FROM r727 r2 WHERE r2.k <= kk)) n "
                 + "FROM p727 FULL JOIN q727 USING (kk) ORDER BY 1");
         assertAnswer("1|1 ;; 2|2 ;; 3|3",

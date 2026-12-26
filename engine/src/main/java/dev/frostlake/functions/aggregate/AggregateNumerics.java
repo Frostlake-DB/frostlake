@@ -20,6 +20,7 @@ import dev.frostlake.executor.AggregateRangeRefusal;
 import dev.frostlake.executor.NumericConversionException;
 import dev.frostlake.executor.NumericRangeRefusal;
 import dev.frostlake.executor.ValueComparisons;
+import dev.frostlake.executor.VariantHeldNumbers;
 import dev.frostlake.executor.expressions.IntervalCasts;
 import dev.frostlake.executor.expressions.IntervalCells;
 import dev.frostlake.executor.expressions.RawOverflowKind;
@@ -83,6 +84,7 @@ public final class AggregateNumerics {
      * @return the sum on the tier the inputs select, or null for an empty set
      */
     public static Object sum(final Iterable<Object> values, final boolean variantArgument) {
+        requireNumbers(values, variantArgument);
         if (IntervalSums.holdsIntervals(values)) {
             return IntervalSums.sum(values);
         }
@@ -100,6 +102,7 @@ public final class AggregateNumerics {
      * @return the sum on the tier the inputs select, or null for an empty set
      */
     public static Object runningSum(final Iterable<Object> values, final boolean variantArgument) {
+        requireNumbers(values, variantArgument);
         if (IntervalSums.holdsIntervals(values)) {
             return IntervalSums.sum(values);
         }
@@ -363,6 +366,7 @@ public final class AggregateNumerics {
      * @return the average on the tier the inputs select, or null for an empty set
      */
     public static Object avg(final Iterable<Object> values, final boolean variantArgument) {
+        requireNumbers(values, variantArgument);
         if (IntervalSums.holdsIntervals(values)) {
             return IntervalSums.average(values);
         }
@@ -702,17 +706,33 @@ public final class AggregateNumerics {
             if (Math.ceil(place) > numbers - 1) {
                 return null;
             }
-            return interpolated(values, 0d, approximateArgument, place);
+            return interpolated(values, 0d, approximateArgument, place, false);
         }
-        return interpolated(values, fraction, approximateArgument, -1d);
+        return interpolated(values, fraction, approximateArgument, -1d, false);
+    }
+
+    /**
+     * {@link #percentileCont(Iterable, double, boolean)} WITHIN GROUP (ORDER BY x DESC): the same steps over the values
+     * from the greatest down, so PERCENTILE_CONT(0.9) over eleven values reads the tenth of them as it stands, where
+     * the fraction's complement counted upwards missed its place by a rounding.
+     *
+     * @param values              the aggregated numbers, in group order
+     * @param fraction            the percentile, between 0 and 1, counted downwards
+     * @param approximateArgument whether the argument is declared FLOAT / DOUBLE / REAL
+     * @return the interpolated value, or null for an empty set
+     */
+    public static Object percentileContDescending(final Iterable<Object> values, final double fraction,
+                                                  final boolean approximateArgument) {
+        return interpolated(values, fraction, approximateArgument, -1d, true);
     }
 
     /**
      * The interpolation PERCENTILE_CONT reads: at {@code place} among the sorted numbers when it is given (not
-     * negative), else at the fraction's place.
+     * negative), else at the fraction's place, the numbers counted from the greatest when {@code descending}.
      */
     private static Object interpolated(final Iterable<Object> values, final double fraction,
-                                       final boolean approximateArgument, final double place) {
+                                       final boolean approximateArgument, final double place,
+                                       final boolean descending) {
         final List<BigDecimal> exact = new ArrayList<>();
         final List<Double> approximate = new ArrayList<>();
         boolean anyDouble = approximateArgument;
@@ -736,6 +756,9 @@ public final class AggregateNumerics {
         }
         if (anyDouble) {
             Collections.sort(approximate);
+            if (descending) {
+                Collections.reverse(approximate);
+            }
             final double index = place >= 0 ? place : fraction * (approximate.size() - 1);
             final int low = (int) index;
             final int high = Math.min(low + 1, approximate.size() - 1);
@@ -744,6 +767,9 @@ public final class AggregateNumerics {
                 + approximate.get(high).doubleValue() * weight;
         }
         Collections.sort(exact);
+        if (descending) {
+            Collections.reverse(exact);
+        }
         final double index = place >= 0 ? place : fraction * (exact.size() - 1);
         final int low = (int) index;
         final int high = Math.min(low + 1, exact.size() - 1);
@@ -863,7 +889,25 @@ public final class AggregateNumerics {
      */
     public static Object percentileContOverCoerced(final Iterable<Object> values, final double fraction,
                                                    final int trailingNulls) {
-        final List<Object> ordered = orderedByOwnType(values);
+        return interpolatedOverCoerced(orderedByOwnType(values), fraction, trailingNulls);
+    }
+
+    /**
+     * {@link #percentileContOverCoerced(Iterable, double)} WITHIN GROUP (ORDER BY x DESC): the same steps over the
+     * values from the last in their order down.
+     *
+     * @param values   the aggregated key values, in group order
+     * @param fraction the percentile, between 0 and 1, counted downwards
+     * @return the interpolated value at scale three, or null
+     */
+    public static Object percentileContOverCoercedDescending(final Iterable<Object> values, final double fraction) {
+        final List<Object> ordered = new ArrayList<>(orderedByOwnType(values));
+        Collections.reverse(ordered);
+        return interpolatedOverCoerced(ordered, fraction, 0);
+    }
+
+    private static Object interpolatedOverCoerced(final List<Object> ordered, final double fraction,
+                                                  final int trailingNulls) {
         if (ordered.isEmpty()) {
             return null;
         }
@@ -952,7 +996,10 @@ public final class AggregateNumerics {
      * One text or VARIANT input as the whole number live converts it to: the number the text spells
      * (surrounding whitespace ignored, a sign and an exponent accepted), rounded half away from zero
      * to no decimals, and refused past nine digits with the value's own text — '1234567890' is
-     * "out of range" before it rounds and '999999999.5' after, since it rounds to ten digits.
+     * "out of range" before it rounds and '999999999.5' after, since it rounds to ten digits. A text is
+     * echoed trimmed, and one whose whole number is past a 64-bit integer is "not recognized" instead:
+     * '9223372036854775807' is out of range, '9223372036854775808', '1e100' and '5e308' are not
+     * recognized (live-verified).
      */
     private static BigDecimal wholeNumberOf(final Object v) {
         final String shown;
@@ -984,11 +1031,21 @@ public final class AggregateNumerics {
             shown = v.toString();
             number = IntervalCasts.numberOf(v);
         } else {
-            shown = v.toString();
-            number = numberSpelledBy(shown);
+            shown = v.toString().trim();
+            number = numberSpelledBy(v.toString());
+            if (number.setScale(0, RoundingMode.HALF_UP).toBigInteger().bitLength() >= Long.SIZE) {
+                // A text whose whole number no 64-bit integer holds is no number at all.
+                throw new NumericConversionException("Numeric value '" + shown + "' is not recognized");
+            }
         }
         final BigDecimal whole = number.setScale(0, RoundingMode.HALF_UP);
         if (whole.precision() > COERCED_WHOLE_DIGITS) {
+            if (v instanceof VariantValue && ((VariantValue) v).node().isTextual()) {
+                // A text a VARIANT holds is past the digits as the VARIANT cast it is: `Failed to cast variant value
+                // "9300000000" to FIXED` (live-verified).
+                throw new NumericConversionException(
+                    "Failed to cast variant value " + ((VariantValue) v).node().toString() + " to FIXED");
+            }
             throw new NumericConversionException("Numeric value '" + shown + "' is out of range");
         }
         return whole;
@@ -1078,6 +1135,28 @@ public final class AggregateNumerics {
     }
 
     /**
+     * Whether the sums of the values' powers, from the first up to {@code power}, are all finite. SKEW (the third)
+     * and KURTOSIS (the fourth) are NaN when one is not: an infinity or a NaN among the values, or a value whose
+     * power overflows — KURTOSIS over 1e80, 1, 2 and 3 is NaN while SKEW over them is 2 (live-verified).
+     *
+     * @param values the values
+     * @param power the highest power
+     * @return true when every power sum is finite
+     */
+    static boolean powerSumsFinite(final List<Double> values, final int power) {
+        for (int p = 1; p <= power; p++) {
+            double sum = 0;
+            for (final Double value : values) {
+                sum += Math.pow(value.doubleValue(), p);
+            }
+            if (!Double.isFinite(sum)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
      * The sum of the values' deviations from their mean, each over the sample standard deviation and raised to the
      * power — the third for SKEW, the fourth for KURTOSIS. A series that does not vary divides by its zero
      * deviation, whatever its type (live-verified).
@@ -1117,5 +1196,18 @@ public final class AggregateNumerics {
         // exponents or numeric strings (VARIANCE over a VARIANT of 2 and 4 is the FLOAT 2, not 2.000000).
         return value instanceof Double || value instanceof Float || value instanceof CharSequence
             || value instanceof VariantValue;
+    }
+
+    /**
+     * Refuses a VARIANT argument's date, time, timestamp or binary member, which is no number to sum or average:
+     * the account refuses its cast to REAL (live-verified).
+     */
+    private static void requireNumbers(final Iterable<Object> values, final boolean variantArgument) {
+        if (!variantArgument) {
+            return;
+        }
+        for (final Object value : values) {
+            VariantHeldNumbers.requireNumber(value, "REAL");
+        }
     }
 }

@@ -109,7 +109,8 @@ public class DefaultLocaleCaseFoldTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "REFUSED Can't parse '5 mart 2024' as date with format 'DD MMMM YYYY'",
             "SELECT TO_DATE('05-MAR-2024', 'DD-MON-YYYY'), TO_DATE('5 mart 2024', 'DD MMMM YYYY')");
-        answer(
+        assertEngineAnswer(
+            "true|true|x|1|null",
             "SELECT TRY_TO_BOOLEAN('TRUE'), TRY_TO_BOOLEAN('yes'), 'x'::VARIANT, PARSE_JSON('{\"i\":1}'):i, "
                 + "OBJECT_CONSTRUCT('id', 1):ID");
         assertAnswer(
@@ -135,7 +136,7 @@ public class DefaultLocaleCaseFoldTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1",
             "SELECT ident FROM vi");
-        answer(
+        engine.execute(
             "SHOW TABLES LIKE 'ti'");
         assertAnswer(
             "TI",

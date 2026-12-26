@@ -16,6 +16,8 @@
 
 package dev.frostlake.http;
 
+import dev.frostlake.BoundedWait;
+
 import org.junit.jupiter.api.Test;
 
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -40,7 +42,7 @@ public class InFlightRequestsTest {
             }
         });
         answering.start();
-        answering.join();
+        BoundedWait.join(answering);
         assertTrue(inFlight.awaitNone(0));
     }
 }

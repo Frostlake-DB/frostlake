@@ -16,6 +16,8 @@
 
 package dev.frostlake.rt.py;
 
+import dev.frostlake.BoundedWait;
+
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -92,7 +94,7 @@ public class PythonVenvChoiceTest {
                 @Override
                 public void run() {
                     try {
-                        start.await();
+                        BoundedWait.await(start);
                         choice.require(venv);
                     } catch (final InterruptedException interrupted) {
                         Thread.currentThread().interrupt();
@@ -105,7 +107,7 @@ public class PythonVenvChoiceTest {
         }
         start.countDown();
         for (final Thread caller : callers) {
-            caller.join();
+            BoundedWait.join(caller);
         }
         assertEquals(1, refused.get());
     }

@@ -17,6 +17,8 @@
 package dev.frostlake.ddl;
 
 import dev.frostlake.BaseDatabaseTest;
+import dev.frostlake.storage.ResultSet;
+import dev.frostlake.storage.Row;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 
@@ -150,9 +152,20 @@ public class CreatedObjectPropertiesTest extends BaseDatabaseTest {
             engine.execute("CREATE OR REPLACE TABLE cop_new (a INT) " + property);
         }
         engine.execute("CREATE OR REPLACE TABLE cop_new LIKE cop_t COMMENT = 'c' CHANGE_TRACKING = TRUE");
+        assertEquals("c ON", commentAndTracking("cop_new"));
         engine.execute("CREATE OR REPLACE TABLE cop_new COMMENT = 'c' LIKE cop_t");
+        assertEquals("c OFF", commentAndTracking("cop_new"));
         engine.execute("CREATE OR REPLACE TABLE cop_new CLONE cop_t COMMENT = 'c' CHANGE_TRACKING = TRUE");
+        assertEquals("c ON", commentAndTracking("cop_new"));
         engine.execute("CREATE OR REPLACE TABLE cop_new COMMENT = 'c' CLONE cop_t");
+        assertEquals("c OFF", commentAndTracking("cop_new"));
+    }
+
+    /** The comment and the change tracking SHOW TABLES lists. */
+    private String commentAndTracking(final String table) {
+        final ResultSet tables = engine.executeQuery("SHOW TABLES LIKE '" + table + "'");
+        final Row listed = tables.getRows().get(0);
+        return cell(tables, listed, "comment") + " " + cell(tables, listed, "change_tracking");
     }
 
     @Test

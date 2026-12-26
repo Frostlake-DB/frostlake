@@ -36,14 +36,14 @@
       "name": "spread-operator-is-rejected",
       "steps": [
         {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, dept VARCHAR)"},
-        {"sql": "SELECT e.** FROM employees e ORDER BY e.id", "expect": {"error": {}}}
+        {"sql": "SELECT e.** FROM employees e ORDER BY e.id", "expect": {"error": {"messageContains": "syntax error"}}}
       ]
     },
     {
       "name": "spread-operator-with-additional-column-is-rejected",
       "steps": [
         {"sql": "CREATE TABLE employees (id INTEGER, name VARCHAR, dept VARCHAR)"},
-        {"sql": "SELECT e.**, UPPER(e.name) AS upper_name FROM employees e ORDER BY e.id", "expect": {"error": {}}}
+        {"sql": "SELECT e.**, UPPER(e.name) AS upper_name FROM employees e ORDER BY e.id", "expect": {"error": {"messageContains": "syntax error"}}}
       ]
     },
     {

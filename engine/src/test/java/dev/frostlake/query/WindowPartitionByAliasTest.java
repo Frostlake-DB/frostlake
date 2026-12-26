@@ -46,17 +46,17 @@ public class WindowPartitionByAliasTest extends BaseDatabaseTest {
     @Test
     public void partitionByPlainSelectAlias() {
         // PARTITION BY the alias `nm` (= name) → 3 partitions, so 3 rows survive the top-1 QUALIFY.
-        assertEquals(3, engine.executeQuery(
+        assertEquals("1 ;; 2 ;; 3", rowsInAnyOrder(engine.executeQuery(
             "SELECT id FROM (SELECT id, name AS nm FROM t "
-            + "QUALIFY ROW_NUMBER() OVER (PARTITION BY nm ORDER BY ts DESC) = 1)").getRowCount());
+            + "QUALIFY ROW_NUMBER() OVER (PARTITION BY nm ORDER BY ts DESC) = 1)")));
     }
 
     @Test
     public void partitionByComputedAliasDedup() {
         // The cloud-loader shape: PARTITION BY a computed alias in an inline QUALIFY.
-        assertEquals(3, engine.executeQuery(
+        assertEquals("1 ;; 2 ;; 3", rowsInAnyOrder(engine.executeQuery(
             "SELECT id FROM (SELECT id, LOWER(name) AS lo FROM t "
-            + "QUALIFY ROW_NUMBER() OVER (PARTITION BY lo ORDER BY ts DESC) = 1)").getRowCount());
+            + "QUALIFY ROW_NUMBER() OVER (PARTITION BY lo ORDER BY ts DESC) = 1)")));
     }
 
     @Test
@@ -85,15 +85,15 @@ public class WindowPartitionByAliasTest extends BaseDatabaseTest {
     public void baseColumnTakesPrecedenceOverSameNamedAlias() {
         // 'name' in PARTITION BY resolves to the base column, not the alias that renamed a constant to `name`.
         // A/B/C base-name groups → 3 partitions (if it used the constant alias, it'd be 1).
-        assertEquals(3, engine.executeQuery(
+        assertEquals("1 ;; 2 ;; 3", rowsInAnyOrder(engine.executeQuery(
             "SELECT id FROM (SELECT id, 'X' AS name FROM t "
-            + "QUALIFY ROW_NUMBER() OVER (PARTITION BY name ORDER BY id) = 1)").getRowCount());
+            + "QUALIFY ROW_NUMBER() OVER (PARTITION BY name ORDER BY id) = 1)")));
     }
 
     @Test
     public void partitionByBaseColumnStillWorks() {
         // Regression: a plain base-column PARTITION BY is unaffected.
-        assertEquals(3, engine.executeQuery(
-            "SELECT id FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY name ORDER BY ts DESC) = 1").getRowCount());
+        assertEquals("1 ;; 2 ;; 3", rowsInAnyOrder(engine.executeQuery(
+            "SELECT id FROM t QUALIFY ROW_NUMBER() OVER (PARTITION BY name ORDER BY ts DESC) = 1")));
     }
 }

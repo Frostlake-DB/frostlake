@@ -165,4 +165,13 @@ public class HashAggTest extends BaseDatabaseTest {
         assertEquals("false",
             relation("(SELECT HASH_AGG(a) FROM hnn) = (SELECT HASH_AGG(a) FROM hz)"));
     }
+
+    /** The function hashes at least one expression. */
+    @Test
+    public void aCallWithoutAnArgumentIsCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [HASH_AGG()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT HASH_AGG()"));
+    }
 }

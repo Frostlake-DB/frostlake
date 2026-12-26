@@ -16,8 +16,10 @@
 
 package dev.frostlake.persistence;
 
+import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.DatabaseEngine;
 import dev.frostlake.config.EngineConfig;
+import dev.frostlake.http.SessionContext;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
 
@@ -28,6 +30,7 @@ import java.io.File;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -54,15 +57,19 @@ public class ViewStreamRebindWalTest {
     }
 
     private DatabaseEngine walEngine() throws Exception {
+        final DatabaseEngine engine = new DatabaseEngine(walConfig());
+        engines.add(engine);
+        return engine;
+    }
+
+    private EngineConfig walConfig() throws Exception {
         if (dir == null) {
             dir = Files.createTempDirectory("view_stream_rebind_wal_");
         }
         final EngineConfig config = new EngineConfig();
         config.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true");
         config.setProperty(EngineConfig.PROP_DURABILITY_WAL_FILE, dir.resolve("wal.log").toString());
-        final DatabaseEngine engine = new DatabaseEngine(config);
-        engines.add(engine);
-        return engine;
+        return config;
     }
 
     private static void run(final DatabaseEngine engine, final String... statements) {
@@ -120,7 +127,7 @@ public class ViewStreamRebindWalTest {
             "CREATE VIEW v AS SELECT a FROM t", "CREATE STREAM vs ON VIEW v", "CREATE STREAM fresh ON VIEW v",
             "INSERT INTO t VALUES (1)", "CREATE TABLE sink (a INT)", "INSERT INTO sink SELECT a FROM fresh",
             "DROP TABLE t", "CREATE TABLE t (a INT)");
-        answer(first, "SELECT SYSTEM$STREAM_HAS_DATA('d.public.vs')");
+        assertEquals("false", answer(first, "SELECT SYSTEM$STREAM_HAS_DATA('d.public.vs')"));
         assertEquals("false", answer(first, "SELECT SYSTEM$STREAM_HAS_DATA('d.public.fresh')"));
         run(first, "INSERT INTO d.public.t VALUES (4)");
         final String listed = listing(first);
@@ -168,6 +175,80 @@ public class ViewStreamRebindWalTest {
         assertEquals(listed, listing(recovered));
         assertEquals(after, answer(recovered, "SELECT a FROM d.public.vs ORDER BY 1"));
         assertEquals("7 ;; 8", after, "before the crash the stream read " + before);
+    }
+
+    /** A checkpoint waits for every open transaction: until one is written, the log keeps the re-bind itself. */
+    @Test
+    public void aRebindUnderAnotherSessionsTransactionSurvivesACrash() throws Exception {
+        assertRebindSurvivesUnderATransaction("SELECT SYSTEM$STREAM_HAS_DATA('d.\"low s\".\"v''s\"')", "false");
+    }
+
+    @Test
+    public void aRefusedReadsRebindUnderAnotherSessionsTransactionSurvivesACrash() throws Exception {
+        assertRebindSurvivesUnderATransaction("SELECT a FROM d.\"low s\".\"v's\"", "SQL compilation error: Change"
+            + " tracking is not enabled or has been missing for the time range requested on table 'D.PUBLIC.T'.");
+    }
+
+    private void assertRebindSurvivesUnderATransaction(final String read, final String answered) throws Exception {
+        final EngineConfig config = walConfig();
+        final ConcurrentDatabaseEngine first = new ConcurrentDatabaseEngine(config);
+        try {
+            final SessionContext holder = first.createSession();
+            final SessionContext session = first.createSession();
+            for (final String sql : Arrays.asList("CREATE DATABASE d", "CREATE SCHEMA d.\"low s\"",
+                    "CREATE TABLE d.public.other (a INT)", "CREATE TABLE d.public.t (a INT)",
+                    "CREATE VIEW d.public.v AS SELECT a FROM d.public.t",
+                    "CREATE STREAM d.\"low s\".\"v's\" ON VIEW d.public.v", "DROP TABLE d.public.t",
+                    "CREATE TABLE d.public.t (a INT)")) {
+                first.execute(sql, session);
+            }
+            first.execute("BEGIN", holder);
+            first.execute("INSERT INTO d.public.other VALUES (1)", holder);
+            String answer;
+            try {
+                answer = String.valueOf(first.executeQuery(read, session).getRows().get(0).getValue(0));
+            } catch (final RuntimeException refused) {
+                answer = String.valueOf(refused.getMessage()).replace("\n", " ");
+            }
+            assertEquals(answered, answer);
+            first.execute("INSERT INTO d.public.t VALUES (4)", session);
+            final DatabaseEngine recovered = walEngine();
+            assertEquals("[]", recovered.getWalReplayFailures().toString());
+            assertEquals("4", answer(recovered, "SELECT a FROM d.\"low s\".\"v's\""));
+            // The transaction that was open never committed.
+            assertEquals("0", answer(recovered, "SELECT COUNT(*) FROM d.public.other"));
+        } finally {
+            first.shutdown();
+        }
+    }
+
+    /** What the streams of a schema read once UNDROP brought it back, as it was without the restart. */
+    private void assertBoundAlikeAfterUndrop(final String drop, final String undrop) throws Exception {
+        final DatabaseEngine first = walEngine();
+        run(first, "CREATE DATABASE d", "USE SCHEMA d.public", "CREATE TABLE t (a INT)", "CREATE DATABASE h",
+            "CREATE SCHEMA h.s2", "CREATE STREAM h.s2.st ON TABLE d.public.t", "CREATE VIEW h.s2.v AS SELECT a FROM d.public.t",
+            "CREATE STREAM h.s2.vs ON VIEW h.s2.v", "INSERT INTO d.public.t VALUES (1)",
+            "ALTER TABLE d.public.t RENAME TO d.public.old_t", "CREATE TABLE d.public.t (a INT)",
+            "INSERT INTO d.public.t VALUES (2)", drop);
+        first.checkpoint();
+        final DatabaseEngine recovered = walEngine();
+        run(first, undrop);
+        run(recovered, undrop);
+        final String table = answer(first, "SELECT a FROM h.s2.st ORDER BY 1");
+        assertEquals("1", table);
+        assertEquals(table, answer(recovered, "SELECT a FROM h.s2.st ORDER BY 1"));
+        assertEquals(answer(first, "SELECT a FROM h.s2.vs ORDER BY 1"),
+            answer(recovered, "SELECT a FROM h.s2.vs ORDER BY 1"));
+    }
+
+    @Test
+    public void aStreamOfADroppedSchemaKeepsItsTableAcrossARestart() throws Exception {
+        assertBoundAlikeAfterUndrop("DROP SCHEMA h.s2", "UNDROP SCHEMA h.s2");
+    }
+
+    @Test
+    public void aStreamOfADroppedDatabaseKeepsItsTableAcrossARestart() throws Exception {
+        assertBoundAlikeAfterUndrop("DROP DATABASE h", "UNDROP DATABASE h");
     }
 
     private static void deleteRecursively(final File file) {

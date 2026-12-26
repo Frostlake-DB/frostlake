@@ -91,7 +91,7 @@ public class ChangeTrackingRefusalOrderTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE STREAM swu ON VIEW vwu");
         assertAnswer("View VD0 successfully created.",
             "CREATE OR REPLACE VIEW vd0 AS SELECT id FROM (SELECT id FROM a) WHERE id > 0");
-        answer("CREATE OR REPLACE STREAM sd0 ON VIEW vd0");
+        engine.execute("CREATE OR REPLACE STREAM sd0 ON VIEW vd0");
         assertAnswer("View VDI successfully created.", "CREATE OR REPLACE VIEW vdi AS SELECT DISTINCT id FROM a");
         assertAnswer("REFUSED SQL compilation error: line 1 at position 30: | Change tracking is not supported on "
                 + "queries with DISTINCT. Remove the DISTINCT keyword from the query or from the definition of the "
@@ -103,7 +103,7 @@ public class ChangeTrackingRefusalOrderTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE STREAM sli ON VIEW vli");
         assertAnswer("View VCT successfully created.",
             "CREATE OR REPLACE VIEW vct AS WITH c AS (SELECT id FROM a) SELECT id FROM c");
-        answer("CREATE OR REPLACE STREAM sct ON VIEW vct");
+        engine.execute("CREATE OR REPLACE STREAM sct ON VIEW vct");
         assertAnswer("View VFX successfully created.",
             "CREATE OR REPLACE VIEW vfx AS SELECT id, f716(id) + 1 fx FROM a WHERE id > 0");
         assertAnswer("Stream SFX successfully created.", "CREATE OR REPLACE STREAM sfx ON VIEW vfx");
@@ -117,7 +117,9 @@ public class ChangeTrackingRefusalOrderTest extends MeasuredCellsTestSupport {
                 + "role <ROLE> must have at least one privilege granted on TABLE VW2.",
             "SELECT id, rn FROM vw2 ORDER BY 1");
         engine.execute("SHOW VIEWS LIKE 'V%'");
-        answer("SELECT \"name\", \"change_tracking\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
+        assertEngineAnswer("VAGG|OFF ;; VC|OFF ;; VCT|ON ;; VD|OFF ;; VD0|ON ;; VDI|OFF ;; VFX|ON ;; VL|OFF ;; "
+                + "VLI|OFF ;; VQ|OFF ;; VS|OFF ;; VS2|OFF ;; VU|ON ;; VUP|ON ;; VUW|ON ;; VW3|ON ;; VWU|OFF",
+            "SELECT \"name\", \"change_tracking\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
     }
 
     @Test
@@ -218,7 +220,7 @@ public class ChangeTrackingRefusalOrderTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE STREAM s_vwg ON VIEW vwg");
         assertAnswer("View VDX successfully created.",
             "CREATE OR REPLACE VIEW vdx AS SELECT x.id FROM (SELECT id FROM a) x JOIN a ON x.id = a.id");
-        answer("CREATE OR REPLACE STREAM s_vdx ON VIEW vdx");
+        engine.execute("CREATE OR REPLACE STREAM s_vdx ON VIEW vdx");
         assertAnswer("View VUA successfully created.",
             "CREATE OR REPLACE VIEW vua AS SELECT id FROM a UNION ALL SELECT id FROM a WHERE id > 1");
         assertAnswer("Stream S_VUA successfully created.", "CREATE OR REPLACE STREAM s_vua ON VIEW vua");
@@ -288,7 +290,10 @@ public class ChangeTrackingRefusalOrderTest extends MeasuredCellsTestSupport {
                 + "queries with LIMIT. (inside view 'TEST_DB.TEST_SCHEMA.VLO').",
             "ALTER VIEW vlo SET CHANGE_TRACKING = TRUE");
         engine.execute("SHOW VIEWS LIKE 'V%'");
-        answer("SELECT \"name\", \"change_tracking\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
+        assertEngineAnswer("VAW|OFF ;; VCD|OFF ;; VDG|OFF ;; VDW|OFF ;; VDX|ON ;; VFF|OFF ;; VG|OFF ;; VGW|OFF ;; "
+                + "VH|OFF ;; VLC|OFF ;; VLG|OFF ;; VLJ|OFF ;; VLO|OFF ;; VMX|OFF ;; VORD|ON ;; VSM|OFF ;; VSW|OFF ;; "
+                + "VTOP|OFF ;; VUA|ON ;; VUA2|OFF ;; VUN|OFF ;; VWG|OFF ;; VWS|OFF",
+            "SELECT \"name\", \"change_tracking\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) ORDER BY 1");
     }
 
     @Test
@@ -659,7 +664,7 @@ public class ChangeTrackingRefusalOrderTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE STREAM s_w22 ON VIEW w22");
         assertAnswer("View W23 successfully created.",
             "CREATE OR REPLACE VIEW w23 AS SELECT a.id FROM a NATURAL JOIN a b");
-        answer("CREATE OR REPLACE STREAM s_w23 ON VIEW w23");
+        engine.execute("CREATE OR REPLACE STREAM s_w23 ON VIEW w23");
         assertAnswer("View W24 successfully created.",
             "CREATE OR REPLACE VIEW w24 AS WITH RECURSIVE r (n) AS (SELECT 1 UNION ALL SELECT n + 1 FROM r WHERE n < "
                 + "3) SELECT n FROM r");

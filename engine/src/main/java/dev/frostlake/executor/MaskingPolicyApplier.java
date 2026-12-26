@@ -18,8 +18,11 @@ package dev.frostlake.executor;
 
 import dev.frostlake.executor.expressions.Expression;
 import dev.frostlake.executor.expressions.UnsupportedSubqueryException;
+import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.PolicyReferences;
+import dev.frostlake.metastore.QualifiedName;
 import dev.frostlake.metastore.TagMaskingPolicies;
+import dev.frostlake.metastore.Taggable;
 import dev.frostlake.metastore.model.MaskingPolicy;
 import dev.frostlake.metastore.model.Parameter;
 import dev.frostlake.metastore.model.RowAccessPolicy;
@@ -84,6 +87,22 @@ final class MaskingPolicyApplier {
     }
 
     /**
+     * Whether a masking policy answers in place of a column's values: one attached to the column, or one a tag that
+     * reaches it carries.
+     *
+     * @param table  the table the column belongs to
+     * @param column the column
+     * @return whether its reader is handed a policy's answers
+     */
+    boolean masks(final Table table, final TableColumn column) {
+        if (executor.getSecurityManager() == null) {
+            return false;
+        }
+        return column.hasMaskingPolicy() || executor.getCatalog().isTagMaskingInUse()
+            && !TagMaskingPolicies.of(executor.getCatalog(), table, column).isEmpty();
+    }
+
+    /**
      * A table's rows as a query reads them: each column a masking policy is attached to holds the policy's answer
      * for the reading role, the policy evaluated over the row as stored. Every role is masked; a body that exempts
      * one names it, as a CURRENT_ROLE() body does.
@@ -120,9 +139,12 @@ final class MaskingPolicyApplier {
             String attached = column.hasMaskingPolicy() ? column.getMaskingPolicyName() : null;
             List<String> using = column.getMaskingPolicyArguments();
             RuntimeException tagConflict = null;
-            if (attached == null && byTags) {
-                // A policy attached to the column is its own; else the tags reaching it may give it one of its type.
-                final TableColumn tagged = owner != null && owner != relation && owner.hasColumn(column.getName())
+            // A policy attached to the column is its own; else the tags reaching it may give it one of its type. A
+            // column the relation adds to the table's own, a stream's METADATA$ACTION, METADATA$ISUPDATE and
+            // METADATA$ROW_ID, is no column of the table and no tag reaches it.
+            final boolean ownColumn = owner == null || owner == relation || owner.hasColumn(column.getName());
+            if (attached == null && byTags && ownColumn) {
+                final TableColumn tagged = owner != null && owner != relation
                     ? owner.getColumn(column.getName()) : column;
                 final List<String> tagPolicies = TagMaskingPolicies.of(executor.getCatalog(), owner, tagged);
                 if (tagPolicies.size() > 1) {
@@ -137,7 +159,16 @@ final class MaskingPolicyApplier {
                     } catch (final RuntimeException gone) {
                         using.clear();
                     }
+                    for (int argument = 1; argument < using.size(); argument++) {
+                        if (!relation.hasColumn(using.get(argument))) {
+                            tagConflict = new RuntimeException(TagMaskingPolicies.argumentMissing(
+                                (owner == null ? relation : owner).getQualifiedName() + "." + column.getName()));
+                        }
+                    }
                 }
+            }
+            if (column.getMaskingRefusal() != null) {
+                tagConflict = new RuntimeException(column.getMaskingRefusal());
             }
             if (attached != null || tagConflict != null) {
                 slots.add(i);
@@ -248,12 +279,65 @@ final class MaskingPolicyApplier {
         final Expression body;
         try {
             body = ExpressionEvaluator.parse("(" + rewriteCurrentTagFunctions(
-                ParameterReferences.bound(policy.getBody(), parameterNames(policy), bound), table.getName(),
+                ParameterReferences.bound(policy.getBody(), parameterNames(policy), bound), objectName(column, table),
                 SqlIdentifiers.spellCanonicalEscaped(column.getName())) + ")");
         } catch (final RuntimeException unbound) {
             return new DeferredFault(unbound);
         }
         return maskedValue(evaluator, body, row, column);
+    }
+
+    /** The object a masked column's tag functions read: the view or the dynamic table it is of, else its table. */
+    private static String objectName(final TableColumn column, final Table table) {
+        return column.getMaskedOn() != null ? column.getMaskedOn() : table.getName();
+    }
+
+    /**
+     * Masks a view's or a dynamic table's columns by the tags that reach them - on the column, on the object, on its
+     * schema and on its database (documented) - as a table's are: a policy attached to the column itself wins, two
+     * policies refuse a read of the column, and so does a conditional one reading a column the object does not have.
+     * The relation's rows are masked already as the tables beneath were read, whose policies apply first (documented).
+     *
+     * @param holder   the view or the dynamic table
+     * @param home     its database and schema
+     * @param name     its own name
+     * @param declared its columns, which carry their tags, or null where it keeps none
+     * @param relation the relation a query reads it as
+     * @return whether a tag masks a column
+     */
+    boolean stampTagPolicies(final Taggable holder, final String[] home, final String name,
+                             final List<TableColumn> declared, final Table relation) {
+        final Catalog catalog = executor.getCatalog();
+        if (executor.getSecurityManager() == null || !catalog.isTagMaskingInUse()) {
+            return false;
+        }
+        final String object = SqlIdentifiers.spellAlreadyCanonicalPath(QualifiedName.join(home[0], home[1], name));
+        final List<TableColumn> own = declared == null ? relation.getColumns() : declared;
+        boolean masked = false;
+        for (final TableColumn column : own) {
+            final TableColumn read = relation.hasColumn(column.getName()) ? relation.getColumn(column.getName()) : null;
+            if (read == null || read.hasMaskingPolicy()) {
+                continue;
+            }
+            final List<String[]> policies = TagMaskingPolicies.sources(catalog, home[0], home[1], holder, column);
+            if (policies.isEmpty()) {
+                continue;
+            }
+            final String full = object + "." + column.getName();
+            List<String> arguments = new ArrayList<>();
+            String refusal = policies.size() > 1 ? TagMaskingPolicies.conflict(full) : null;
+            if (refusal == null) {
+                arguments = parameterNames(catalog.findMaskingPolicyExact(policies.get(0)[0]));
+                for (int i = 1; i < arguments.size(); i++) {
+                    if (!relation.hasColumn(arguments.get(i))) {
+                        refusal = TagMaskingPolicies.argumentMissing(full);
+                    }
+                }
+            }
+            read.maskAs(object, policies.get(0)[0], arguments, refusal);
+            masked = true;
+        }
+        return masked;
     }
 
     private static List<String> parameterNames(final MaskingPolicy policy) {
@@ -308,7 +392,7 @@ final class MaskingPolicyApplier {
         }
         String body = SqlIdentifierSubstitution.substituteParameters(policy.getBody(), names, bound);
         // Resolve tag-context functions against the column/table being masked.
-        body = rewriteCurrentTagFunctions(body, table.getName(), columnExpr);
+        body = rewriteCurrentTagFunctions(body, objectName(column, table), columnExpr);
         return "(" + body + ")";
     }
 

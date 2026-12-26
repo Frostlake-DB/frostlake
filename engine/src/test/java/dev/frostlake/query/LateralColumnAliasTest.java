@@ -86,12 +86,12 @@ public class LateralColumnAliasTest extends BaseDatabaseTest {
     @Test
     public void forwardReferenceToLaterAliasIsNotAllowed() {
         // 'a' is defined AFTER the item that references it → not resolvable (matches Snowflake).
-        assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
+        assertEquals("SQL compilation error: error line 1 at position 7\ninvalid identifier 'A'", assertThrows(RuntimeException.class, new org.junit.jupiter.api.function.Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT a + 1 AS c, 5 AS a FROM t");
             }
-        });
+        }).getMessage());
     }
 
     @Test

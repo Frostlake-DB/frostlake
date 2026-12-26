@@ -42,7 +42,9 @@ public class SetOperationTextRangeTest extends MeasuredCellsTestSupport {
         assertAnswer("REFUSED Numeric value '1e39' is not recognized", "SELECT id FROM tst EXCEPT SELECT '1e39'");
         assertAnswer("REFUSED Numeric value '1e38' is out of range", "SELECT id FROM tst UNION SELECT '1e38'");
         assertAnswer("REFUSED Numeric value '1e39' is not recognized", "SELECT '1e39' UNION ALL SELECT id FROM tst");
-        answer("CREATE OR REPLACE TABLE tsw AS SELECT id FROM tst UNION ALL SELECT '1e39'");
+        assertEngineAnswer("REFUSED DML operation to table TEST_DB.TEST_SCHEMA.TSW failed on column ID with error: "
+                + "Numeric value '1e39' is not recognized",
+            "CREATE OR REPLACE TABLE tsw AS SELECT id FROM tst UNION ALL SELECT '1e39'");
         assertAnswer("5 ;; 99999999999999999999999999999999999999",
             "SELECT id FROM tst UNION ALL SELECT '99999999999999999999999999999999999999'");
         assertAnswer("5.0 ;; 12.5", "SELECT id FROM tst UNION ALL SELECT '12.5'");

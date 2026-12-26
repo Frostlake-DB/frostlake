@@ -22,7 +22,7 @@
       {"sql": "SELECT OBJECT_INSERT(OBJECT_CONSTRUCT('a', 1), 'b', TRY_PARSE_JSON(NULL), TRUE)",
        "expect": {"value": "{\"a\":1}"}}
     ]},
-    {"name": "a-duplicate-key-without-the-update-flag-errors", "steps": [
+    {"name": "a-duplicate-key-without-the-update-flag-errors", "tags": ["any-refusal"], "steps": [
       {"sql": "SELECT OBJECT_INSERT(OBJECT_CONSTRUCT('a', 1), 'a', 2)", "expect": {"error": {}}}
     ]},
     {"name": "the-update-flag-replaces-the-value", "steps": [

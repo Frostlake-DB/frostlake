@@ -24,8 +24,8 @@ import dev.frostlake.transaction.WriteSetSavepoint;
  * The savepoint of one DML statement inside an explicit transaction: when the statement fails, its own changes
  * are undone and the transaction stays open with everything else in it. A statement of a block, of a procedure's
  * body or one a handler issues is such a statement of its own, so what ran before it keeps its changes whatever
- * becomes of the block or the CALL (live-verified). Outside an explicit transaction a statement commits or rolls
- * back by itself, and there is nothing to mark.
+ * becomes of the block or the CALL (live-verified). The transaction a session with AUTOCOMMIT off holds open is one
+ * too. Outside such a transaction a statement commits or rolls back by itself, and there is nothing to mark.
  */
 final class StatementSavepoint {
 
@@ -50,7 +50,7 @@ final class StatementSavepoint {
      */
     static StatementSavepoint begin(final QueryExecutor queryExecutor) {
         final TransactionManager transactions = queryExecutor.getTransactionManager();
-        if (!queryExecutor.isDeferredApply() || !transactions.isLastingTransaction()) {
+        if (!transactions.isLastingTransaction()) {
             return NONE;
         }
         final Transaction transaction = transactions.getCurrentTransaction();
@@ -63,7 +63,7 @@ final class StatementSavepoint {
      * @param completed whether the statement ran to its end
      */
     void end(final boolean completed) {
-        if (savepoint == null || transactions.getCurrentTransaction() != transaction) {
+        if (transaction == null || transactions.getCurrentTransaction() != transaction) {
             // No mark, or the transaction it was taken in is over.
             return;
         }

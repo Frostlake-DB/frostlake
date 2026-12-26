@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
 /**
  * Outbound shares are kept as they are declared: CREATE SHARE reads a comment, ALTER SHARE changes the comment and
  * the accounts the share reaches, DROP SHARE removes it, SHOW SHARES lists it as OUTBOUND and DESCRIBE SHARE answers
- * the objects granted to it - none. Embedded only: the statements are the documented ones and none of the answers
+ * the objects granted to it. Embedded only: the statements are the documented ones and none of the answers
  * is measured against an account.
  */
 public class ShareStatementsTest extends MeasuredCellsTestSupport {
@@ -46,18 +46,18 @@ public class ShareStatementsTest extends MeasuredCellsTestSupport {
     @Test
     public void aShareIsCreatedListedAlteredAndDropped() {
         assertAnswer("Share SH_A successfully created.", "CREATE SHARE sh_a COMMENT = 'one'");
-        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A|||SYSADMIN|one||",
+        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A|||SYSADMIN|one||true",
             listed("SHOW SHARES LIKE 'SH_A'"));
         assertAnswer("Statement executed successfully.", "ALTER SHARE sh_a SET COMMENT = 'two'");
         assertAnswer("Statement executed successfully.", "ALTER SHARE sh_a ADD ACCOUNTS = org1.acc1, org1.acc2");
-        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A||ORG1.ACC1, ORG1.ACC2|SYSADMIN|two||",
+        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A||ORG1.ACC1,ORG1.ACC2|SYSADMIN|two||true",
             listed("SHOW SHARES LIKE 'SH_A'"));
         assertAnswer("Statement executed successfully.", "ALTER SHARE sh_a REMOVE ACCOUNTS = org1.acc1");
         assertAnswer("Statement executed successfully.", "ALTER SHARE sh_a UNSET COMMENT");
-        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A||ORG1.ACC2|SYSADMIN|||",
+        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A||ORG1.ACC2|SYSADMIN|||true",
             listed("SHOW SHARES LIKE 'SH_A'"));
         assertAnswer("Statement executed successfully.", "ALTER SHARE sh_a SET ACCOUNTS = org2.acc9 COMMENT = 'c'");
-        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A||ORG2.ACC9|SYSADMIN|c||",
+        assertEquals("<TS>|OUTBOUND|ABCORG.ABC12345|SH_A||ORG2.ACC9|SYSADMIN|c||true",
             listed("SHOW SHARES LIKE 'SH_A'"));
         assertEquals("", answer("DESCRIBE SHARE sh_a"));
         assertAnswer("SH_A successfully dropped.",

@@ -18,6 +18,10 @@ package dev.frostlake.scripting;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.function.Executable;
+
+import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a Scala function's errors read as. An exception its handler raises reaches SQL as {@code User Error
@@ -259,5 +263,19 @@ public class ScalaFunctionErrorTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE FUNCTION sctwo(a NUMBER) RETURNS NUMBER LANGUAGE SCALA RUNTIME_VERSION = '2.12' "
                 + "HANDLER = 'H.f' AS $$\nobject H {\n  def f(a: Int): Int = {\n    val b: Int = \"s\"\n    a\n  "
                 + "}\n}\n$$");
+    }
+
+    @Test
+    public void anObjectThatCannotBeInitializedFailsTheStatement() {
+        assertAnswer("Function SINIT successfully created.",
+            "CREATE OR REPLACE FUNCTION sinit(a NUMBER) RETURNS NUMBER LANGUAGE SCALA RUNTIME_VERSION = '2.12' "
+                + "HANDLER = 'H.f' AS $$ object H { val bound = \"none\".toInt; def f(a: Int): Int = bound } $$");
+        final RuntimeException failed = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery("SELECT sinit(1)");
+            }
+        });
+        assertTrue(failed.getMessage().contains("java.lang.ExceptionInInitializerError"), failed.getMessage());
     }
 }

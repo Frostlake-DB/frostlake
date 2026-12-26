@@ -32,6 +32,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class AutoTemporalDetectionTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private String scalar(final String sql) {
         return engine.executeQuery(sql).getRows().get(0).getValue(0).toString();
     }
@@ -44,6 +55,12 @@ public class AutoTemporalDetectionTest extends BaseDatabaseTest {
         engine.execute("CREATE OR REPLACE TABLE ts_in (ts TIMESTAMP_NTZ(9))");
         engine.execute("INSERT INTO ts_in VALUES ('" + literal + "')");
         return scalar("SELECT ts FROM ts_in");
+    }
+
+    /** The message an INSERT of {@code literal} into a TIMESTAMP_NTZ column is refused with. */
+    private String writeRefusal(final String literal) {
+        engine.execute("CREATE OR REPLACE TABLE ts_in (ts TIMESTAMP_NTZ(9))");
+        return refusal("INSERT INTO ts_in VALUES ('" + literal + "')");
     }
 
     @Test
@@ -78,12 +95,8 @@ public class AutoTemporalDetectionTest extends BaseDatabaseTest {
         // A zero-padded seconds field reads as its value when CAST ...
         assertEquals("9999-12-31T00:00:03", castAndRead("9999-12-31 00:00:003"));
         // ... but a genuinely out-of-range value is still rejected.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT '2024-01-01 00:00:599'::TIMESTAMP_NTZ");
-            }
-        });
+        assertEquals("Timestamp '2024-01-01 00:00:599' is not recognized",
+            refusal("SELECT '2024-01-01 00:00:599'::TIMESTAMP_NTZ"));
     }
 
     @Test
@@ -93,42 +106,20 @@ public class AutoTemporalDetectionTest extends BaseDatabaseTest {
         // '9999-12-31 00:00:003' is not recognized", and so do an over-wide month, day, hour, minute and
         // a 5-digit year — while the very same literals CAST fine. Fields NARROWER than canonical stay
         // legal on the write path.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                insertAndRead("9999-12-31 00:00:003");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                insertAndRead("2024-001-01 00:00:03");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                insertAndRead("02024-01-01 00:00:03");
-            }
-        });
+        assertEquals("DML operation to table TS_IN failed on column TS with error: Timestamp '9999-12-31 00:00:003' is not recognized",
+            writeRefusal("9999-12-31 00:00:003"));
+        assertEquals("DML operation to table TS_IN failed on column TS with error: Timestamp '2024-001-01 00:00:03' is not recognized",
+            writeRefusal("2024-001-01 00:00:03"));
+        assertEquals("DML operation to table TS_IN failed on column TS with error: Timestamp '02024-01-01 00:00:03' is not recognized",
+            writeRefusal("02024-01-01 00:00:03"));
         assertEquals("2024-01-01T00:00:03", insertAndRead("2024-1-01 00:00:3"));
         assertEquals("2024-01-01T00:00:03", insertAndRead("2024-01-01 00:00:03"));
     }
 
     @Test
     public void unparseableTextIsStillRejected() {
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT 'not a date'::TIMESTAMP_NTZ");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT '2024-13-45'::TIMESTAMP_NTZ");
-            }
-        });
+        assertEquals("Timestamp 'not a date' is not recognized", refusal("SELECT 'not a date'::TIMESTAMP_NTZ"));
+        assertEquals("Timestamp '2024-13-45' is not recognized", refusal("SELECT '2024-13-45'::TIMESTAMP_NTZ"));
     }
 
     @Test
@@ -148,24 +139,10 @@ public class AutoTemporalDetectionTest extends BaseDatabaseTest {
         assertEquals("2024-01-01T00:00:03.500", castAndRead("2024-01-01 00:00:003.5"));
         assertEquals("9999-12-31", scalar("SELECT TO_DATE('9999-012-31')"));
         // Out of range stays an error: month 13, day 32, hour 25.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT '9999-013-31'::DATE");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT '9999-12-032'::DATE");
-            }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                engine.executeQuery("SELECT '2024-01-01 025:00:00'::TIMESTAMP_NTZ");
-            }
-        });
+        assertEquals("Date '9999-013-31' is not recognized", refusal("SELECT '9999-013-31'::DATE"));
+        assertEquals("Date '9999-12-032' is not recognized", refusal("SELECT '9999-12-032'::DATE"));
+        assertEquals("Timestamp '2024-01-01 025:00:00' is not recognized",
+            refusal("SELECT '2024-01-01 025:00:00'::TIMESTAMP_NTZ"));
     }
 
     @Test

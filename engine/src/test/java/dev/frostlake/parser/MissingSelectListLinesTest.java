@@ -28,7 +28,7 @@ public class MissingSelectListLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void theStatementIsReadOn() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 7 unexpected 'FROM'. | syntax error "
@@ -88,7 +88,7 @@ public class MissingSelectListLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void otherClausesAndQueries() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 14 unexpected 'WHERE'. | syntax "
@@ -190,7 +190,7 @@ public class MissingSelectListLinesTest extends MeasuredCellsTestSupport {
 
     @Test
     public void subqueriesBlocksAndScripts() {
-        answer(
+        engine.execute(
             "CREATE OR REPLACE TABLE t (a INT, b INT)");
         assertAnswer(
             "REFUSED SQL compilation error: | syntax error line 1 at position 8 unexpected 'SELECT'. | syntax "

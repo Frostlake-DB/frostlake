@@ -133,23 +133,4 @@ public class SpreadAccumulator
         }
         return AggregateNumerics.exactVarianceAtDeclaredScale(moments, sample, maxScale);
     }
-
-    @Override
-    public void reset() {
-        decfloatMoments.reset();
-        moments.reset();
-        floatMoments.reset();
-        maxScale = 0;
-        approximate = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final SpreadAccumulator o = (SpreadAccumulator) other;
-        decfloatMoments.merge(o.decfloatMoments);
-        moments.merge(o.moments);
-        floatMoments.merge(o.floatMoments);
-        maxScale = Math.max(maxScale, o.maxScale);
-        approximate = approximate || o.approximate;
-    }
 }

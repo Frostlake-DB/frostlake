@@ -24,6 +24,7 @@ package dev.frostlake.types;
  * widthless string it stays itself when it leads a fold: {@code COALESCE(key, 'x')} is bare VARCHAR too.
  */
 public class LengthlessStringType extends StringType {
+    private static final long serialVersionUID = -4111196647725553527L;
 
     public LengthlessStringType() {
         super("VARCHAR", StringResultWidths.UNBOUNDED);

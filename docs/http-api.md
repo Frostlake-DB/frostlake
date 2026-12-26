@@ -1,12 +1,16 @@
 # HTTP API
 
-`dev.frostlake.http.DatabaseHttpServer` (`data/start-http-server.sh [PORT] [-f init.sql]`, default port
-18082) serves the engine as JSON over HTTP. Every Frostlake driver speaks this protocol, and so does the JDBC
-driver's `jdbc:frostlake://host:port/db` transport. Nothing is authenticated — see [scope.md](scope.md).
+`dev.frostlake.http.DatabaseHttpServer` (`data/start-http-server.sh [PORT] [--data dir] [-f init.sql]`,
+default port 18082) serves the engine as JSON over HTTP. With `--data <dir>` its data outlives it - see
+[persistence.md](persistence.md); without, it ends with the server. `DatabaseHttpServer <port> <file>` reads its
+configuration from a named properties file, and does not start where that file cannot be read. Every Frostlake driver speaks this protocol, and so does the
+JDBC driver's `jdbc:frostlake://host:port/db` transport. Nothing is authenticated — see [scope.md](scope.md).
 
 The same server also answers Snowflake's REST APIs for resource management under `/api/v2` — see
 [rest-api.md](rest-api.md) — and the endpoints the Snowflake JDBC driver itself talks to, so that driver
-connects unchanged — see [The Snowflake JDBC driver](#the-snowflake-jdbc-driver).
+connects unchanged — see [The Snowflake JDBC driver](#the-snowflake-jdbc-driver). Snowpipe Streaming clients write
+rows through the REST API of its high-performance architecture under `/v2/streaming` — see
+[snowpipe-streaming.md](snowpipe-streaming.md).
 
 ## `POST /api/execute`
 
@@ -65,7 +69,8 @@ fails as the account fails it: 200 with `success: false` and `SQL compilation er
 Several statements in one request are **refused unless the caller asks for them**, as the account refuses them:
 `Actual statement count 2 did not match the desired statement count 1.` Ask with `multiStatementCount` on the
 request, or with `ALTER SESSION SET MULTI_STATEMENT_COUNT = n` for the session; `0` allows any number. The count
-is matched in both directions, so declaring 2 and sending 1 is refused too. What the account does not count does
+is matched in both directions, so declaring 2 and sending 1 is refused too. A request refused for its count is
+listed in QUERY_HISTORY as a failed query. What the account does not count does
 not count here either: a trailing `;`, an empty statement, a `;` inside a string, a quoted identifier, a comment
 or a `$$…$$` body, and a scripting block counts as one statement. The text is compiled before it is
 counted, as the account compiles it: a text that will not parse is refused with its syntax error whatever its
@@ -240,14 +245,32 @@ is none of the four is refused wherever a procedure's body or an `EXECUTE IMMEDI
 The server uses the same judgement to choose its lock: a request that only reads runs beside other readers, and
 anything else alone.
 
+Requests that wait for the engine are given it in phases, not in the order they came: the requests that run alone
+go one after the other, then every request that only reads and waits runs together. A request that only reads
+starts at once while nothing waits to run alone; once something does, it waits for the readers that run, then for
+the requests that wait to run alone - each once - and then runs with every other reader that waits. A request that
+runs alone waits for the readers that run when it comes, never for one that comes later, and one that comes while
+others run alone and readers wait for them runs after those readers. So the queries that wait behind a stream of
+short loads run together, not in the small groups the loads happened to part them into, and neither side keeps the
+other waiting for good. A long query still delays the load that waits for it, and with it every query that came
+after that load: while loads keep coming, the queries run in rounds as long as the longest query of each.
+
 ## Sessions
 
 A session holds the current database and schema, session variables, `ALTER SESSION` settings and an open
 transaction. It lives until it is released or has been idle for `http.session.idleTimeoutMinutes` minutes: 240 by
 default, Snowflake's four hours (a session policy's `SESSION_IDLE_TIMEOUT_MINS` defaults to the same), and 0 keeps
-every session until it is released. Any request that names the session counts as activity, a heartbeat included.
+every session until it is released. Any request that names the session counts as activity, a heartbeat included,
+and a session is not idle while a request of it runs or waits to run: it idles from the end of its last request.
 The idle sweep runs a quarter of the timeout apart, at least a second and at most five minutes, so a session ends
-within that much of reaching its timeout. Ending one rolls back a transaction it left open.
+within that much of reaching its timeout. Ending one rolls back a transaction it left open; while another
+session's statement keeps the engine, the idle session is ended for its clients at once and its transaction is
+rolled back as soon as the engine is free. What a session created TEMPORARY is dropped as it ends; a session in
+which nothing ran that could create an object - its requests only read, wrote rows, began and ended transactions or
+changed the session itself, in no more than sixteen different statements beside its queries - holds nothing to drop
+and ends without waiting for the engine. A request that came
+before its session ended and reaches its turn only afterwards does not run: it is answered as a failed statement
+(200, `success: false`) with `Session no longer exists.  New login required to access the service.`.
 
 - A request without `sessionId` runs in a new session; the response's `sessionId` names it, and `newSession` is
   `true`.
@@ -265,7 +288,8 @@ within that much of reaching its timeout. Ending one rolls back a transaction it
   refuses then.
 - `SYSTEM$ABORT_SESSION(<CURRENT_SESSION() of a session>)` ends that session as `DELETE /api/sessions/{id}`
   does, once the request that called it is answered: its open transaction is rolled back, and its next
-  request is refused (404). A session may abort itself; the request still answers.
+  request is refused (404). A session may abort itself; the request still answers. Another user's session needs
+  OWNERSHIP of that user or an account administrator.
 
 ### `POST /api/sessions`
 
@@ -304,7 +328,9 @@ cancels. It answers 200 `{"success": true, "sessionId": "…", …}` whether or 
 Frostlake's JDBC driver ends a statement the way the account's driver does: `Statement.setQueryTimeout(n)` sends
 `queryTimeout` with each statement, and `Statement.cancel()` from another thread sends the cancel above. Either way
 the driver raises `SQL execution canceled` with SQLSTATE `57014` and code `604`, and a statement the session's
-`STATEMENT_TIMEOUT_IN_SECONDS` ended with `57014` and `630`.
+`STATEMENT_TIMEOUT_IN_SECONDS` ended with `57014` and `630`. A statement canceled while it still waits for its turn -
+behind another statement of its session or connection, or for the engine - does not run when its turn comes: it
+ends the same way and writes nothing.
 
 ### Keeping a session alive
 
@@ -360,9 +386,10 @@ session is for:
 - A request whose name and password stand for nobody — an unknown name, a wrong password, a user with no password
   or a disabled one — is answered `401` with `WWW-Authenticate: Basic` and the account's sentence for a failed
   login, `Incorrect username or password was specified.` Nothing runs and no session is opened.
-- A request naming a session resumes it by its id alone, which the server chose and only the user who opened it
-  was told. A request cannot name the id of a session to open, and a session nobody signed in to is no session to
-  a request.
+- A request naming a session resumes it by its id alone, which the server chose and only the user who opened it was
+  told. Once that user is disabled or dropped the session is served no further: it answers as one that is not there
+  (404), and a Snowflake driver's as an expired one (`390112`). A request cannot name the id of a session to open, and
+  a session nobody signed in to is no session to a request.
 - A Snowflake driver's login gives its `user` and `password` as it gives them to an account, and is refused with
   the account's code `390100`. Key-pair and OAuth logins are not read.
 - `GET /api/sessions` asks for a name and a password too; `GET /api/health` asks for nothing.
@@ -408,7 +435,176 @@ The setting covers the whole engine - the init script, tasks and every session -
 
 ## `GET /api/health`
 
-200 with `"status": "healthy"` while the server is up.
+200 with `"status": "healthy"` and the number of open sessions (`"activeSessions"`) while the server serves. It asks
+for no credentials and reads no data, so it suits a liveness probe. Give the probe a timeout, and read a refused
+connection as a server that is not there: a server that cannot serve closes its port, it does not keep it open (see
+below).
+
+## Scheduled work: dynamic tables, tasks and alerts
+
+The engine's scheduler is what refreshes a dynamic table once its target lag has passed, fires a started task on its
+schedule and evaluates a started alert. **The server started as its own process - `data/start-http-server.sh`, the
+Docker image, `java … dev.frostlake.http.DatabaseHttpServer` - starts the scheduler as it starts**, so its clients need
+do nothing:
+
+- a dynamic table whose `TARGET_LAG` is a duration (`'1 minute'`, `'2 hours'`) is refreshed once that long has passed
+  since its last refresh - or since it was created, for one that has never refreshed. The scheduler looks every 10
+  seconds, so a refresh starts within 10 seconds of the lag passing. A table with `TARGET_LAG = DOWNSTREAM` refreshes
+  when a table that reads it does, and a suspended table waits for its `RESUME`. Each such refresh is listed by
+  `INFORMATION_SCHEMA.DYNAMIC_TABLE_REFRESH_HISTORY` with `REFRESH_TRIGGER = 'SCHEDULED'`, the refreshes of the
+  dynamic tables it reads first among them;
+- the tasks and alerts that were started (`ALTER TASK … RESUME`, `ALTER ALERT … RESUME`) when a server that keeps its
+  state (`--data <dir>`, `durability.walEnabled`, `persistence.enabled`) stopped are armed again when it starts, and the dynamic
+  tables it restored are refreshed as their lags pass.
+
+`tasks.autostart=false` in the server's configuration (with the launch script,
+`FROSTLAKE_JAVA_OPTS="-Dtasks.autostart=false"`) leaves the scheduler down, for a run whose tables must change only
+when a statement says so: nothing refreshes on a lag then, until the first `ALTER
+TASK … RESUME` or `ALTER ALERT … RESUME` starts the scheduler, which from then on refreshes the due dynamic tables
+too. `ALTER DYNAMIC TABLE … REFRESH` refreshes a table at any time, scheduler or not.
+
+**An engine inside an application starts no scheduler by itself** - `new DatabaseEngine()`, a
+`jdbc:frostlake:direct:<name>` or `jdbc:frostlake:file:<dir>` connection, the console's engine
+(`data/frostlake-console.sh`), and a server the application makes with `new DatabaseHttpServer(config)` or
+`SnowflakeEndpoint`: it spawns no timer thread until it is asked to, and creating,
+resuming or restoring a dynamic table does not ask. There the scheduler starts with `tasks.autostart=true` in the
+configuration the engine is given, with `DatabaseEngine.startTaskScheduler()`, or when a task or an alert is resumed;
+until then a dynamic table changes only by `ALTER DYNAMIC TABLE … REFRESH`, whatever its target lag. The same holds
+after a restart, whichever kept the engine's state: tasks and alerts come back started where they were, and run once the
+scheduler is asked for (a `RESUME` of any of them arms them all). The write-ahead log replays an earlier `RESUME` and
+starts nothing by it.
+
+A refresh that follows the change of its input holds the engine alone only to look at what changed and to publish
+what it computed; it computes holding nothing, and queries, loads and DDL of the sessions run meanwhile
+(`docs/dynamic-tables.md` has the steps, when a refresh keeps the engine - a refresh by the table's whole query,
+`dynamicTables.refreshBesideRequests=false` - and what the write-ahead log keeps of a refresh). A refresh that keeps the engine
+holds it alone, so every other statement waits for it. The scheduler takes the engine once for
+each due table - its refresh and, inside it, those of the dynamic tables it reads - and lets the statements that
+waited meanwhile run before it takes the engine for the next: a statement waits for one table's refresh, not for
+every due table's. Due tables that read a common dynamic table are refreshed in one turn, one after the other: the
+table they share is refreshed for each of them, and finds nothing new the second time unless rows came to its input
+while it computed with the engine let go. With `concurrency.parallelWrites=true`, on a server that keeps neither a write-ahead log nor a
+snapshot directory, the scheduler's refreshes and an `ALTER DYNAMIC TABLE … REFRESH` sent on its own share the
+engine: no statement waits for one to begin, and what each step of a refresh holds of the data instead is in
+`docs/dynamic-tables.md`.
+
+## Running out of memory
+
+Every row lies in the one heap all sessions share, and a heap that is full fails whichever thread asks for memory
+next. Before that happens the server [stops the statement that holds the most](#the-statement-that-fills-the-heap).
+Where the heap runs out all the same, what the server does depends on which thread that is. (A JVM started with `-XX:+ExitOnOutOfMemoryError`,
+as the launch script starts it, ends at the first such Error instead - see [Launch flags](#launch-flags).)
+
+- **A statement.** The statement fails, alone: `SQL execution error: the statement ran out of memory. Set
+  query.memory.limitMb to refuse such a statement before the heap is full.` - a 200 with `"success": false` here, a
+  failed statement to every driver. What it changed is undone and its locks are let go; its session keeps its
+  transaction and runs its next statement, and the other sessions go on. What the statement built is garbage by then,
+  so the heap is the others' again. `query.memory.limitMb` refuses a greedy statement before it gets that far.
+- **A request, outside its statement** - as its answer is put together, say. `/api/execute` answers 500 with the
+  Error's message. The Snowflake driver's endpoints answer a failed statement, code 000603, `The server could not
+  answer the request: java.lang.OutOfMemoryError: Java heap space`: that driver sends again a request answered with
+  a 500, and would run the statement once more with every attempt.
+- **A listener.** The thread a listener accepts connections on is ended by the Error, and nothing would accept on
+  its port again. The server does not stay up like that: it logs the reason at ERROR (`The listener thread … ended:
+  the server can accept no request any more and closes its ports`) and closes its ports - the HTTPS listener's too -
+  so a client is refused at once, not left waiting. Then:
+  - the standalone server (`DatabaseHttpServer`'s `main`, which `data/start-http-server.sh` runs) **ends its process
+    with exit status 3**, so that whatever started it - a supervisor, a container, a CI step - sees it gone and can
+    start it again. The exit is the orderly one: the server stops and the engine saves what it persists; a process
+    that has not ended ten seconds later is halted, with the same status;
+  - a server inside an application (`new DatabaseHttpServer(…)`, `SnowflakeEndpoint`) never ends the JVM it runs in.
+    It stays stopped, its engine and sessions untouched, `getFailure()` answers the Error, and
+    `setFailureHandler(…)` has the application told - `new ExitOnServerFailure()` is the standalone server's
+    answer, for an application that wants the same.
+
+### The statement that fills the heap
+
+One oversized statement would fail its neighbours too, and have them wait for one full garbage collection after the
+other. So once a full collection leaves 90% of the heap in use, the running statement that holds the most is canceled:
+
+```
+SQL execution canceled: the server had 95% of its 900 MB of memory in use and this statement held the most, about 640 MB.
+Give the server more memory (-Xmx), or have such a statement refused earlier with query.memory.limitMb;
+query.memory.guard and query.memory.guardPercent govern this stop.
+```
+
+It ends as any canceled statement does - vendor code 604, SQLSTATE 57014, its changes undone, its locks let go, its
+session and its session's transaction going on, and no handler of a block goes on past it - and the log has a WARN line
+with its query ID, its session, about what it held and how full the heap was.
+
+- **What counts is data, not garbage.** Only a collection of the whole heap says how much of it is in use, and the JVM
+  makes one when it has no room left. A server with much table data and a heap that collections empty loses no statement.
+  (Under the Parallel collector the size named is less than `-Xmx`: what its survivor spaces leave.)
+- **Which statement** is estimated: what each collection leaves more than the one before is laid to the statements that
+  allocated meanwhile, less to one whose earlier allocations came and went. Of several large statements side by side
+  the second largest may be the one stopped.
+- **One at a time.** The next is looked for only if a collection after the first one's end finds the heap full still.
+- **Not a statement that holds less than a twentieth of the heap**: where the tables themselves fill the heap, stopping
+  statements frees nothing. Nor one that is committing, nor a statement a restart replays from the log.
+- **It cannot help** against one allocation larger than what is left - an array or a text of hundreds of megabytes -
+  which fails its own statement as below, nor under ZGC and Shenandoah, whose collections do not tell data from
+  garbage; it stops nothing there. A `LANGUAGE PYTHON` handler run by CPython holds its memory in another process.
+
+`query.memory.guard=false` turns it off, and `query.memory.guardPercent` (90) sets when it acts: lower stops earlier,
+while the neighbours still have room, and higher lets a large statement that would just fit end. `query.memory.limitMb`
+is the limit for each statement, whatever the heap holds; it is judged first, and off by default.
+
+A heap filled by one statement is free again once that statement has failed. A heap filled by the tables themselves
+is not, and every statement that needs memory then fails until rows are deleted or the server is started with more
+(`-Xmx`).
+
+### Launch flags
+
+`data/start-http-server.sh` starts the server with `-Xmx8g -XX:+ExitOnOutOfMemoryError`, and adds the options
+`FROSTLAKE_JAVA_OPTS` holds after its own, so that one given there wins:
+
+```
+FROSTLAKE_JAVA_OPTS="-Xmx16g" data/start-http-server.sh
+FROSTLAKE_JAVA_OPTS="-XX:-ExitOnOutOfMemoryError" data/start-http-server.sh     # a statement fails alone
+```
+
+- `-XX:+ExitOnOutOfMemoryError` has the JVM end at the first `OutOfMemoryError` in any thread, with **exit status
+  3** (the status the server itself ends with when a listener is lost) and one line on standard output, `Terminating
+  due to java.lang.OutOfMemoryError: Java heap space`. No shutdown hook runs. It is the launch script's default
+  because an Error can end more than a listener: a timer of the server that meets one - the sweep that refreshes
+  dynamic tables, a task's schedule, the periodic save - stops for good without a word, and the server would go on
+  answering with that part of it gone. The price is that a statement which would have failed alone takes the server
+  with it, and with it every table that is not persisted (`--data <dir>` persists them); `query.memory.limitMb` keeps such a statement from
+  reaching the heap's end either way, and [the guard](#the-statement-that-fills-the-heap) stops most of the others
+  before it, but not one that asks for more at once than is left.
+- `-XX:-ExitOnOutOfMemoryError` leaves the handling above in force: a statement fails alone, and the process ends
+  only when a listener is lost.
+- `-XX:+HeapDumpOnOutOfMemoryError -XX:HeapDumpPath=<dir>` writes the heap to a file first, to see what filled it.
+
+A server started another way - `java -cp … dev.frostlake.http.DatabaseHttpServer`, a container's entrypoint - takes
+the same options on its own command line.
+
+### Heap size
+
+Every table lies in the heap, so the heap's size decides how much data a server holds, and two thresholds of the
+JVM decide how many bytes each row takes of it:
+
+- **Up to `-Xmx31g` a reference takes four bytes.** From `-Xmx32g` on the JVM switches compressed object pointers
+  off, every reference takes eight, and the same tables take about **1.44 times** the bytes (measured on tables of
+  JSON documents, which are mostly references): a server given 32 GB holds less than one given 31 GB, and a heap of
+  40 GB holds what 28 GB did.
+- **`-XX:ObjectAlignmentInBytes=16` keeps references at four bytes up to 64 GB** (`-Xmx63g`), at the price of
+  objects padded to sixteen bytes: about **1.20 times** the bytes of the small-heap layout, against 1.44 without
+  the option. Between 32 and 64 GB it is the cheaper of the two; below 32 GB leave it out.
+
+```
+FROSTLAKE_JAVA_OPTS="-Xmx31g" data/start-http-server.sh                                   # four-byte references
+FROSTLAKE_JAVA_OPTS="-Xmx60g -XX:ObjectAlignmentInBytes=16" data/start-http-server.sh     # still four bytes
+FROSTLAKE_JAVA_OPTS="-Xmx100g" data/start-http-server.sh                                  # eight bytes: 1.44 times
+```
+
+What a table of JSON documents holds for each row: the document's tree alone, no text of it; the keys of its
+objects once for all objects of the same keys; a short text read a moment ago once; and each inner object or array
+that another row's document holds alike - the same keys in the same order with the same values - as that row's own
+object. The last is found through a table of 262,144 places which by itself keeps at most 96 MB of documents alive
+and is let go when it would keep more; `-Dfrostlake.values.shareObjects=false` switches it off, should a load ever
+need to be read without it. A shared part is never written into: a function that changes a document answers a new
+one.
 
 ## The Snowflake JDBC driver
 
@@ -422,17 +618,27 @@ jdbc:snowflake://127.0.0.1:18082/?account=frostlake&ssl=off
 `ssl=off` (or writing the scheme, `jdbc:snowflake://http://127.0.0.1:18082/?account=frostlake`) keeps the driver
 on plain HTTP. The account is any name: the driver requires one, and with no `account` it takes the host's first
 part. Any user and password log in, as nothing here is authenticated. `db`, `schema`, `role` and `warehouse` are
-set as a USE sets them - a `role` the session cannot take (one that does not exist, or is not granted) refuses the
-login with vendor code 390189, SQLSTATE 08001, as the account does - and the session parameters the connection carries (`TIMEZONE`, the output formats, …) as
-ALTER SESSION sets them. `disablePlatformDetection=true` spares the driver its cloud-metadata lookups at connect.
+set as a USE sets them - save that a `db` enters no schema of its own: the session stands in the `schema` named
+beside it when that is there, and in none otherwise, as on the account; a `db`, `schema` or `warehouse` that names
+nothing usable is left unset, while a `role` the session cannot take (one that does not exist, or is not granted)
+refuses the login with vendor code 390189, SQLSTATE 08001, as the account does - and the session parameters the connection carries (`TIMEZONE`, the output formats, …) as
+ALTER SESSION sets them. Each is read by the parameter's own kind, whatever type the driver wrote the value in: the
+driver sends a property given as text - `USE_CACHED_RESULT=false` in the URL or a properties file - as text, so a
+BOOLEAN parameter takes `"false"` as it takes `false`, a NUMBER parameter `"3"` as it takes `3`, and a STRING
+parameter the text of a number or of a boolean. A name that is no session parameter's and a value its parameter does
+not take (`WEEK_START=many`, a time zone nobody knows) are left out: the login stands, the parameter keeps its
+default, and no statement is run or logged as failed on its account. A `MULTI_STATEMENT_COUNT` among them is the
+count the session's requests are held to from then on. `disablePlatformDetection=true` spares the driver its
+cloud-metadata lookups at connect.
 
 | Endpoint | What it does |
 |---|---|
 | `POST /session/v1/login-request` | Opens a session; its token is the session's id. Answers the session parameters the driver renders values by: the output formats and the zone - the session's own, else the account's (UTC here) - the account's flags for reading dates and timestamps in that zone, and its result size limits (128 MB), which `getMaxCharLiteralLength` and `getMaxFieldSize` answer. |
 | `POST /queries/v1/query-request` | Runs a statement in the session the token names, its bindings written in, and answers its result: each column's type, and the rows as an Arrow stream (a query's) or as JSON cells in the driver's internal form. A refusal carries its SQLSTATE and vendor code. |
 | `GET /queries/{id}/result` | One statement's result of a text of several (the driver asks for those with `MULTI_STATEMENT_COUNT`), or the text's own answer under its own ID, which lists its statements' IDs (`getChildQueryIds`). |
-| `GET /monitoring/queries/{id}` | A query's status, read from the query history: RUNNING, SUCCESS, or FAILED_WITH_ERROR with its error (the driver's `getQueryStatus`, and what an asynchronous statement and a statement of several are followed by). |
-| `POST /queries/v1/abort-request` | Cancels the session's running statement (`Statement.cancel()`). |
+| `GET /monitoring/queries/{id}` | A query's status, read from the query history: RUNNING, SUCCESS, or FAILED_WITH_ERROR with its error (the driver's `getQueryStatus`, and what an asynchronous statement and a statement of several are followed by). Its `sqlText` is the statement as the history keeps it: the first 100,000 characters of a longer one. |
+| `POST /queries/v1/abort-request` | Cancels the statement whose request the body names (`{"requestId": "<the id the statement was sent under>"}`), running or still waiting for the session; with no `requestId`, the session's running statement (`Statement.cancel()`). |
+| `POST /queries/{id}/abort-request` | Cancels the statement of that query ID, which the driver for Node.js sends once it knows the ID - of an asynchronous statement, or of a query it reads the result of. No body is read. The statement that runs under the ID ends, in whichever session it runs, where the session of the token may cancel it as its `SYSTEM$CANCEL_QUERY` may (its own user's statements, and those on a warehouse it holds OPERATE on); an asynchronous statement that still waits for its session or for the engine ends before it runs. An ID nothing runs under any more, or one the session may not cancel, cancels nothing. The answer is the same in each case: `{"data": null, "code": null, "message": null, "success": true}`. |
 | `POST /session?delete=true` | Ends the session. |
 | `POST /session/heartbeat`, `POST /session/token-request` | Keep the session and renew its token. |
 | `POST /telemetry/send` | Accepted and dropped. |
@@ -441,10 +647,17 @@ The endpoints marked `POST` above take no other method: a `GET` of the login, wh
 request to, is answered `405` and opens no session. The login and each statement's answer tell the driver the role
 the session runs as (`getRole()`), the one a `USE ROLE` moved it to included.
 
-A query's rows come as Arrow (`rowsetBase64`), the account's default, unless the session sets
-`JDBC_QUERY_RESULT_FORMAT = 'JSON'`; then as JSON. Every other answer comes as a JSON `rowset`, as the account sends
+A query's rows come in the format the account answers the login's client (`CLIENT_APP_ID`) in, each client
+reading a format parameter of its own and no other's: `JDBC` (`JDBC_QUERY_RESULT_FORMAT`), `PythonConnector`
+(`PYTHON_CONNECTOR_QUERY_RESULT_FORMAT`), `Go` (`GO_QUERY_RESULT_FORMAT`) and `ODBC` (`ODBC_QUERY_RESULT_FORMAT`)
+take Arrow (`rowsetBase64`) unless their parameter says `JSON`; `.NET` takes JSON unless
+`DOTNET_QUERY_RESULT_FORMAT` says `ARROW`; any other client - Snowflake's Node.js driver, which reads no Arrow,
+among them - takes JSON whatever a parameter says. Every other answer comes as a JSON `rowset`, as the account sends
 it: a status, a DML statement's counts, a SHOW, a DESCRIBE, an EXPLAIN, a CALL's or a block's answer, and each
-result of a text of several. A DML answer that changed rows carries them in `stats` (`numRowsInserted`,
+result of a text of several. The driver reads a text of several's statements back by their query IDs, and the
+server keeps them for it by request: a text however long keeps every statement's result, readable only to the user
+who ran it, until `http.snowflake.keptRequests` (256 by default) later requests have come. A DML answer that changed
+rows carries them in `stats` (`numRowsInserted`,
 `numRowsDeleted`, `numRowsUpdated`, `numDmlDuplicates`); Snowflake's Python connector reads a DML statement's
 `rowcount` from that JSON rowset. Each Arrow column is the vector the driver's reader takes for its
 type - a whole or fixed-point number as 64-bit integers, or 128-bit decimals for a batch holding a number past them
@@ -467,14 +680,31 @@ value no column takes refused as the INSERT refuses it (`DML operation to table 
 and a bind that is not a whole value of the first VALUES row - `(? + 1)`, or a bind in a later row - is refused where
 it stands, `Bind variable ? not set.`. The batch of any other statement runs row by row, as against the account.
 
-PUT and GET are carried out by the driver itself: the server answers the statement with the transfer - the files, and
-the stage's own directory on this machine as the driver's local-filesystem stage type - so the driver writes a PUT's
-files into the directory the engine stages them in, compressed as it compresses them, copies a GET's files out of it,
-and builds the result rows itself, as it does against the account, the account's `encryption` column among them. The
-client and the server have to share one file system. The files move unencrypted, so the driver leaves `encryption`
-empty where the account's reads `ENCRYPTED` (PUT) or `DECRYPTED` (GET); and as against a local stage, the driver skips
-a GET whose local copy already matches, and names a stage file that other names continue (`dir` beside `dir/g`) by its
-place in the stage's directory.
+PUT and GET are carried out by the driver itself: the server answers the statement with the transfer, and the driver
+moves the files and builds the result rows, as it does against the account. Where the files go depends on the driver
+and on how it reached the server:
+
+- **Through the server's object store**: a driver that logged in over `http.tls.port`, and JDBC from version 4 over
+  plain HTTP too, sends and fetches the files through the server, under `/stage-objects/`, which speaks the part of
+  Amazon S3's interface the drivers use (path-style addresses, a HEAD before an upload, multipart uploads, listings,
+  downloads whose tag is the MD5 of the bytes sent). The client and the server need not share a file system, the files
+  travel encrypted as they do against the account (`ENCRYPTED` and `DECRYPTED`, or an empty `encryption` for a stage
+  of `ENCRYPTION = (TYPE = 'SNOWFLAKE_SSE')`), and a file enters its stage only once it has arrived whole. The address
+  holds an identifier that only the statement's answer gives away, and is forgotten an hour after its last use. The
+  driver reaches it at the host the statement was sent to: `http://<host>` over plain HTTP, the bare host over TLS,
+  which the drivers reach over HTTPS. JDBC, Go, .NET and Node.js move files this way over TLS.
+  `http.maxRequestBytes` does not bound these files.
+- **Through the same store, as Google Cloud Storage's**: the Python connector from version 5, which takes no directory,
+  sends and fetches the files this way over plain HTTP and over TLS, and the Go driver fetches a GET's files this way
+  over plain HTTP. The files move unencrypted and `encryption` is empty; the rest is as above. The part of the
+  interface served is a file's HEAD, its upload with `x-goog-meta-*` metadata and `x-goog-if-generation-match: 0`, and
+  its download, whole or one `Range` of it.
+- **Through the stage's directory**: every other driver over plain HTTP, the Go driver's PUT, and any request through a
+  proxy that says it forwards (`X-Forwarded-Proto`, `X-Forwarded-Host`, `Forwarded`), whose address the server cannot
+  vouch for. It is given the stage's own directory on this machine as its local-filesystem stage type, so the client and
+  the server have to share one file system; the files move unencrypted, `encryption` is empty, a statement may meet a
+  file that is still being written, and a stage file that other names continue (`dir` beside `dir/g`) goes by its place
+  in the stage's directory.
 
 Each answer carries the statement type the driver tells a result set from an update count by, so `execute()` answers
 as against the account: rows for a query, SHOW, DESCRIBE, CALL, LIST, GET, PUT and REMOVE, an update count for DML,
@@ -512,9 +742,14 @@ server.start();
 String url = "jdbc:snowflake://127.0.0.1:" + server.getPort() + "/?account=frostlake&ssl=off";
 ```
 
+A server made this way runs no scheduler unless its configuration (or, for a served engine, the engine's) sets
+`tasks.autostart=true`: dynamic tables refresh on their lag only then (see
+[Scheduled work](#scheduled-work-dynamic-tables-tasks-and-alerts)).
+
 Each session stays its own - its role, database and schema, and its transaction, which the other connections do not
 read before COMMIT. Every request then runs alone on the engine, as a direct connection's statement does, and a
-statement waiting for another session's table lock lets the other transport's statements run meanwhile. `stop()` rolls
+statement waiting for another session's table lock lets the other transport's statements run meanwhile; so does a
+scheduled task's run or an alert's action that waits for one. `stop()` rolls
 back what the server's sessions left open and leaves the engine to its direct connections.
 
 `dev.frostlake.http.SnowflakeEndpoint` does all of that in one call - a free port of 127.0.0.1, plain HTTP, and the
@@ -548,7 +783,10 @@ with it on the class path, a URL alone reaches the direct engine its host names:
 jdbc:snowflake://mydb/?account=frostlake&httpTransport=frostlake&disablePlatformDetection=true
 ```
 
-The host keeps its case, and nothing resolves or connects to it. `disablePlatformDetection=true` stops the driver from
+The host keeps its case, and nothing resolves or connects to it. The transport creates no engine: the engine must be
+registered under the name first - by a `jdbc:frostlake:direct:mydb` connection, `DatabaseDriver.directEngine("mydb")` or
+`DatabaseDriver.registerDirectEngine` - and a host no engine is registered under is refused at login, the message
+naming the engines that are. `disablePlatformDetection=true` stops the driver from
 probing cloud metadata addresses at login, which it does outside the transport. A transport made over one engine,
 `new FrostlakeHttpTransport(engine)` passed in the connection properties under `httpTransport`, answers for that engine
 whatever host the URL names.
@@ -596,7 +834,7 @@ reaches. So before any handler runs, a request is refused for the three things o
 | check | refused as | rule |
 |---|---|---|
 | `Host` | `421` | A server bound to the loopback interface (the default, `http.host=localhost`) answers to `localhost`, `127.0.0.1`, `[::1]` and the configured `http.host`, with any port. Another name is one pointed at the machine from outside. A server bound to any other address checks no name. |
-| `Origin` | `403` | A request that names an origin — every request a page sends across origins, and every `POST` — is served only for an origin listed in `http.cors.allowedOrigins`. A request without the header is no page's: a driver, `curl`. |
+| `Origin` | `403` | A request that names an origin — every request a page sends across origins, and every `POST` — is served only for an origin listed in `http.cors.allowedOrigins`, or, where the server serves its own page (`http.ui.enabled`, see [web-ui.md](web-ui.md)), for the origin the request itself is sent to. A request without the header is no page's: a driver, `curl`. |
 | `Content-Type` | `415` | A body sent to `/api/execute` or `/api/sessions` has to be declared `application/json` (parameters such as `; charset=utf-8` allowed). |
 
 A body is read at most to `http.maxRequestBytes` bytes (256 MiB by default; 0 sets no bound), as sent and, for a
@@ -617,6 +855,12 @@ origin every answer carries `Access-Control-Allow-Origin: <that origin>` and `Va
 `Access-Control-Allow-Headers` (the headers the preflight asks for, `Content-Type` otherwise) and
 `Access-Control-Max-Age: 600`. An `OPTIONS` without an origin is answered as any other verb an endpoint does not
 serve.
+
+### The server's own page
+
+With `http.ui.enabled=true` the server serves the Workbench - object browser, worksheets, query history - at
+`/ui/` ([web-ui.md](web-ui.md)): `GET /ui/` and the page's two files, `404` for any other name and for every
+`/ui/` path on a server that does not have the property set.
 
 ## Transport
 

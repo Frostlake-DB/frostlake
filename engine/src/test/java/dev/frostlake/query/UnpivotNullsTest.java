@@ -54,6 +54,8 @@ public class UnpivotNullsTest extends BaseDatabaseTest {
         final ResultSet rs = engine.executeQuery(
                 "SELECT * FROM monthly_sales UNPIVOT EXCLUDE NULLS (sales FOR month IN (jan, feb, mar, apr))");
         assertEquals(7, rs.getRows().size());
+        assertEquals("1|APR|40 ;; 1|FEB|20 ;; 1|JAN|10 ;; 1|MAR|30 ;; 2|APR|80 ;; 2|JAN|50 ;; 2|MAR|70",
+            rowsInAnyOrder(rs));
     }
 
     @Test
@@ -62,5 +64,8 @@ public class UnpivotNullsTest extends BaseDatabaseTest {
                 "SELECT * FROM monthly_sales UNPIVOT INCLUDE NULLS (sales FOR month IN (jan, feb, mar, apr))");
         // All 8 (2 rows x 4 columns), including the NULL feb for empid 2.
         assertEquals(8, rs.getRows().size());
+        assertEquals("1|APR|40 ;; 1|FEB|20 ;; 1|JAN|10 ;; 1|MAR|30 ;; 2|APR|80 ;; 2|FEB|null ;; 2|JAN|50 ;; "
+            + "2|MAR|70",
+            rowsInAnyOrder(rs));
     }
 }

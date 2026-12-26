@@ -50,11 +50,14 @@ public class SqlFunctionArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Function U7_FFT successfully created.",
             "CREATE OR REPLACE FUNCTION u7_fft(x FLOAT) RETURNS VARCHAR AS 'SYSTEM$TYPEOF(x)'");
-        answer(
+        assertEngineAnswer(
+            "0.3333333333333333|0.3333333333333333|FLOAT[DOUBLE]",
             "SELECT u7_ffd(f), f / 3, u7_fft(f) FROM u7_tf");
-        answer(
+        assertEngineAnswer(
+            "0.3333333333333333|FLOAT[DOUBLE]|FLOAT[DOUBLE]|FLOAT[DOUBLE]|FLOAT[DOUBLE]",
             "SELECT u7_ffd(1), u7_fft(1), u7_fft(1.5), u7_fft(1.5::FLOAT), u7_fft('2')");
-        shape(
+        assertEngineShape(
+            "U7_FFD(F):FLOAT(38,9)",
             "SELECT u7_ffd(f) FROM u7_tf");
         assertAnswer(
             "Function U7_FF successfully created.",
@@ -77,8 +80,7 @@ public class SqlFunctionArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Function U7_FQ successfully created.",
             "CREATE OR REPLACE FUNCTION u7_fq(x FLOAT) RETURNS FLOAT AS 'SELECT x / 3'");
-        answer(
-            "SELECT u7_fq(f), u7_fq(1) FROM u7_tf");
+        assertEngineAnswer("0.3333333333333333|0.3333333333333333", "SELECT u7_fq(f), u7_fq(1) FROM u7_tf");
         assertAnswer(
             "Function U7_FTT successfully created.",
             "CREATE OR REPLACE FUNCTION u7_ftt(t TIME) RETURNS VARCHAR AS 'TO_VARCHAR(t, ''HH24:MI:SS.FF9'')'");
@@ -146,11 +148,11 @@ public class SqlFunctionArgumentTest extends MeasuredCellsTestSupport {
                 "15",
                 "SELECT u7_fth('15:30:00'::TIME)");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET DATE_OUTPUT_FORMAT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMESTAMP_NTZ_OUTPUT_FORMAT");
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIME_OUTPUT_FORMAT");
         }
         assertAnswer(
@@ -262,7 +264,9 @@ public class SqlFunctionArgumentTest extends MeasuredCellsTestSupport {
             "Function U8_N2 successfully created.",
             "CREATE OR REPLACE FUNCTION u8_n2(x NUMBER(10,2)) RETURNS VARCHAR AS 'SYSTEM$TYPEOF(x) || '' '' || "
                 + "NVL(x::VARCHAR, ''null'')'");
-        answer(
+        assertEngineAnswer(
+            "NUMBER(10,2)[SB2] 1.50|NUMBER(10,2)[SB2] 1.50|NUMBER(13,2)[SB8] 12345678901.50|NUMBER(10,2)[SB1] "
+                + "null|NUMBER(4,3)[SB2] 1.005|NUMBER(38,2)[SB2] 2.00",
             "SELECT u8_n2(1.50), u8_n2(1.5), u8_n2(12345678901.5), u8_n2(NULL), u8_n2(1.005), u8_n2(2::NUMBER(38,"
                 + "0))");
         assertAnswer(
@@ -358,8 +362,7 @@ public class SqlFunctionArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "Function U8_SUB successfully created.",
             "CREATE OR REPLACE FUNCTION u8_sub(x FLOAT) RETURNS FLOAT AS '(SELECT x / 3)'");
-        answer(
-            "SELECT u8_sub(1), u8_sub(1::FLOAT)");
+        assertEngineAnswer("0.3333333333333333|0.3333333333333333", "SELECT u8_sub(1), u8_sub(1::FLOAT)");
         assertAnswer(
             "Function U8_Q successfully created.",
             "CREATE OR REPLACE FUNCTION u8_q(t TIME) RETURNS VARCHAR AS 'SELECT TO_VARCHAR(t, ''HH24:MI:SS.FF9'')'");
@@ -372,7 +375,9 @@ public class SqlFunctionArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "1",
             "INSERT INTO u8_tc VALUES ('01:02:03.123456789', 3, 1.2345)");
-        answer(
+        assertEngineAnswer(
+            "TIME(9)[SB8] 01:02:03.123456789|FLOAT[DOUBLE] 3|NUMBER(10,4)[SB2] 1.2345|NUMBER(10,4)[SB2] "
+                + "1.2345|NUMBER(12,2)[SB2] 3.00",
             "SELECT u8_t(t), u8_f(i), u8_n2(n), u8_n(n), u8_n2(i) FROM u8_tc");
     }
 
@@ -415,8 +420,7 @@ public class SqlFunctionArgumentTest extends MeasuredCellsTestSupport {
         assertAnswer(
             "NUMBER(38,0)[SB1] null",
             "SELECT u9_n(NULL)");
-        answer(
-            "SELECT u9_n(7::NUMBER(10,0))");
+        assertEngineAnswer("NUMBER(10,0)[SB1] 7", "SELECT u9_n(7::NUMBER(10,0))");
         assertAnswer(
             "NUMBER(38,0)[SB1] 2",
             "SELECT u9_n(1.5::FLOAT)");

@@ -32,4 +32,9 @@ public class TableStructureSnapshot implements Serializable {
     public long fromSequence;
     public List<ColumnSnapshot> columns = new ArrayList<>();
     public int highestOrdinal;
+    /**
+     * Whether the shape held the table's own columns when it was saved, none of them changed since it took effect:
+     * the table's newest shape then, which is put back holding the restored table's own columns.
+     */
+    public boolean live;
 }

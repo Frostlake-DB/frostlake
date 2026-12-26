@@ -34,6 +34,17 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
  */
 public class ToNumberTest extends BaseDatabaseTest {
 
+    /** The message a refused statement carries. */
+    private String refusal(final String sql) {
+        final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
+            @Override
+            public void execute() {
+                engine.executeQuery(sql);
+            }
+        }, sql);
+        return refused.getMessage();
+    }
+
     private double num(final String sql) {
         return ((Number) engine.executeQuery(sql).getRows().get(0).getValue(0)).doubleValue();
     }
@@ -55,12 +66,7 @@ public class ToNumberTest extends BaseDatabaseTest {
         // Live-verified on a real account: with NO format, TO_NUMBER('1,234.56') fails
         // "Numeric value '1,234.56' is not recognized" — the comma is not stripped for free. Declare it
         // in a format model and the same string parses, then rounds to NUMBER(38,0) -> 1235.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                num("SELECT TO_NUMBER('1,234.56')");
-            }
-        });
+        assertEquals("Numeric value '1,234.56' is not recognized", refusal("SELECT TO_NUMBER('1,234.56')"));
         assertEquals(1235.0, num("SELECT TO_NUMBER('1,234.56', '9,999.99')"), 1e-9);
         // TRY_TO_NUMBER turns the same rejection into NULL (live-verified).
         assertNull(engine.executeQuery("SELECT TRY_TO_NUMBER('1,234.56')").getRows().get(0).getValue(0));
@@ -70,12 +76,7 @@ public class ToNumberTest extends BaseDatabaseTest {
     public void currencyNeedsAFormatModelToo() {
         // Live: TO_NUMBER('$1,234.567', 10, 2) fails "Numeric value '$1,234.567' is not recognized" —
         // a (precision, scale) pair is not a format model. With one, the value parses and scales.
-        assertThrows(RuntimeException.class, new Executable() {
-            @Override
-            public void execute() {
-                num("SELECT TO_NUMBER('$1,234.567', 10, 2)");
-            }
-        });
+        assertEquals("Numeric value '$1,234.567' is not recognized", refusal("SELECT TO_NUMBER('$1,234.567', 10, 2)"));
         assertEquals(1234.57, num("SELECT TO_NUMBER('$1,234.567', '$9,999.000', 10, 2)"), 1e-9);
     }
 

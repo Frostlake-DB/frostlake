@@ -179,10 +179,16 @@ public class CloneTest extends BaseDatabaseTest {
         // Verify original has 2 rows
         final ResultSet originalData = engine.executeQuery("SELECT * FROM original");
         assertEquals(2, originalData.getRowCount(), "Original should have 2 rows");
+        assertEquals("1|Original ;; 2|NewRow", rowsInAnyOrder(originalData));
 
         // Verify clone still has 1 row (independent copy)
         final ResultSet copyData = engine.executeQuery("SELECT * FROM copy");
         assertEquals(1, copyData.getRowCount(), "Clone should still have 1 row");
+        assertEquals("1|Original", rowsInAnyOrder(copyData));
+        // And the other way round: a row written to the clone is not in the original.
+        engine.execute("INSERT INTO copy VALUES (3, 'CloneOnly')");
+        assertEquals("1|Original ;; 3|CloneOnly", rowsInAnyOrder(engine.executeQuery("SELECT * FROM copy")));
+        assertEquals("1|Original ;; 2|NewRow", rowsInAnyOrder(engine.executeQuery("SELECT * FROM original")));
     }
 
     @Test
@@ -195,21 +201,15 @@ public class CloneTest extends BaseDatabaseTest {
         engine.execute("CREATE TABLE cloned_pk CLONE source_pk");
 
         // Verify primary key constraint is cloned
-        final ResultSet columns = engine.executeQuery("SHOW COLUMNS IN TABLE cloned_pk");
-        boolean foundPrimaryKey = false;
-        while (columns.next()) {
-            final String colName = (String) columns.getValue("column_name");
-            if ("ID".equalsIgnoreCase(colName)) {
-                // Check if it's marked as primary key (implementation-specific)
-                foundPrimaryKey = true;
-                break;
-            }
-        }
-        assertTrue(foundPrimaryKey, "Primary key column should exist in cloned table");
+        final ResultSet keys = engine.executeQuery("SHOW PRIMARY KEYS IN TABLE cloned_pk");
+        assertEquals(1, keys.getRowCount());
+        assertEquals("ID", cell(keys, keys.getRows().get(0), "column_name"));
 
         // Verify data was cloned
         final ResultSet data = engine.executeQuery("SELECT * FROM cloned_pk ORDER BY id");
         assertEquals(2, data.getRowCount());
+        assertEquals("Data1", data.getRows().get(0).getValue(1));
+        assertEquals("Data2", data.getRows().get(1).getValue(1));
     }
 
     @Test
@@ -252,12 +252,19 @@ public class CloneTest extends BaseDatabaseTest {
             }
         }
         assertTrue(found);
+        // The clone holds the source's table, and a row written to one is not in the other.
+        engine.execute("INSERT INTO cloned_schema.test_table VALUES (7)");
+        assertEquals("7", rowsInAnyOrder(engine.executeQuery("SELECT id FROM cloned_schema.test_table")));
+        assertEquals("", rowsInAnyOrder(engine.executeQuery("SELECT id FROM source_schema.test_table")));
     }
 
     @Test
     public void testCloneDatabaseIfNotExists() {
         engine.execute("CREATE DATABASE source_db");
         engine.execute("CREATE DATABASE cloned_db CLONE source_db");
+        engine.execute("CREATE SCHEMA cloned_db.kept");
+        engine.execute("CREATE TABLE cloned_db.kept.marker (id INTEGER)");
+        engine.execute("INSERT INTO cloned_db.kept.marker VALUES (1)");
 
         // Try to clone again with IF NOT EXISTS - should not error
         engine.execute("CREATE DATABASE IF NOT EXISTS cloned_db CLONE source_db");
@@ -272,6 +279,8 @@ public class CloneTest extends BaseDatabaseTest {
             }
         }
         assertEquals(1, count);
+        // The database that was there is the one kept: what was added to it since is still in it.
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery("SELECT id FROM cloned_db.kept.marker")));
     }
 
     @Test
@@ -283,6 +292,9 @@ public class CloneTest extends BaseDatabaseTest {
         // Verify cloned table exists and is empty
         final ResultSet data = engine.executeQuery("SELECT * FROM cloned_empty");
         assertEquals(0, data.getRowCount(), "Cloned empty table should be empty");
+        assertEquals(2, data.getColumnCount());
+        assertEquals("ID", data.getColumns().get(0).getName());
+        assertEquals("NAME", data.getColumns().get(1).getName());
     }
 
     @Test
@@ -297,6 +309,8 @@ public class CloneTest extends BaseDatabaseTest {
         // Verify table was cloned
         final ResultSet data = engine.executeQuery("SELECT * FROM cloned_table");
         assertEquals(1, data.getRowCount());
+        final ResultSet tables = engine.executeQuery("SHOW TABLES LIKE 'cloned_table'");
+        assertEquals("Source table comment", cell(tables, soleRowWhere(tables, "name", "cloned_table"), "comment"));
     }
 
     @Test

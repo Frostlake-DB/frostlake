@@ -165,7 +165,11 @@ public final class StreamSources {
      * @return whether the stream captures the change
      */
     public static boolean capturesThroughView(final Catalog catalog, final Stream stream, final Table changed) {
-        final List<Table> named = baseTablesOf(catalog, stream);
+        // A view stream bound to its tables captures by them, whether or not each is still held: asking the catalog
+        // who holds each one, for every stream at every commit, walks every schema there is and changes no answer.
+        final boolean boundAlready = stream.getSourceType() == StreamSourceType.VIEW
+            && stream.getBaseTables() != null;
+        final List<Table> named = boundAlready ? stream.getBaseTables() : baseTablesOf(catalog, stream);
         final List<Table> bound = named != null || stream.getSourceType() != StreamSourceType.VIEW ? named
             : stream.getBaseTables();
         if (bound == null || changed == null) {
@@ -820,13 +824,16 @@ public final class StreamSources {
                 for (final Stream stream : schema.getStreams()) {
                     final Table bound = stream.getSourceTable();
                     final Schema holder = bound == null ? null : holderOf(catalog, bound);
-                    if (holder != null) {
-                        stream.setSourceTableName(spelled(schema, holder, bound.getName()));
-                    }
+                    String now = holder == null ? null : spelled(schema, holder, bound.getName());
                     final View view = stream.getSourceView();
                     final Schema viewHolder = view == null ? null : viewHolderOf(catalog, view);
                     if (viewHolder != null) {
-                        stream.setSourceTableName(spelled(schema, viewHolder, view.getName()));
+                        now = spelled(schema, viewHolder, view.getName());
+                    }
+                    // Only a stream whose source moved is written: the statement may hold one database alone, and
+                    // the streams of the others, which name nothing of it, are read beside it.
+                    if (now != null && !now.equals(stream.getSourceTableName())) {
+                        stream.setSourceTableName(now);
                     }
                 }
             }
@@ -897,7 +904,7 @@ public final class StreamSources {
      * The table a recorded name reads from {@code home} - a stream's schema, or the schema of a table whose foreign
      * key records it - or null when it reads none.
      */
-    static Table named(final Catalog catalog, final Schema home, final String recorded) {
+    public static Table named(final Catalog catalog, final Schema home, final String recorded) {
         final Schema schema = schemaNamed(catalog, home, recorded);
         if (schema == null) {
             return null;

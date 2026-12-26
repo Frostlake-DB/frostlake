@@ -24,10 +24,12 @@ import org.junit.jupiter.api.function.Executable;
 import java.io.IOException;
 import java.net.ServerSocket;
 import java.sql.Connection;
+import java.sql.Date;
 import java.sql.DriverManager;
 import java.sql.ResultSet;
 import java.sql.SQLException;
 import java.sql.Statement;
+import java.time.Instant;
 import java.util.Calendar;
 import java.util.TimeZone;
 
@@ -98,7 +100,9 @@ public class DateBeyondJavaReachTest {
                 }));
             }
             assertEquals("2026-11-15", rows.getDate(3).toString());
-            assertEquals("2026-11-15", rows.getObject(3).toString());
+            // Read as an object it is the session's midnight, UTC's here, whatever the JVM's zone.
+            assertEquals(Instant.parse("2026-11-15T00:00:00Z"),
+                Instant.ofEpochMilli(((Date) rows.getObject(3)).getTime()));
         }
     }
 

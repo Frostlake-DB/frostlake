@@ -107,11 +107,27 @@ public class SnowparkVariantArgumentTest extends MeasuredCellsTestSupport {
                     + "Time to Timestamp is not supported|UncheckedIOException:java.io.IOException: Conversion from "
                     + "Variant of Time to Timestamp is not supported",
                 "SELECT ak(TO_VARIANT('10:11:12.123456789'::TIME))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|\"2024-03-05 10:11:12.123456789\"|UncheckedIOException:java.io.IOException: Failed to "
+                    + "convert 2024-03-05 10:11:12.123456789 to Map|UncheckedIOException:java.io.IOException: Failed "
+                    + "to convert 2024-03-05 10:11:12.123456789 to Array|UncheckedIOException:java.io.IOException: "
+                    + "Conversion from Variant of Timestamp to Boolean is not "
+                    + "supported|UncheckedIOException:java.io.IOException: Conversion from Variant of Timestamp to "
+                    + "Date is not supported|OK:1709633472123|OK:123456789",
                 "SELECT ak(TO_VARIANT('2024-03-05 10:11:12.123456789'::TIMESTAMP_NTZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|\"2024-03-05 10:11:12.345\"|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 10:11:12.345 to Map|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 10:11:12.345 to Array|UncheckedIOException:java.io.IOException: Conversion from "
+                    + "Variant of Timestamp to Boolean is not supported|UncheckedIOException:java.io.IOException: "
+                    + "Conversion from Variant of Timestamp to Date is not supported|OK:1709633472345|OK:345000000",
                 "SELECT ak(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_LTZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|\"2024-03-05 08:11:12.345\"|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 08:11:12.345 to Map|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 08:11:12.345 to Array|UncheckedIOException:java.io.IOException: Conversion from "
+                    + "Variant of Timestamp to Boolean is not supported|UncheckedIOException:java.io.IOException: "
+                    + "Conversion from Variant of Timestamp to Date is not supported|OK:1709626272345|OK:345000000",
                 "SELECT ak(TO_VARIANT('2024-03-05 10:11:12.345 +02:00'::TIMESTAMP_TZ))");
             assertAnswer(
                 "BINARY/null|\"ff01\"|UncheckedIOException:java.io.IOException: Failed to convert /wE= to "
@@ -223,12 +239,22 @@ public class SnowparkVariantArgumentTest extends MeasuredCellsTestSupport {
                     + "Variant of Date to Timestamp is not supported|UncheckedIOException:java.io.IOException: "
                     + "Conversion from Variant of Date to Timestamp is not supported",
                 "SELECT ak(TO_VARIANT('2024-03-05'::DATE))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|\"2024-03-05 02:11:12.345\"|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 02:11:12.345 to Map|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 02:11:12.345 to Array|UncheckedIOException:java.io.IOException: Conversion from "
+                    + "Variant of Timestamp to Boolean is not supported|UncheckedIOException:java.io.IOException: "
+                    + "Conversion from Variant of Timestamp to Date is not supported|OK:1709633472345|OK:345000000",
                 "SELECT ak(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_NTZ))");
-            answer(
+            assertEngineAnswer(
+                "STRING/null|\"2024-03-05 10:11:12.345\"|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 10:11:12.345 to Map|UncheckedIOException:java.io.IOException: Failed to convert "
+                    + "2024-03-05 10:11:12.345 to Array|UncheckedIOException:java.io.IOException: Conversion from "
+                    + "Variant of Timestamp to Boolean is not supported|UncheckedIOException:java.io.IOException: "
+                    + "Conversion from Variant of Timestamp to Date is not supported|OK:1709662272345|OK:345000000",
                 "SELECT ak(TO_VARIANT('2024-03-05 10:11:12.345'::TIMESTAMP_LTZ))");
         } finally {
-            answer(
+            engine.execute(
                 "ALTER SESSION UNSET TIMEZONE");
         }
     }

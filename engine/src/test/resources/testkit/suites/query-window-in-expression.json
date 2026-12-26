@@ -13,7 +13,7 @@
       {"sql": "CREATE TABLE sales (yr NUMBER, revenue NUMBER)"},
       {"sql": "INSERT INTO sales VALUES (2020, 100), (2021, 150), (2022, 250)"},
       {"sql": "SELECT yr, 100 * RATIO_TO_REPORT(revenue) OVER () AS pct FROM sales ORDER BY yr",
-       "expect": {"rows": [[2020,20],[2021,30],[2022,50]], "ordered": true}}
+       "expect": {"rows": [[2020,"20.000000"],[2021,"30.000000"],[2022,"50.000000"]], "ordered": true}}
     ]},
     {"name": "a-bare-window-still-works", "steps": [
       {"sql": "CREATE TABLE sales (yr NUMBER, revenue NUMBER)"},

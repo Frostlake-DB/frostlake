@@ -24,7 +24,7 @@ import org.junit.jupiter.api.Test;
  * What moving a stream or a paused pipe to another role asks of the role that moves it, and what an object given
  * away leaves visible, as measured on live: SELECT on the table a stream reads, INSERT on the table a paused pipe
  * loads, each refused in live's sentence; INFORMATION_SCHEMA lists nothing the session's roles no longer reach, and
- * DESCRIBE PROCEDURE answers an empty body. Embedded only: the live account may not create roles or move ownership.
+ * DESCRIBE PROCEDURE is refused. Embedded only: the live account may not create roles or move ownership.
  */
 public class OwnershipTransferPrerequisiteTest extends MeasuredCellsTestSupport {
 
@@ -63,9 +63,10 @@ public class OwnershipTransferPrerequisiteTest extends MeasuredCellsTestSupport 
                 "KEPT ;; T1"},
             {"SELECT COUNT(*) FROM information_schema.schemata WHERE schema_name = 'VS_S2'", "1"},
         });
-        engine.execute("DESCRIBE PROCEDURE p1()");
         assertCells(new String[][] {
-            {"SELECT \"value\" FROM TABLE(RESULT_SCAN(LAST_QUERY_ID())) WHERE \"property\" = 'body'", ""},
+            {"DESCRIBE PROCEDURE p1()",
+                "REFUSED SQL access control error: | Insufficient privileges to operate on procedure 'P1'. Your primary "
+                + "role <ROLE> must have at least one privilege granted on PROCEDURE TEST_DB.TEST_SCHEMA.P1()."},
             {"GRANT OWNERSHIP ON STREAM sm1 TO ROLE flq_vs_r2",
                 "REFUSED To grant use role with SELECT privilege on the target table TEST_DB.TEST_SCHEMA.T1"},
             {"GRANT OWNERSHIP ON PIPE pp TO ROLE flq_vs_r2",

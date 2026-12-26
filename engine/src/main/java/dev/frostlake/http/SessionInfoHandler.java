@@ -19,7 +19,6 @@ package dev.frostlake.http;
 import com.sun.net.httpserver.HttpExchange;
 import com.sun.net.httpserver.HttpHandler;
 import dev.frostlake.ConcurrentDatabaseEngine;
-import dev.frostlake.executor.StatementCancellation;
 
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
@@ -113,10 +112,10 @@ final class SessionInfoHandler implements HttpHandler {
         }
         try {
             if (request.getDatabase() != null) {
-                engine.execute("USE DATABASE " + identifierCall(request.getDatabase()), session);
+                engine.executeForLogin("USE DATABASE " + identifierCall(request.getDatabase()), session);
             }
             if (request.getSchema() != null) {
-                engine.execute("USE SCHEMA " + identifierCall(request.getSchema()), session);
+                engine.executeForLogin("USE SCHEMA " + identifierCall(request.getSchema()), session);
             }
         } catch (final RuntimeException refused) {
             engine.removeSession(session.getSessionId());
@@ -178,10 +177,7 @@ final class SessionInfoHandler implements HttpHandler {
                 SqlResponse.error(null, HttpResponses.unknownSession(sessionId))));
             return;
         }
-        final StatementCancellation running = session.getRunning();
-        if (running != null) {
-            running.cancel();
-        }
+        session.cancelRunning();
         HttpResponses.send(exchange, 200, MAPPER.writeValueAsString(new SqlResponse(true, sessionId)));
     }
 

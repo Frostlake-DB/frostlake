@@ -73,12 +73,12 @@ public class ConnectionClobTest extends BaseJdbcTest {
         });
         assertTrue(outside.getMessage().contains("Invalid position 9"), outside.getMessage());
         clob.free();
-        assertThrows(SQLException.class, new Executable() {
+        assertEquals("The CLOB has been freed.", assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws SQLException {
                 clob.length();
             }
-        });
+        }).getMessage());
     }
 
     @Test

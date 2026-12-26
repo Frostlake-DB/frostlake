@@ -83,4 +83,17 @@ public class TypeOfTest extends BaseDatabaseTest {
         assertEquals("DOUBLE", typeOf("SELECT TYPEOF(PARSE_JSON('1e5'))"));
         assertEquals("DECIMAL", typeOf("SELECT TYPEOF(PARSE_JSON('1.50'))"));
     }
+
+    /** A call of the wrong number of arguments is counted with its echo. */
+    @Test
+    public void argumentsAreCounted() {
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "not enough arguments for function [TYPEOF()], expected 1, got 0",
+            StatementAnswers.refusalOf(engine, "SELECT TYPEOF()"));
+        assertEquals(
+            "SQL compilation error: error line 1 at position 7\n"
+                + "too many arguments for function [TYPEOF(1, 2)] expected 1, got 2",
+            StatementAnswers.refusalOf(engine, "SELECT TYPEOF(1, 2)"));
+    }
 }

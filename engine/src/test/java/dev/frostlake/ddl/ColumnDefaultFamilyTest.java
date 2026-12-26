@@ -19,6 +19,8 @@ package dev.frostlake.ddl;
 import dev.frostlake.query.MeasuredCellsTestSupport;
 import org.junit.jupiter.api.Test;
 
+import java.util.Locale;
+
 /**
  * A column's DEFAULT judged by numeric family, the codes a column's DEFAULT and a value written to a column are
  * refused with, and a DEFAULT CREATE OR ALTER TABLE would change (live-verified): a NUMBER column takes a NUMBER
@@ -274,48 +276,76 @@ public class ColumnDefaultFamilyTest extends MeasuredCellsTestSupport {
         });
     }
 
-    /** The DEFAULTs each family takes. */
+    /**
+     * The DEFAULTs each family takes, each read back as INFORMATION_SCHEMA.COLUMNS spells the expression the column
+     * keeps. Two FLOAT-shaped constants over a whole-number column are only created: how their text is spelled is not
+     * settled.
+     */
     @Test
     public void acceptedDefaults() {
         engine.execute("CREATE OR REPLACE SEQUENCE sq1");
-        engine.execute("CREATE OR REPLACE TABLE dn1 (c INT DEFAULT 1.5e0)");
-        engine.execute("CREATE OR REPLACE TABLE dn5 (c NUMBER(10,2) DEFAULT 1.5)");
-        engine.execute("CREATE OR REPLACE TABLE dn6 (c FLOAT DEFAULT 1)");
-        engine.execute("CREATE OR REPLACE TABLE dn7 (c INT DEFAULT 1.5)");
-        engine.execute("CREATE OR REPLACE TABLE dn8 (c VARCHAR DEFAULT TRUE)");
-        engine.execute("CREATE OR REPLACE TABLE dn11 (c TIMESTAMP_NTZ DEFAULT CURRENT_DATE())");
-        engine.execute("CREATE OR REPLACE TABLE dn16 (c INT DEFAULT NULL)");
-        engine.execute("CREATE OR REPLACE TABLE dn17 (c NUMBER DEFAULT sq1.nextval)");
-        engine.execute("CREATE OR REPLACE TABLE dn18 (c FLOAT DEFAULT 1.5)");
-        engine.execute("CREATE OR REPLACE TABLE dn19 (c VARCHAR(3) DEFAULT 'abcdef')");
-        engine.execute("CREATE OR REPLACE TABLE dn21 (c INT DEFAULT CAST(1.5e0 AS INT))");
-        engine.execute("CREATE OR REPLACE TABLE dn23 (c NUMBER(5,0) DEFAULT 123456)");
-        engine.execute("CREATE OR REPLACE TABLE dn25 (c VARCHAR DEFAULT UUID_STRING())");
-        engine.execute("CREATE OR REPLACE TABLE dn26 (c INT DEFAULT LENGTH('ab'))");
-        engine.execute("CREATE OR REPLACE TABLE dn27 (c DOUBLE DEFAULT 1e0 + 1)");
-        engine.execute("CREATE OR REPLACE TABLE dn28 (c TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP())");
-        engine.execute("CREATE OR REPLACE TABLE dn29 (c TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP())");
-        engine.execute("CREATE OR REPLACE TABLE dn30 (c NUMBER(10,2) DEFAULT 1.5e0)");
-        engine.execute("CREATE OR REPLACE TABLE dn31 (c ARRAY DEFAULT ARRAY_CONSTRUCT(1))");
-        engine.execute("CREATE OR REPLACE TABLE dn32 (c OBJECT DEFAULT 1)");
-        engine.execute("CREATE OR REPLACE TABLE f1 (c INT DEFAULT -1.5e0)");
-        engine.execute("CREATE OR REPLACE TABLE f2 (c INT DEFAULT 1e0 + 1)");
-        engine.execute("CREATE OR REPLACE TABLE f10 (c INT DEFAULT RANDOM())");
-        engine.execute("CREATE OR REPLACE TABLE f11 (c INT DEFAULT (1.5e0))");
-        engine.execute("CREATE OR REPLACE TABLE f12 (c INT DEFAULT 1.5e0 * 2)");
-        engine.execute("CREATE OR REPLACE TABLE f17 (c DATE DEFAULT 2.5::FLOAT)");
-        engine.execute("CREATE OR REPLACE TABLE f18 (c FLOAT DEFAULT SQRT(4))");
-        engine.execute("CREATE OR REPLACE TABLE f19 (c INT DEFAULT 1.5e0::NUMBER)");
-        engine.execute("CREATE OR REPLACE TABLE f23 (c INT DEFAULT DIV0(1e0, 2))");
-        engine.execute("CREATE OR REPLACE TABLE g1 (c DECFLOAT DEFAULT 2.5::DECFLOAT)");
-        engine.execute("CREATE OR REPLACE TABLE g4 (c DECFLOAT DEFAULT NULL)");
-        engine.execute("CREATE OR REPLACE TABLE g6 (c INT DEFAULT 1e37)");
-        engine.execute("CREATE OR REPLACE TABLE g7 (c FLOAT DEFAULT 1e400)");
-        engine.execute("CREATE OR REPLACE TABLE g10 (c FLOAT DEFAULT 2.5::REAL)");
-        engine.execute("CREATE OR REPLACE TABLE g11 (c NUMBER(10,2) DEFAULT 2.5::NUMBER(5,1))");
-        engine.execute("CREATE OR REPLACE TABLE g12 (c INT DEFAULT 99999999999999999999999999999999999999)");
-        engine.execute("CREATE OR REPLACE TABLE g15 (c DECFLOAT DEFAULT TRUE)");
-        engine.execute("CREATE OR REPLACE TABLE g19 (c INT DEFAULT 1.0e0 + 0.5)");
-        engine.execute("CREATE OR REPLACE TABLE g20 (c INT DEFAULT 1E2)");
+        final String[][] taken = {
+            {"CREATE OR REPLACE TABLE dn1 (c INT DEFAULT 1.5e0)", "1.5"},
+            {"CREATE OR REPLACE TABLE dn5 (c NUMBER(10,2) DEFAULT 1.5)", "1.5"},
+            {"CREATE OR REPLACE TABLE dn6 (c FLOAT DEFAULT 1)", "1"},
+            {"CREATE OR REPLACE TABLE dn7 (c INT DEFAULT 1.5)", "1.5"},
+            {"CREATE OR REPLACE TABLE dn8 (c VARCHAR DEFAULT TRUE)", "TRUE"},
+            {"CREATE OR REPLACE TABLE dn11 (c TIMESTAMP_NTZ DEFAULT CURRENT_DATE())", "CURRENT_DATE()"},
+            {"CREATE OR REPLACE TABLE dn16 (c INT DEFAULT NULL)", "null"},
+            {"CREATE OR REPLACE TABLE dn17 (c NUMBER DEFAULT sq1.nextval)", "TEST_DB.TEST_SCHEMA.SQ1.NEXTVAL"},
+            {"CREATE OR REPLACE TABLE dn18 (c FLOAT DEFAULT 1.5)", "1.5"},
+            {"CREATE OR REPLACE TABLE dn19 (c VARCHAR(3) DEFAULT 'abcdef')", "'abcdef'"},
+            {"CREATE OR REPLACE TABLE dn21 (c INT DEFAULT CAST(1.5e0 AS INT))", "CAST(1.5 AS NUMBER(38,0))"},
+            {"CREATE OR REPLACE TABLE dn23 (c NUMBER(5,0) DEFAULT 123456)", "123456"},
+            {"CREATE OR REPLACE TABLE dn25 (c VARCHAR DEFAULT UUID_STRING())", "UUID_STRING()"},
+            {"CREATE OR REPLACE TABLE dn26 (c INT DEFAULT LENGTH('ab'))", "LENGTH('ab')"},
+            {"CREATE OR REPLACE TABLE dn27 (c DOUBLE DEFAULT 1e0 + 1)", "1 + 1"},
+            {"CREATE OR REPLACE TABLE dn28 (c TIMESTAMP_LTZ DEFAULT CURRENT_TIMESTAMP())", "CURRENT_TIMESTAMP()"},
+            {"CREATE OR REPLACE TABLE dn29 (c TIMESTAMP_NTZ DEFAULT CURRENT_TIMESTAMP())", "CURRENT_TIMESTAMP()"},
+            {"CREATE OR REPLACE TABLE dn30 (c NUMBER(10,2) DEFAULT 1.5e0)", "1.5"},
+            {"CREATE OR REPLACE TABLE dn31 (c ARRAY DEFAULT ARRAY_CONSTRUCT(1))", "ARRAY_CONSTRUCT(1)"},
+            {"CREATE OR REPLACE TABLE dn32 (c OBJECT DEFAULT 1)", "1"},
+            {"CREATE OR REPLACE TABLE f1 (c INT DEFAULT -1.5e0)", "-1.5"},
+            {"CREATE OR REPLACE TABLE f2 (c INT DEFAULT 1e0 + 1)", "1 + 1"},
+            {"CREATE OR REPLACE TABLE f10 (c INT DEFAULT RANDOM())", "RANDOM()"},
+            {"CREATE OR REPLACE TABLE f11 (c INT DEFAULT (1.5e0))", "1.5"},
+            {"CREATE OR REPLACE TABLE f12 (c INT DEFAULT 1.5e0 * 2)", "1.5 * 2"},
+            {"CREATE OR REPLACE TABLE f17 (c DATE DEFAULT 2.5::FLOAT)", "CAST(2.5 AS FLOAT)"},
+            {"CREATE OR REPLACE TABLE f18 (c FLOAT DEFAULT SQRT(4))", "SQRT(CAST(4 AS FLOAT))"},
+            {"CREATE OR REPLACE TABLE f19 (c INT DEFAULT 1.5e0::NUMBER)", "CAST(1.5 AS NUMBER(38,0))"},
+            {"CREATE OR REPLACE TABLE f23 (c INT DEFAULT DIV0(1e0, 2))", "DIV0(CAST(1 AS NUMBER(7,6)), 2)"},
+            {"CREATE OR REPLACE TABLE g1 (c DECFLOAT DEFAULT 2.5::DECFLOAT)", "CAST(2.5 AS DECFLOAT(38))"},
+            {"CREATE OR REPLACE TABLE g4 (c DECFLOAT DEFAULT NULL)", "null"},
+            {"CREATE OR REPLACE TABLE g6 (c INT DEFAULT 1e37)", null},
+            {"CREATE OR REPLACE TABLE g7 (c FLOAT DEFAULT 1e400)", "Infinity"},
+            {"CREATE OR REPLACE TABLE g10 (c FLOAT DEFAULT 2.5::REAL)", "CAST(2.5 AS FLOAT)"},
+            {"CREATE OR REPLACE TABLE g11 (c NUMBER(10,2) DEFAULT 2.5::NUMBER(5,1))", "CAST(2.5 AS NUMBER(5,1))"},
+            {"CREATE OR REPLACE TABLE g12 (c INT DEFAULT 99999999999999999999999999999999999999)",
+                "99999999999999999999999999999999999999"},
+            {"CREATE OR REPLACE TABLE g15 (c DECFLOAT DEFAULT TRUE)", "TRUE"},
+            {"CREATE OR REPLACE TABLE g19 (c INT DEFAULT 1.0e0 + 0.5)", "(CAST(1 AS NUMBER(3,1))) + 0.5"},
+            {"CREATE OR REPLACE TABLE g20 (c INT DEFAULT 1E2)", null},
+        };
+        for (final String[] cell : taken) {
+            engine.execute(cell[0]);
+            if (cell[1] != null) {
+                final String table = cell[0].substring("CREATE OR REPLACE TABLE ".length(), cell[0].indexOf(" ("))
+                    .toUpperCase(Locale.ROOT);
+                assertEngineAnswer(cell[1], "SELECT COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA"
+                    + " = CURRENT_SCHEMA() AND TABLE_NAME = '" + table + "'");
+            }
+        }
+    }
+
+    /** A FLOAT column's default is spelled as a plain decimal, without an exponent; one past a double reads Infinity. */
+    @Test
+    public void aFloatDefaultIsSpelledWithoutAnExponent() {
+        engine.execute("CREATE OR REPLACE TABLE cd (a FLOAT DEFAULT 1e37, b FLOAT DEFAULT 1E2, c FLOAT DEFAULT 1.5e0, "
+            + "d NUMBER(10,2) DEFAULT 1.50)");
+        engine.execute("CREATE OR REPLACE TABLE cd2 (a FLOAT DEFAULT 1e400)");
+        assertAnswer("CD|A|10000000000000000000000000000000000000 ;; CD|B|100 ;; CD|C|1.5 ;; CD|D|1.5 ;; "
+            + "CD2|A|Infinity",
+            "SELECT TABLE_NAME, COLUMN_NAME, COLUMN_DEFAULT FROM INFORMATION_SCHEMA.COLUMNS WHERE TABLE_SCHEMA = "
+                + "CURRENT_SCHEMA() AND TABLE_NAME IN ('CD', 'CD2') ORDER BY 1, 2");
     }
 }

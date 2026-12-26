@@ -182,7 +182,7 @@ public class TimezoneComponentTest extends BaseDatabaseTest {
      */
     @Test
     public void aderivedColumnKeepsTheFlavourOfItsValue() {
-        answer("CREATE OR REPLACE TABLE tz_ctas AS SELECT CURRENT_TIMESTAMP() AS t");
+        engine.execute("CREATE OR REPLACE TABLE tz_ctas AS SELECT CURRENT_TIMESTAMP() AS t");
         assertEquals("TIMESTAMP_LTZ(9)[SB16]", answer("SELECT SYSTEM$TYPEOF(t) FROM tz_ctas"),
             "the stored value has an offset, so the column that holds it is the offset flavour");
         assertTrue(answer("SELECT DATE_PART(epoch_millisecond, t) FROM tz_ctas").matches("\\d+"),
@@ -193,7 +193,7 @@ public class TimezoneComponentTest extends BaseDatabaseTest {
         // being given: a variable whose DECLARED type differs from its value is a surface of its
         // own — live converts to the declaration and Frostlake does not — and it is tracked apart
         // from this one, so the cell here holds the declaration and the value in agreement.
-        answer("""
+        engine.execute("""
             DECLARE
               r timestamp_ltz := current_timestamp();
             BEGIN
@@ -204,9 +204,9 @@ public class TimezoneComponentTest extends BaseDatabaseTest {
             "the interpolated value carries its flavour into the new column too");
         assertTrue(answer("SELECT DATE_PART(epoch_millisecond, t) FROM tz_ctas_var").matches("\\d+"));
         // ★ A WRITTEN offset is the other flavour, and the two must not collapse into one.
-        answer("CREATE OR REPLACE TABLE tz_ctas_tz AS SELECT " + TZ + " AS t");
+        engine.execute("CREATE OR REPLACE TABLE tz_ctas_tz AS SELECT " + TZ + " AS t");
         assertEquals("TIMESTAMP_TZ(9)[SB16]", answer("SELECT SYSTEM$TYPEOF(t) FROM tz_ctas_tz"));
-        answer("CREATE OR REPLACE TABLE tz_ctas_ntz AS SELECT " + NTZ + " AS t");
+        engine.execute("CREATE OR REPLACE TABLE tz_ctas_ntz AS SELECT " + NTZ + " AS t");
         assertEquals("TIMESTAMP_NTZ(9)[SB16]", answer("SELECT SYSTEM$TYPEOF(t) FROM tz_ctas_ntz"),
             "and a naive value still makes a naive column");
     }
@@ -227,5 +227,13 @@ public class TimezoneComponentTest extends BaseDatabaseTest {
             row.toString(),
             "the account default is America/Los_Angeles, a session-set parameter reads SESSION,"
                 + " the description is lower-cased and the type word is STRING");
+    }
+
+    /** The minutes of an offset west of Greenwich carry its sign, as its hours do. */
+    @Test
+    public void theMinutesOfAWesternOffsetCarryItsSign() {
+        assertEquals("-5", answer("SELECT DATE_PART('TZH', '2020-01-01 10:00:00 -0530'::TIMESTAMP_TZ)"));
+        assertEquals("-30", answer("SELECT DATE_PART('TZM', '2020-01-01 10:00:00 -0530'::TIMESTAMP_TZ)"));
+        assertEquals("-30", answer("SELECT EXTRACT(TIMEZONE_MINUTE FROM '2020-01-01 10:00:00 -0330'::TIMESTAMP_TZ)"));
     }
 }

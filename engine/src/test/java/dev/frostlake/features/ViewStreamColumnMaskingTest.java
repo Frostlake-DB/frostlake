@@ -90,4 +90,23 @@ public class ViewStreamColumnMaskingTest extends MeasuredCellsTestSupport {
                 "REFUSED SQL compilation error: | Unsupported feature 'Time travel AT (STREAM => ...)'."},
         });
     }
+
+    /** An update of a row a join repeats lists its DELETEs together, and a mask over what it changed leaves none. */
+    @Test
+    public void anUpdateOfARowTheJoinRepeatsIsNoChangeUnderAMask() {
+        engine.execute("CREATE TABLE mo (id INT, cid INT, amt INT)");
+        engine.execute("CREATE TABLE mc (cid INT, nm VARCHAR)");
+        engine.execute("INSERT INTO mc VALUES (1, 'a'), (2, 'b')");
+        engine.execute("INSERT INTO mo VALUES (10, 1, 5), (11, 1, 6), (12, 2, 7)");
+        engine.execute("CREATE MASKING POLICY stars AS (v VARCHAR) RETURNS VARCHAR -> '***'");
+        engine.execute("CREATE VIEW mv (id, nm WITH MASKING POLICY stars, amt) AS SELECT mo.id, mc.nm, mo.amt "
+            + "FROM mo JOIN mc ON mo.cid = mc.cid");
+        engine.execute("CREATE STREAM mvs ON VIEW mv");
+        engine.execute("UPDATE mc SET nm = 'z' WHERE cid = 1");
+        engine.execute("UPDATE mc SET nm = 'x' WHERE cid = 2");
+        assertEngineAnswer("0", "SELECT COUNT(*) FROM mvs");
+        engine.execute("UPDATE mo SET amt = 9 WHERE id = 10");
+        assertEngineAnswer("10|***|5|DELETE ;; 10|***|9|INSERT",
+            "SELECT id, nm, amt, METADATA$ACTION FROM mvs ORDER BY 4");
+    }
 }

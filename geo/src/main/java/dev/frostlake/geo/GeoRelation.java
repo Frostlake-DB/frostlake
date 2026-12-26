@@ -34,6 +34,10 @@ import java.util.List;
  * contains itself, and a line contains its inner points. A line's boundary is its end points, by the odd-count rule
  * for GEOMETRY (a closed line has none) and every end point for GEOGRAPHY. A GEOGRAPHY polygon in addition does not
  * contain a value with a vertex on the inside of one of its edges (live-verified: such a touch counts as leaving it).
+ *
+ * <p>ST_COVERS / ST_COVEREDBY and ST_INTERSECTS / ST_DISJOINT place a point, or a vertex of a line or of another
+ * polygon, against a GEOGRAPHY polygon half-open (live-verified): a vertex of the polygon belongs to it, and a point
+ * inside one of its edges only where {@link SphereSide} puts it on the polygon's side.
  */
 public final class GeoRelation {
 
@@ -54,7 +58,21 @@ public final class GeoRelation {
 
     /** Whether the two values share at least one point. */
     public static boolean intersects(final GeoValue x, final GeoValue y) {
-        return intersects(spaceOf(x), new GeoParts(x.node()), new GeoParts(y.node()));
+        final GeoSpace space = spaceOf(x);
+        final GeoParts a = new GeoParts(x.node());
+        final GeoParts b = new GeoParts(y.node());
+        if (space.spherical()) {
+            if (onlyPoints(b)) {
+                return holdsAny(space, a, b.points());
+            }
+            if (onlyPoints(a)) {
+                return holdsAny(space, b, a.points());
+            }
+            if (isPolygons(a) && (isPolygons(b) || b.polygons().isEmpty()) || isPolygons(b) && a.polygons().isEmpty()) {
+                return holdsAny(space, a, b.vertices()) || holdsAny(space, b, a.vertices()) || edgesCross(a, b);
+            }
+        }
+        return intersects(space, a, b);
     }
 
     /**
@@ -95,15 +113,20 @@ public final class GeoRelation {
 
     /**
      * Whether {@code outer} covers {@code inner}: no part of {@code inner} lies outside {@code outer}, boundary
-     * included. A GEOGRAPHY polygon does not cover a value with a vertex on the inside of one of its edges, as for
-     * containment.
+     * included. A GEOGRAPHY polygon covers a value with a vertex on the inside of one of its edges only where it holds
+     * that vertex.
      */
     public static boolean covers(final GeoValue outer, final GeoValue inner) {
         final GeoSpace space = spaceOf(outer);
         final GeoParts a = new GeoParts(outer.node());
         final GeoParts b = new GeoParts(inner.node());
-        if (space.spherical() && touchesEdgeInside(space, a, b)) {
-            return false;
+        if (space.spherical()) {
+            if (onlyPoints(b)) {
+                return holdsAll(space, a, b.points());
+            }
+            if (losesVertex(space, a, b)) {
+                return false;
+            }
         }
         return covers(space, a, b);
     }
@@ -141,6 +164,113 @@ public final class GeoRelation {
             }
         }
         return false;
+    }
+
+    /** Whether the value holds a polygon and no line. */
+    private static boolean isPolygons(final GeoParts parts) {
+        return !parts.polygons().isEmpty() && parts.lines().isEmpty();
+    }
+
+    /** Whether some edge of one value crosses one of the other; no two of their vertices are the same point. */
+    private static boolean edgesCross(final GeoParts a, final GeoParts b) {
+        final List<double[][]> bEdges = b.edges();
+        for (final double[][] e : a.edges()) {
+            for (final double[][] f : bEdges) {
+                if (SphereSpace.edgesCross(e, f)) {
+                    return true;
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether a vertex of {@code b} lies inside one of {@code a}'s ring edges and {@code a} does not hold it. */
+    private static boolean losesVertex(final GeoSpace space, final GeoParts a, final GeoParts b) {
+        for (final double[] p : b.vertices()) {
+            for (final double[][][] poly : a.polygons()) {
+                for (final double[][] ring : poly) {
+                    if (edgeUnder(space, ring, p) != null) {
+                        if (!holds(space, a, p)) {
+                            return true;
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        return false;
+    }
+
+    /** Whether the value is made of lone points alone. */
+    private static boolean onlyPoints(final GeoParts parts) {
+        return parts.lines().isEmpty() && parts.polygons().isEmpty();
+    }
+
+    private static boolean holdsAny(final GeoSpace space, final GeoParts value, final List<double[]> points) {
+        for (final double[] p : points) {
+            if (holds(space, value, p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean holdsAll(final GeoSpace space, final GeoParts value, final List<double[]> points) {
+        for (final double[] p : points) {
+            if (!holds(space, value, p)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** Whether a GEOGRAPHY holds {@code p}, a point inside a polygon's edge by the side it falls on. */
+    private static boolean holds(final GeoSpace space, final GeoParts value, final double[] p) {
+        for (final double[] q : value.points()) {
+            if (space.samePoint(p, q)) {
+                return true;
+            }
+        }
+        for (final double[][] e : value.lineEdges()) {
+            if (space.onEdge(p, e[0], e[1])) {
+                return true;
+            }
+        }
+        for (final double[][][] poly : value.polygons()) {
+            if (polygonHolds(space, poly, p)) {
+                return true;
+            }
+        }
+        return false;
+    }
+
+    private static boolean polygonHolds(final GeoSpace space, final double[][][] rings, final double[] p) {
+        for (final double[][] ring : rings) {
+            for (final double[] vertex : ring) {
+                if (space.samePoint(p, vertex)) {
+                    return true;
+                }
+            }
+        }
+        for (int r = 0; r < rings.length; r++) {
+            final double[][] edge = edgeUnder(space, rings[r], p);
+            final boolean held = edge == null ? space.ringEncloses(rings[r], p)
+                : SphereSpace.ringHolds(rings[r], p, space.offsetFromMiddle(edge[0], edge[1], 1));
+            if (held != (r == 0)) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /** The ring's edge that {@code p} lies on, or null. */
+    private static double[][] edgeUnder(final GeoSpace space, final double[][] ring, final double[] p) {
+        for (int i = 0; i + 1 < ring.length; i++) {
+            if (space.onEdge(p, ring[i], ring[i + 1])) {
+                return new double[][] {ring[i], ring[i + 1]};
+            }
+        }
+        return null;
     }
 
     /** The smallest distance from a vertex of {@code from} to any point or edge of {@code to}. */

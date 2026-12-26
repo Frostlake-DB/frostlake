@@ -32,19 +32,4 @@ public class BoolAndAccumulator implements AggregateFunction.Accumulator {
 
     @Override
     public Object getResult() { return hasValue ? result : null; }
-
-    @Override
-    public void reset() {
-        result = true;
-        hasValue = false;
-    }
-
-    @Override
-    public void merge(final AggregateFunction.Accumulator other) {
-        final BoolAndAccumulator o = (BoolAndAccumulator) other;
-        if (o.hasValue) {
-            hasValue = true;
-            result = result && o.result;
-        }
-    }
 }

@@ -75,6 +75,7 @@ public class WindowPartitionByTest extends BaseDatabaseTest {
             QUALIFY rn = 1
             """);
         assertEquals(2, result.getRowCount(), "ROW_NUMBER restarts at 1 in each partition");
+        assertEquals("1|1 ;; 3|1", rowsInAnyOrder(result));
     }
 
     @Test
@@ -86,6 +87,7 @@ public class WindowPartitionByTest extends BaseDatabaseTest {
             QUALIFY rn <= 2
             """);
         assertEquals(4, result.getRowCount(), "Top 2 per partition across 2 partitions");
+        assertEquals("1|1 ;; 2|2 ;; 3|1 ;; 4|2", rowsInAnyOrder(result));
     }
 
     @Test
@@ -97,6 +99,7 @@ public class WindowPartitionByTest extends BaseDatabaseTest {
             QUALIFY rk = 1
             """);
         assertEquals(2, result.getRowCount(), "RANK restarts in each partition");
+        assertEquals("1|1 ;; 3|1", rowsInAnyOrder(result));
     }
 
     @Test
@@ -109,6 +112,7 @@ public class WindowPartitionByTest extends BaseDatabaseTest {
             QUALIFY rn = 1
             """);
         assertEquals(5, result.getRowCount(), "Each (dept, salary) pair is its own partition");
+        assertEquals("1|1 ;; 2|1 ;; 3|1 ;; 4|1 ;; 5|1", rowsInAnyOrder(result));
     }
 
     @Test
@@ -120,5 +124,6 @@ public class WindowPartitionByTest extends BaseDatabaseTest {
             QUALIFY rn <= 2
             """);
         assertEquals(2, result.getRowCount(), "Without PARTITION BY all rows form one partition");
+        assertEquals("1|1 ;; 2|2", rowsInAnyOrder(result));
     }
 }

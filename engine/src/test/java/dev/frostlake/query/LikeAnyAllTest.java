@@ -107,24 +107,24 @@ public class LikeAnyAllTest extends BaseDatabaseTest {
 
     @Test
     public void notLikeAnyAndIlikeAllAreRejectedLikeSnowflake() {
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 20 unexpected 'ANY'.\nsyntax error line 1 at position 25 unexpected ''a''.\nsyntax error line 1 at position 33 unexpected ')'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT 'a' NOT LIKE ANY ('a', 'b')");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 17 unexpected 'ALL'.\nsyntax error line 1 at position 22 unexpected ''a%''.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT 'A' ILIKE ALL ('a%')");
             }
-        });
-        assertThrows(RuntimeException.class, new Executable() {
+        }).getMessage());
+        assertEquals("SQL compilation error:\nsyntax error line 1 at position 16 unexpected 'SOME'.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 engine.executeQuery("SELECT 'a' LIKE SOME ('a', 'b')");
             }
-        });
+        }).getMessage());
     }
 
     @Test

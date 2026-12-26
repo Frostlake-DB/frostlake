@@ -19,6 +19,7 @@ package dev.frostlake.query;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 
+import dev.frostlake.AnyCorrelatedSubqueries;
 import dev.frostlake.BaseDatabaseTest;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
@@ -31,6 +32,7 @@ import org.junit.jupiter.api.function.Executable;
  * ON — unless the relation to its left holds one row and nothing outside reads the derived table. Their neighbours
  * are answered.
  */
+@AnyCorrelatedSubqueries
 public class LateralUnsupportedSubqueryTest extends BaseDatabaseTest {
 
     private static final String UNSUPPORTED = "SQL compilation error:\nUnsupported subquery type cannot be evaluated";
@@ -80,8 +82,8 @@ public class LateralUnsupportedSubqueryTest extends BaseDatabaseTest {
             "SELECT f.a FROM full_t f LEFT JOIN LATERAL (SELECT f.a + 1 AS z) l ON l.z = 3 ORDER BY 1"));
         // One row to its left, and nothing outside reading it: evaluated.
         assertEquals("1", rows("SELECT f.a FROM full1 f LEFT JOIN LATERAL (SELECT f.a + 1 AS z) l ON l.z = 0"));
-        // No ON: evaluated.
-        assertEquals("3|1;4|1", rows(
+        // No ON: evaluated, and a row the body answers nothing for is kept.
+        assertEquals("1|null;2|null;3|1;4|1", rows(
             "SELECT f.a, l.z FROM full_t f LEFT JOIN LATERAL (SELECT 1 AS z WHERE f.a > 2) l ORDER BY 1, 2"));
         assertEquals("1|2;2|3;3|4;4|5", rows("SELECT f.a, l.z FROM full_t f, LATERAL (SELECT f.a + 1 AS z) l ORDER BY 1"));
     }

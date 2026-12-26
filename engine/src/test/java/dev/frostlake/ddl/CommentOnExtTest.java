@@ -70,8 +70,13 @@ public class CommentOnExtTest extends BaseDatabaseTest {
     public void commentOnMaskingAndRowAccessPolicy() {
         engine.execute("CREATE MASKING POLICY mp AS (v STRING) RETURNS STRING -> '***'");
         engine.execute("CREATE ROW ACCESS POLICY rap AS (v STRING) RETURNS BOOLEAN -> TRUE");
-        // Applies without error (policies inherit setComment from SqlObject).
         engine.execute("COMMENT ON MASKING POLICY mp IS 'mask note'");
         engine.execute("COMMENT ON ROW ACCESS POLICY rap IS 'rap note'");
+        for (final String[] policy : new String[][] {{"MASKING POLICIES", "mp", "mask note"},
+            {"ROW ACCESS POLICIES", "rap", "rap note"}}) {
+            final ResultSet shown = engine.executeQuery("SHOW " + policy[0] + " LIKE '" + policy[1] + "'");
+            assertEquals(1, shown.getRowCount());
+            assertEquals(policy[2], cell(shown, shown.getRows().get(0), "comment"));
+        }
     }
 }

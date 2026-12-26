@@ -31,7 +31,7 @@
     {"name": "a-forward-reference-to-a-later-alias-is-not-allowed", "steps": [
       {"sql": "CREATE TABLE t (x INTEGER, y INTEGER)"},
       {"sql": "INSERT INTO t VALUES (10, 100)"},
-      {"sql": "SELECT a + 1 AS c, 5 AS a FROM t", "expect": {"error": {}}}
+      {"sql": "SELECT a + 1 AS c, 5 AS a FROM t", "expect": {"error": {"messageContains": "invalid identifier 'A'"}}}
     ]},
     {"name": "a-lateral-alias-across-a-join", "steps": [
       {"sql": "CREATE TABLE m (id INTEGER, v INTEGER)"},

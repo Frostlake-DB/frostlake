@@ -197,31 +197,55 @@ public class InformationSchemaTest extends BaseJdbcTest {
 
     @Test
     public void testInformationSchemaCannotBeDropped() throws SQLException {
-        // Attempt to drop INFORMATION_SCHEMA schema
-        assertThrows(SQLException.class, new Executable() {
-            @Override
-            public void execute() throws Throwable {
-                statement.execute("DROP SCHEMA INFORMATION_SCHEMA");
-            }
-        }, "Should not be able to drop INFORMATION_SCHEMA schema");
+        // The schema is refused as its views are, IF EXISTS or not, by a bare name or a qualified one.
+        for (final String drop : new String[] {"DROP SCHEMA INFORMATION_SCHEMA",
+            "DROP SCHEMA IF EXISTS INFORMATION_SCHEMA", "DROP SCHEMA test_db.INFORMATION_SCHEMA",
+            "DROP SCHEMA INFORMATION_SCHEMA CASCADE"}) {
+            final SQLException refused = assertThrows(SQLException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    statement.execute(drop);
+                }
+            }, drop);
+            assertEquals("SQL access control error:\nInsufficient privileges to operate on schema 'INFORMATION_SCHEMA'.", refused.getMessage(), drop);
+            assertEquals("42501", refused.getSQLState(), drop);
+            assertEquals(3001, refused.getErrorCode(), drop);
+        }
+        // Nothing of it was set aside: it still answers, and there is none to bring back.
+        final ResultSet still = statement.executeQuery("SELECT COUNT(*) FROM INFORMATION_SCHEMA.SCHEMATA"
+            + " WHERE SCHEMA_NAME = 'INFORMATION_SCHEMA'");
+        assertTrue(still.next());
+        assertEquals(1, still.getInt(1));
+        still.close();
+        assertEquals("SQL compilation error:\nObject 'INFORMATION_SCHEMA' already exists.",
+            assertThrows(SQLException.class, new Executable() {
+                @Override
+                public void execute() throws Throwable {
+                    statement.execute("UNDROP SCHEMA INFORMATION_SCHEMA");
+                }
+            }).getMessage());
     }
 
     @Test
     public void testSystemViewsCannotBeDropped() throws SQLException {
         // Attempt to drop system views
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP VIEW INFORMATION_SCHEMA.DATABASES");
             }
         }, "Should not be able to drop system view DATABASES");
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on view 'DATABASES'.", refused.getMessage());
+        assertEquals(3001, refused.getErrorCode());
 
-        assertThrows(SQLException.class, new Executable() {
+        final SQLException refused2 = assertThrows(SQLException.class, new Executable() {
             @Override
             public void execute() throws Throwable {
                 statement.execute("DROP VIEW INFORMATION_SCHEMA.COLUMNS");
             }
         }, "Should not be able to drop system view COLUMNS");
+        assertEquals("SQL access control error:\nInsufficient privileges to operate on view 'COLUMNS'.", refused2.getMessage());
+        assertEquals(3001, refused2.getErrorCode());
     }
 
     @Test

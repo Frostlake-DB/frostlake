@@ -113,13 +113,13 @@ public class PivotUnpivotTest extends BaseDatabaseTest {
     @Test
     public void limitAppliesToThePivotOutput() {
         seedQuarterlySales();
-        assertEquals(1, engine.executeQuery("SELECT eid FROM " + PIVOTED + " ORDER BY eid LIMIT 1").getRowCount());
+        assertEquals("1", rowsInAnyOrder(engine.executeQuery("SELECT eid FROM " + PIVOTED + " ORDER BY eid LIMIT 1")));
     }
 
     @Test
     public void aPivotedColumnResolvesThroughThePivotAlias() {
         seedQuarterlySales();
-        assertEquals(2, engine.executeQuery("SELECT p.eid FROM " + PIVOTED + " ORDER BY 1").getRowCount());
+        assertEquals("1 ;; 2", rowsInAnyOrder(engine.executeQuery("SELECT p.eid FROM " + PIVOTED + " ORDER BY 1")));
     }
 
     @Test
@@ -403,6 +403,8 @@ public class PivotUnpivotTest extends BaseDatabaseTest {
         // Should have 4 rows again
         assertEquals(4, unpivotResult.getRowCount());
         assertEquals(3, unpivotResult.getColumns().size());
+        assertEquals("A|Q1|100 ;; A|Q2|150 ;; B|Q1|200 ;; B|Q2|250", rowsInAnyOrder(unpivotResult));
+        assertEquals(rowsInAnyOrder(engine.executeQuery("SELECT * FROM original")), rowsInAnyOrder(unpivotResult));
     }
 
     @Test

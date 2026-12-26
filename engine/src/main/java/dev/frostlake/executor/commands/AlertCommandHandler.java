@@ -23,6 +23,7 @@ import dev.frostlake.executor.SqlCompilationError;
 import dev.frostlake.executor.SqlIdentifiers;
 import dev.frostlake.executor.SqlStringLiterals;
 import dev.frostlake.executor.WarehouseReference;
+import dev.frostlake.executor.WrittenInteger;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.CreationGrants;
 import dev.frostlake.metastore.FutureGrants;
@@ -132,6 +133,12 @@ public final class AlertCommandHandler {
             applyProperties(catalog, alert, definition.alertProperty());
             requireNewDataCondition(alert, definition.alertCondition());
         }
+        // The future grants on the schema's or the database's alerts are the new alert's (documented).
+        final CreationGrants grantsOfNew = FutureGrants.ofNew(catalog, "ALERT", schema, name);
+        alert.setOwner(grantsOfNew.owner());
+        if (definition.tagList() != null) {
+            InlineTags.apply(alert, definition.tagList(), queryExecutor);
+        }
         if (schema.hasAlertExact(name)) {
             final Alert replaced = schema.getAlertExact(name);
             final TaskScheduler scheduler = queryExecutor.getTaskScheduler();
@@ -139,12 +146,6 @@ public final class AlertCommandHandler {
                 scheduler.suspendAlert(schema.getDatabaseName(), schema.getName(), replaced);
             }
             schema.dropAlertExact(name);
-        }
-        // The future grants on the schema's or the database's alerts are the new alert's (documented).
-        final CreationGrants grantsOfNew = FutureGrants.ofNew(catalog, "ALERT", schema, name);
-        alert.setOwner(grantsOfNew.owner());
-        if (definition.tagList() != null) {
-            InlineTags.apply(alert, definition.tagList(), queryExecutor);
         }
         schema.addAlert(alert);
         grantsOfNew.apply();
@@ -214,7 +215,8 @@ public final class AlertCommandHandler {
             } else if (property.RUNBOOK() != null) {
                 alert.setRunbook(SqlStringLiterals.decode(property.STRING_LITERAL().getText()));
             } else {
-                alert.setSuspendAfterNumFailures(Integer.valueOf(property.INTEGER_LITERAL().getText()));
+                alert.setSuspendAfterNumFailures(WrittenInteger.ofParameter(property.INTEGER_LITERAL().getText(),
+                    "SUSPEND_ALERT_AFTER_NUM_FAILURES"));
             }
         }
     }

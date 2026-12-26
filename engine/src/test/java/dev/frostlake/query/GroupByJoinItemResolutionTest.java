@@ -94,6 +94,7 @@ public class GroupByJoinItemResolutionTest extends BaseDatabaseTest {
             ORDER BY s.node
             """);
         assertEquals(2, result.getRows().size());
+        assertEquals("n1|ALPHA:BETA: ;; n2|SOLO_LABEL", rowsInAnyOrder(result));
     }
 
     @Test

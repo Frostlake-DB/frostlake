@@ -71,9 +71,13 @@ public class VectorNormalizeTest extends BaseVectorFunctionTest {
     @Test
     public void nonVectorArgumentsAreRejected() {
         // Live: "Invalid argument types for function 'VECTOR_NORMALIZE': (ARRAY)" and "… (NULL)".
-        assertRejected("SELECT VECTOR_NORMALIZE([1,2,3])");
-        assertRejected("SELECT VECTOR_NORMALIZE(NULL)");
-        assertRejected("SELECT VECTOR_NORMALIZE(1)");
-        assertRejected("SELECT VECTOR_NORMALIZE('abc')");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_NORMALIZE': (ARRAY)",
+            "SELECT VECTOR_NORMALIZE([1,2,3])");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_NORMALIZE': (NULL)",
+            "SELECT VECTOR_NORMALIZE(NULL)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_NORMALIZE': (NUMBER(1,0))",
+            "SELECT VECTOR_NORMALIZE(1)");
+        assertRejected("SQL compilation error: error line 1 at position 7\nInvalid argument types for function 'VECTOR_NORMALIZE': (VARCHAR(3))",
+            "SELECT VECTOR_NORMALIZE('abc')");
     }
 }

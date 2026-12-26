@@ -203,4 +203,30 @@ public class CPythonRuntimeTest {
         assertEquals("42", String.valueOf(cell("SELECT add_two(40)")));
         assertEquals("7", String.valueOf(cell("CALL seven()")));
     }
+
+    /**
+     * A routine runs in the file system's root, a function and a procedure alike, and one that changes directory
+     * leaves the next statement in the root again.
+     */
+    @Test
+    public void aRoutineRunsInTheRootDirectory() {
+        engine.execute("""
+            CREATE FUNCTION fcwd() RETURNS VARCHAR LANGUAGE PYTHON RUNTIME_VERSION = '3.11' HANDLER = 'h' AS $$
+            import os
+            def h():
+                return os.getcwd()
+            $$""");
+        engine.execute("""
+            CREATE PROCEDURE pchd() RETURNS VARCHAR LANGUAGE PYTHON RUNTIME_VERSION = '3.11'
+            PACKAGES = ('snowflake-snowpark-python') HANDLER = 'main' AS $$
+            import os
+            def main(session):
+                os.chdir('/tmp')
+                return os.getcwd()
+            $$""");
+
+        assertEquals("/", String.valueOf(cell("SELECT fcwd()")));
+        assertEquals("/tmp", String.valueOf(cell("CALL pchd()")));
+        assertEquals("/", String.valueOf(cell("SELECT fcwd()")));
+    }
 }

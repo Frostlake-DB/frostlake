@@ -113,7 +113,7 @@ public class NestedViewStreamTest extends MeasuredCellsTestSupport {
             "CREATE OR REPLACE STREAM test_db.test_schema.as1 ON VIEW test_db.test_schema.au");
         assertAnswer("Stream AS2 successfully created.",
             "CREATE OR REPLACE STREAM test_db.test_schema.as2 ON VIEW test_db.test_schema.avu");
-        answer("CREATE OR REPLACE STREAM test_db.test_schema.as3 ON VIEW test_db.test_schema.avj");
+        engine.execute("CREATE OR REPLACE STREAM test_db.test_schema.as3 ON VIEW test_db.test_schema.avj");
         assertAnswer("Stream AS4 successfully created.",
             "CREATE OR REPLACE STREAM test_db.test_schema.as4 ON VIEW test_db.test_schema.aw2");
         assertAnswer("Stream AS5 successfully created.",
@@ -143,7 +143,7 @@ public class NestedViewStreamTest extends MeasuredCellsTestSupport {
             "SELECT id, METADATA$ACTION FROM test_db.test_schema.as1 ORDER BY id");
         assertAnswer("-1|INSERT ;; 1|INSERT ;; 1|INSERT ;; 2|INSERT ;; 20|INSERT",
             "SELECT id, METADATA$ACTION FROM test_db.test_schema.as2 ORDER BY id");
-        answer("SELECT id, v, METADATA$ACTION FROM test_db.test_schema.as3 ORDER BY id");
+        assertEngineAnswer("1|p|INSERT", "SELECT id, v, METADATA$ACTION FROM test_db.test_schema.as3 ORDER BY id");
         assertAnswer("1|INSERT", "SELECT id, METADATA$ACTION FROM test_db.test_schema.as4 ORDER BY id");
         assertAnswer("-1|X|VARCHAR(50331648)[LOB]|INSERT ;; 1|A|VARCHAR(50331648)[LOB]|INSERT ;; 20|B|"
                 + "VARCHAR(50331648)[LOB]|INSERT",
@@ -161,10 +161,17 @@ public class NestedViewStreamTest extends MeasuredCellsTestSupport {
         assertAnswer("-9 ;; 11 ;; 201",
             "SELECT y FROM test_db.test_schema.ae2 CHANGES(INFORMATION => DEFAULT) AT(STREAM => "
                 + "'test_db.test_schema.as6') ORDER BY y");
-        answer("SHOW STREAMS LIKE 'AS%' IN SCHEMA test_db.test_schema ->> SELECT \"name\", \"base_tables\" FROM $1 "
-            + "ORDER BY \"name\"");
-        answer("SHOW VIEWS LIKE 'A%' IN SCHEMA test_db.test_schema ->> SELECT \"name\", \"change_tracking\" FROM $1 "
-            + "ORDER BY \"name\"");
+        assertEngineAnswer("AS1|TEST_DB.TEST_SCHEMA.AT, TEST_DB.TEST_SCHEMA.AT2 ;; AS2|TEST_DB.TEST_SCHEMA.AT, "
+                + "TEST_DB.TEST_SCHEMA.AT2 ;; AS3|TEST_DB.TEST_SCHEMA.AT, TEST_DB.TEST_SCHEMA.AT2 ;; "
+                + "AS4|TEST_DB.TEST_SCHEMA.AT ;; AS5|TEST_DB.TEST_SCHEMA.AT ;; AS6|TEST_DB.TEST_SCHEMA.AT ;; "
+                + "AS7|TEST_DB.TEST_SCHEMA.AT ;; AS8|TEST_DB.TEST_SCHEMA.AT ;; AS9|TEST_DB.TEST_SCHEMA.AT, "
+                + "TEST_DB.TEST_SCHEMA.AT2",
+            "SHOW STREAMS LIKE 'AS%' IN SCHEMA test_db.test_schema ->> SELECT \"name\", \"base_tables\" FROM $1 "
+                + "ORDER BY \"name\"");
+        assertEngineAnswer("AC1|ON ;; AC2|ON ;; AE1|ON ;; AE2|ON ;; AJ|ON ;; AQ2|ON ;; AQA|ON ;; AQD|OFF ;; AQG|OFF "
+                + ";; AQL|OFF ;; AQU|ON ;; AU|ON ;; AU2|ON ;; AV|ON ;; AVJ|ON ;; AVU|ON ;; AW1|ON ;; AW2|ON",
+            "SHOW VIEWS LIKE 'A%' IN SCHEMA test_db.test_schema ->> SELECT \"name\", \"change_tracking\" FROM $1 "
+                + "ORDER BY \"name\"");
     }
 
     @Test

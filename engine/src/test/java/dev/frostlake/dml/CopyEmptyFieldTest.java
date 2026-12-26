@@ -325,12 +325,12 @@ public class CopyEmptyFieldTest {
         engine.execute("CREATE TABLE n (k INTEGER, v INTEGER)");
         stage("n", "trail.csv", TRAILING_EMPTY);
 
-        assertThrows(RuntimeException.class, new Executable() {
+        assertEquals("Numeric value '' is not recognized\n  File 'trail.csv', line 2, character 3\n  Row 1, column \"N\"[\"V\":2]\n  If you would like to continue loading when an error is encountered, use other values such as 'SKIP_FILE' or 'CONTINUE' for the ON_ERROR option. For more information on loading options, please run 'info loading_data' in a SQL client.", assertThrows(RuntimeException.class, new Executable() {
             @Override
             public void execute() {
                 copyWithFormat("n", "EMPTY_FIELD_AS_NULL = FALSE", "");
             }
-        });
+        }).getMessage());
         assertEquals(0, count("n", ""), "an aborting COPY loads nothing at all");
     }
 
