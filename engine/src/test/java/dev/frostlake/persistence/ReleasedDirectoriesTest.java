@@ -38,8 +38,8 @@ import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * The data directories 0.5.0, 0.6.0 and 0.7.0 wrote open: what they hold is answered as the release answers it, taken
- * over into this version's form, written to, and there after a restart. Each release has one directory with a log -
+ * The data directories 0.5.0, 0.6.0, 0.7.0 and 0.8.0 wrote open: what they hold is answered as the release answers it,
+ * taken over into this version's form, written to, and there after a restart. Each release has one directory with a log -
  * a checkpoint and statements after it, as a crash leaves it - and one kept by snapshots.
  *
  * <p>{@code released/answers.txt} holds the statements and their answers: {@code ? statement}, its rows on the lines
@@ -120,7 +120,8 @@ public class ReleasedDirectoriesTest {
     }
 
     @ParameterizedTest
-    @CsvSource({"0.5.0, log", "0.5.0, snapshot", "0.6.0, log", "0.6.0, snapshot", "0.7.0, log", "0.7.0, snapshot"})
+    @CsvSource({"0.5.0, log", "0.5.0, snapshot", "0.6.0, log", "0.6.0, snapshot", "0.7.0, log", "0.7.0, snapshot",
+        "0.8.0, log", "0.8.0, snapshot"})
     public void whatAReleaseWroteOpensAndGoesOn(final String version, final String form) throws IOException {
         assertOpens(ReleasedDirectories.unpack(version + "-" + form, dir.resolve("data")), form.equals("log"));
     }

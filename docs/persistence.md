@@ -191,14 +191,14 @@ The log begins with the number of its format and the version that began it, and 
 A version that changes what a directory holds in a way an earlier one would misread raises the number, which the earlier
 one refuses.
 
-This version opens what 0.5.0, 0.6.0 and 0.7.0 wrote, a directory with a log or one kept by snapshots
+This version opens what 0.5.0, 0.6.0, 0.7.0 and 0.8.0 wrote, a directory with a log or one kept by snapshots
 (`persistence.enabled`). 0.6.0 and 0.7.0 do not read a snapshot or a checkpoint of 0.5.0: 0.5.0's directory goes to this
 version as 0.5.0 left it.
 
-**The first checkpoint of this version is the point of no return.** Versions up to 0.7 wrote every row again in every
+**The first checkpoint of 0.8.0 or later is the point of no return.** Versions up to 0.7 wrote every row again in every
 checkpoint, in one file for each table. This version opens such a directory and leaves its checkpoint as it was; the
 first checkpoint it writes, while it runs or as it stops, is in the form described above, raises the log's format and
-deletes the former one. No earlier version opens the directory from then on, and nothing turns it back: copy the folder,
+deletes the former one. No version before 0.8.0 opens the directory from then on, and nothing turns it back: copy the folder,
 with the server stopped, before the first start.
 
 ## Moving, copying, starting over
