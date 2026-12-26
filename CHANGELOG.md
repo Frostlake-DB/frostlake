@@ -8,7 +8,7 @@ fix, not a regression**: SQL that Snowflake rejects and Frostlake accepted was a
 closing it can break code that relied on the leniency. Those changes are listed first in every release
 for exactly that reason.
 
-## 0.7.1 — unreleased
+## 0.8.0 — 2026-12-26
 
 ### Now refused (SQL that earlier versions accepted)
 
