@@ -16,6 +16,7 @@
 
 package dev.frostlake.values;
 
+import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.function.Executable;
 import tools.jackson.databind.JsonNode;
@@ -57,6 +58,12 @@ public class SharedObjectsTest {
         {"action":"UPDATE","reading":{"id":"f-%d","state":"ACTIVE","origin":{"vendor":"acme","probe":null,
         "ports":[22,443,{"kind":"tcp","open":true}]},"models":{"a":null,"b":{"score":null,"severity":"HIGH"}},
         "ratio":2.50,"count":%d}}""";
+
+    /** The tests before this one in the JVM may have had a key followed by as many others as are learned. */
+    @BeforeEach
+    public void learnTheShapesAfresh() {
+        LearnedShapes.forget();
+    }
 
     private static JsonNode read(final String text) {
         return COMPACT.readTree(text);

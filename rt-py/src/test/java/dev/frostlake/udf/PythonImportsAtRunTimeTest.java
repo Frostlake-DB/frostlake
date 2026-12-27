@@ -138,6 +138,8 @@ public class PythonImportsAtRunTimeTest extends MeasuredCellsTestSupport {
         final Path file = dir.resolve("gone.txt");
         Files.writeString(file, "second, longer");
         engine.execute("PUT file://" + file.toAbsolutePath() + " @st AUTO_COMPRESS=FALSE OVERWRITE=TRUE");
+        Files.delete(file);
+        Files.delete(dir);
         assertAnswer("second, longer", "SELECT rf()");
         engine.execute("REMOVE @st/gone.txt");
         assertAnswer("REFUSED Remote file 'gone.txt' was not found. If you are running a copy command, please make "

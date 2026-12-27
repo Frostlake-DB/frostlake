@@ -23,7 +23,8 @@ import java.io.ObjectInputFilter;
  *
  * <p>Every request names the account it is meant for and the account that sends it, by organization, name and
  * locator. A check is answered 200 with an empty JSON object; a copy 200 with the stream
- * {@link dev.frostlake.persistence.DatabaseCopy#writeTo} writes. A refusal is answered {@link #REFUSED} with its
+ * {@link dev.frostlake.persistence.DatabaseCopy#writeTo} writes, without the rows the asking account named as held, or
+ * 204 where the database stands as the asking account holds it. A refusal is answered {@link #REFUSED} with its
  * sentence under {@link #MESSAGE}.
  */
 public final class ReplicationProtocol {
@@ -44,6 +45,14 @@ public final class ReplicationProtocol {
     public static final String ASKING_ACCOUNT = "askingAccount";
     /** The asking account's locator. */
     public static final String ASKING_LOCATOR = "askingLocator";
+    /** The run of the asked account's engine the asking account's content was copied from, where it holds any. */
+    public static final String HELD_RUN = "heldRun";
+    /** The state that content was copied from. */
+    public static final String HELD_STATE = "heldState";
+    /** The write marks of the tables whose rows the asking account holds, which are not sent again. */
+    public static final String HELD_MARKS = "heldMarks";
+    /** The header of an answer that names the state the copy is of, for the next request to hand back. */
+    public static final String STATE_HEADER = "Frostlake-Copy-State";
     /** Where an answer that refuses holds its sentence. */
     public static final String MESSAGE = "errorMessage";
     /** The status of a refusal. */

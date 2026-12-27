@@ -28,6 +28,7 @@ import dev.frostlake.metastore.model.Database;
 import dev.frostlake.parser.FrostlakeParser;
 import dev.frostlake.parser.UnmodelledKindWords;
 import dev.frostlake.persistence.DatabaseCopy;
+import dev.frostlake.persistence.HeldReplica;
 import dev.frostlake.replication.AccountName;
 import dev.frostlake.replication.InProcessReplicationPeer;
 import dev.frostlake.replication.ReplicationPeer;
@@ -205,7 +206,12 @@ public final class DatabaseReplicationHandler {
         if (peer == null) {
             throw ReplicationRefusals.primaryUnreachable(secondary, database.getReplicaOf());
         }
-        final DatabaseCopy copy = peer.copyOf(primary.part(primary.size() - 1), identity());
+        final HeldReplica held = engine().heldReplica(secondary);
+        final DatabaseCopy copy = peer.copyOf(primary.part(primary.size() - 1), identity(), held);
+        if (copy == null) {
+            engine().replicaUnchanged(secondary, database);
+            return;
+        }
         engine().applyReplica(secondary, copy);
     }
 

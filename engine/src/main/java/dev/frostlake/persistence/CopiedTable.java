@@ -41,7 +41,7 @@ public final class CopiedTable {
      * @param rows      the rows, never changed from here on
      * @param ids       their identities, index-aligned
      * @param writeMark the source storage's write mark at the copy's moment
-     * @param shared    whether the rows are the source table's own row objects
+     * @param shared    whether the rows are row objects a table holds already
      */
     public CopiedTable(final String schema, final String table, final List<Row> rows, final List<Long> ids,
                        final long writeMark, final boolean shared) {
@@ -78,7 +78,7 @@ public final class CopiedTable {
         return writeMark;
     }
 
-    /** Whether the rows are the source table's own row objects rather than copies of them. */
+    /** Whether the rows are row objects a table holds already, the source or the one refreshed, not new ones. */
     public boolean isShared() {
         return shared;
     }

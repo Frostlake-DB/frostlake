@@ -34,19 +34,26 @@ import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.Task;
 import dev.frostlake.metastore.model.View;
 import dev.frostlake.persistence.BuiltReplica;
+import dev.frostlake.persistence.CopiedTable;
 import dev.frostlake.persistence.DatabaseCopy;
 import dev.frostlake.persistence.DatabaseCopyLook;
+import dev.frostlake.persistence.HeldReplica;
 import dev.frostlake.persistence.PersistenceManager;
 import dev.frostlake.persistence.ReplicaRefreshFiles;
 import dev.frostlake.persistence.ReplicaRefreshListener;
 import dev.frostlake.persistence.ReplicaRefreshOutcome;
 import dev.frostlake.replication.EngineAside;
+import dev.frostlake.storage.TableRowsState;
+import dev.frostlake.storage.TableStorage;
 import dev.frostlake.transaction.EngineLockRelease;
 
 import java.io.IOException;
+import java.lang.ref.WeakReference;
 import java.nio.file.Path;
+import java.util.HashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
+import java.util.Objects;
 import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.CountDownLatch;
@@ -306,6 +313,63 @@ final class DatabaseReplication {
         return outcome;
     }
 
+    /** What the content just put in a secondary database's place was made of. */
+    private static ReplicaIdentities identitiesOf(final Database replica, final DatabaseCopy copy,
+                                                  final BuiltReplica built) {
+        final ReplicaIdentities made = new ReplicaIdentities(replica, copy.sourceRun(), copy.sourceSequence(),
+            copy.state(), replica.getOwner());
+        for (final CopiedTable table : copy.tables()) {
+            final TableStorage storage = built.storageOf(QualifiedName.key(replica.getName(), table.schema(),
+                table.table()));
+            if (storage != null) {
+                made.storages.put(Long.valueOf(table.writeMark()), new WeakReference<TableStorage>(storage));
+            }
+        }
+        return made;
+    }
+
+    /**
+     * What a secondary database holds of its primary, for the statement that refreshes it: nothing writes a
+     * secondary database's tables, so each holds the rows its last refresh gave it.
+     *
+     * @param databaseName the secondary database's stored name
+     * @return what it holds, or null where no refresh of this run filled the database that has the name
+     */
+    HeldReplica held(final String databaseName) {
+        final ReplicaIdentities inPlace = identities.get(databaseName);
+        final Database standing = engine.getCatalog().findDatabase(databaseName);
+        if (inPlace == null || standing == null || inPlace.database != standing) {
+            return null;
+        }
+        final Map<Long, CopiedTable> tables = new HashMap<Long, CopiedTable>();
+        for (final Map.Entry<Long, WeakReference<TableStorage>> kept : inPlace.storages.entrySet()) {
+            final TableStorage storage = kept.getValue().get();
+            if (storage != null) {
+                final TableRowsState rows = storage.rowsState();
+                tables.put(kept.getKey(), new CopiedTable("", "", rows.rows(), rows.ids(), kept.getKey().longValue(),
+                    true));
+            }
+        }
+        // What a refresh brings is owned by the database's owner: a new owner's refresh is applied in any case.
+        final boolean sameOwner = Objects.equals(inPlace.owner, standing.getOwner());
+        return new HeldReplica(inPlace.sourceRun, sameOwner ? inPlace.sourceState : null, tables);
+    }
+
+    /** Ends a refresh that found the primary as the secondary database holds it. */
+    void unchanged(final String databaseName, final Database asked) {
+        if (engine.getCatalog().findDatabase(databaseName) != asked) {
+            throw replaced(databaseName);
+        }
+        final ReplicaIdentities inPlace = identities.get(databaseName);
+        outcomes.put(databaseName, new ReplicaRefreshOutcome(inPlace == null ? 0 : inPlace.storages.size(), 0, 0, 0,
+            0, true));
+    }
+
+    private static RuntimeException replaced(final String databaseName) {
+        return new RuntimeException(SqlCompilationError.of("Database '" + databaseName
+            + "' was replaced while it was refreshed."));
+    }
+
     /** Puts built content in a secondary database's place; the calling thread holds the engine alone. */
     private void put(final String databaseName, final Database standing, final DatabaseCopy copy,
                      final BuiltReplica built, final ReplicaRefreshFiles files, final Path written) {
@@ -316,8 +380,7 @@ final class DatabaseReplication {
         }
         if (replica != standing) {
             // Dropped and made again while the content was built: what was built is not this database's.
-            throw new RuntimeException(SqlCompilationError.of("Database '" + databaseName
-                + "' was replaced while it was refreshed."));
+            throw replaced(databaseName);
         }
         if (replica.getReplicaOf() == null) {
             throw new RuntimeException(SqlCompilationError.of("Database '" + databaseName
@@ -355,7 +418,7 @@ final class DatabaseReplication {
             engine.getStreamManager().onDatabaseDropped(replica.getName());
         }
         replica.setReplicaIdentities(built.identities());
-        identities.put(replica.getName(), new ReplicaIdentities(replica, copy.sourceRun(), copy.sourceSequence()));
+        identities.put(replica.getName(), identitiesOf(replica, copy, built));
         engine.persistence().noteStatementExecuted();
     }
 

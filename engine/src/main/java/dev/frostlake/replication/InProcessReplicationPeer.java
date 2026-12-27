@@ -20,6 +20,7 @@ import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.metastore.Catalog;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.persistence.DatabaseCopy;
+import dev.frostlake.persistence.HeldReplica;
 
 import java.util.ArrayList;
 import java.util.Collections;
@@ -79,7 +80,7 @@ public final class InProcessReplicationPeer implements ReplicationPeer {
     }
 
     @Override
-    public DatabaseCopy copyOf(final String databaseName, final AccountIdentity asking) {
+    public DatabaseCopy copyOf(final String databaseName, final AccountIdentity asking, final HeldReplica held) {
         requirePrimary(databaseName, asking);
         return engine.copyOfDatabase(databaseName);
     }

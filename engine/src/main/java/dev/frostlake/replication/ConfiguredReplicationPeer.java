@@ -18,6 +18,7 @@ package dev.frostlake.replication;
 import tools.jackson.core.JacksonException;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ArrayNode;
 import tools.jackson.databind.node.ObjectNode;
 
 import dev.frostlake.config.AccountIdentity;
@@ -26,6 +27,7 @@ import dev.frostlake.metastore.DatabaseReader;
 import dev.frostlake.metastore.DatabaseReads;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.persistence.DatabaseCopy;
+import dev.frostlake.persistence.HeldReplica;
 import dev.frostlake.transaction.EngineLockRelease;
 
 import java.io.IOException;
@@ -53,6 +55,9 @@ public final class ConfiguredReplicationPeer implements ReplicationPeer {
     private static final int CONNECT_MILLIS = 10_000;
     /** How long a check waits for its answer, which the account gives without waiting for anything. */
     private static final int CHECK_MILLIS = 10_000;
+
+    /** The most bytes of a copy that reading it leaves: they hold nothing. */
+    private static final int MOST_LEFT = 8;
 
     private final AccountName account;
     private final String url;
@@ -99,37 +104,47 @@ public final class ConfiguredReplicationPeer implements ReplicationPeer {
     @Override
     public void requirePrimary(final String databaseName, final AccountIdentity asking) {
         try {
-            ask(ReplicationProtocol.CHECK, databaseName, asking, CHECK_MILLIS).disconnect();
+            ask(ReplicationProtocol.CHECK, databaseName, asking, null, CHECK_MILLIS).disconnect();
         } catch (final IOException unreachable) {
             throw ReplicationRefusals.unreachable(account, url, unreachable);
         }
     }
 
     @Override
-    public DatabaseCopy copyOf(final String databaseName, final AccountIdentity asking) {
+    public DatabaseCopy copyOf(final String databaseName, final AccountIdentity asking, final HeldReplica held) {
         final EngineLockRelease aside = EngineAside.ofStatement();
         if (aside == null) {
-            return fetched(databaseName, asking);
+            return fetched(databaseName, asking, held);
         }
         aside.release();
         final DatabaseReader displaced = DatabaseReads.bind(null);
         try {
-            return fetched(databaseName, asking);
+            return fetched(databaseName, asking, held);
         } finally {
             DatabaseReads.restore(displaced);
             aside.reacquire();
         }
     }
 
-    private DatabaseCopy fetched(final String databaseName, final AccountIdentity asking) {
+    private DatabaseCopy fetched(final String databaseName, final AccountIdentity asking, final HeldReplica held) {
         try {
-            final HttpURLConnection answered = ask(ReplicationProtocol.COPY, databaseName, asking, copyMillis);
+            final HttpURLConnection answered = ask(ReplicationProtocol.COPY, databaseName, asking, held,
+                copyMillis);
+            if (answered.getResponseCode() == HttpURLConnection.HTTP_NO_CONTENT) {
+                answered.disconnect();
+                if (held == null || held.state() == null) {
+                    throw new IOException("it sent no copy");
+                }
+                return null;
+            }
             try (InputStream sent = new CancelableAnswer(answered.getInputStream())) {
                 final InputStream unpacked = "gzip".equalsIgnoreCase(answered.getContentEncoding())
                     ? new GZIPInputStream(sent, 1 << 16) : sent;
-                final DatabaseCopy copy = DatabaseCopy.readFrom(unpacked, ReplicationProtocol.classes());
-                // Read to its end, where a packed answer's checksum stands and one that broke off shows.
-                if (unpacked.read() != -1) {
+                final DatabaseCopy copy = DatabaseCopy.readFrom(unpacked, ReplicationProtocol.classes(), held);
+                copy.noteState(answered.getHeaderField(ReplicationProtocol.STATE_HEADER));
+                // Read to its end, where a packed answer's checksum stands and one that broke off shows. Behind the
+                // last table stands the mark that ends its rows, which reading the copy may leave.
+                if (unpacked.readNBytes(MOST_LEFT + 1).length > MOST_LEFT) {
                     throw new IOException("its answer goes on after the copy");
                 }
                 return copy;
@@ -143,13 +158,21 @@ public final class ConfiguredReplicationPeer implements ReplicationPeer {
 
     /** Sends a request and answers the connection once the server took it; its refusal is thrown. */
     private HttpURLConnection ask(final String path, final String databaseName, final AccountIdentity asking,
-                                  final int silentMillis) throws IOException {
+                                  final HeldReplica held, final int silentMillis) throws IOException {
         final ObjectNode asked = MAPPER.createObjectNode();
         asked.put(ReplicationProtocol.ACCOUNT, account.spelled());
         asked.put(ReplicationProtocol.DATABASE, databaseName);
         asked.put(ReplicationProtocol.ASKING_ORGANIZATION, asking.getOrganization());
         asked.put(ReplicationProtocol.ASKING_ACCOUNT, asking.getAccountName());
         asked.put(ReplicationProtocol.ASKING_LOCATOR, asking.getAccountLocator());
+        if (held != null) {
+            asked.put(ReplicationProtocol.HELD_RUN, held.run());
+            asked.put(ReplicationProtocol.HELD_STATE, held.state());
+            final ArrayNode marks = asked.putArray(ReplicationProtocol.HELD_MARKS);
+            for (final Long mark : held.marks()) {
+                marks.add(mark);
+            }
+        }
         final byte[] body = MAPPER.writeValueAsBytes(asked);
         final URLConnection opened = new URL((url.endsWith("/") ? url.substring(0, url.length() - 1) : url) + path)
             .openConnection();
@@ -174,7 +197,7 @@ public final class ConfiguredReplicationPeer implements ReplicationPeer {
             out.write(body);
         }
         final int status = connection.getResponseCode();
-        if (status == HttpURLConnection.HTTP_OK) {
+        if (status == HttpURLConnection.HTTP_OK || status == HttpURLConnection.HTTP_NO_CONTENT) {
             return connection;
         }
         if (status == HttpURLConnection.HTTP_UNAUTHORIZED) {

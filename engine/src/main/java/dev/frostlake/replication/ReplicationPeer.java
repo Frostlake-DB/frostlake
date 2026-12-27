@@ -18,6 +18,7 @@ package dev.frostlake.replication;
 import dev.frostlake.config.AccountIdentity;
 import dev.frostlake.metastore.model.Database;
 import dev.frostlake.persistence.DatabaseCopy;
+import dev.frostlake.persistence.HeldReplica;
 
 import java.util.List;
 
@@ -44,9 +45,10 @@ public interface ReplicationPeer {
      *
      * @param databaseName the primary's stored name
      * @param asking       the account that asks
-     * @return the copy
+     * @param held         what the asking account holds of the primary from its last refresh, or null
+     * @return the copy, or null where the primary stands as it stood when what is held was copied
      */
-    DatabaseCopy copyOf(String databaseName, AccountIdentity asking);
+    DatabaseCopy copyOf(String databaseName, AccountIdentity asking, HeldReplica held);
 
     /**
      * The peer's databases that take part in replication, for a listing: its primaries and its secondaries.

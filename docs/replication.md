@@ -139,8 +139,13 @@ ALTER TASK ops.public.refresh_sales RESUME;
 - **The protocol is Frostlake's own**, not Snowflake's, which is not published: a Frostlake server does not replicate
   with a Snowflake account. Run the same version on both sides: a copy holds the engine's own saved objects, and one
   that this version cannot read is refused.
-- **A copy is whole every time**, packed on its way: a refresh sends every row, changed or not. 1.5 million rows of
-  four columns took about 2.5 seconds between two servers of one machine, and 24 MB.
+- **A refresh is sent the tables that changed**, each whole and packed on its way: 1.5 million rows of four columns
+  took about 2.5 seconds between two servers of one machine, and 24 MB. A table no statement wrote since the last
+  refresh is not sent again, whatever its name is by now; the database's objects always are, and with them the rows of
+  its dynamic tables. Where nothing at all changed the primary says so, and the secondary stays as it is: nothing is
+  built and nothing is written to its log. What a secondary holds is known as long as both servers run: the first
+  refresh after either was started again brings every table. One that brings anything still writes the size of the
+  whole database to the secondary's log, where it keeps one (see [Restarts](#restarts)).
 - **What goes wrong changes nothing.** An account that cannot be reached, a server that is another account than the
   one named, an answer that breaks off: the refresh is refused (`Account 'MYORG.ACCOUNT1' could not be asked at
   http://account1.internal:18082: Connection refused`) and the secondary stays as it was and readable. A server that

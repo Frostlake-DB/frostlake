@@ -21,12 +21,6 @@ import static dev.frostlake.query.QueryAnswers.assertCells;
 import dev.frostlake.BaseDatabaseTest;
 import org.junit.jupiter.api.Test;
 
-import java.io.IOException;
-import java.io.UncheckedIOException;
-import java.nio.charset.StandardCharsets;
-import java.nio.file.Files;
-import java.nio.file.Path;
-
 /**
  * A staged-file query that writes no FILE_FORMAT reads the files by the format their stage keeps — a named stage's
  * FILE_FORMAT, inline or naming a format, and a table stage's STAGE_FILE_FORMAT — and {@code FILE_FORMAT => NULL}
@@ -55,13 +49,7 @@ public class StageOwnFileFormatTest extends BaseDatabaseTest {
 
     /** Writes {@code text} to a file of its own and PUTs it on {@code stage}. */
     private void put(final String name, final String text, final String stage) {
-        try {
-            final Path file = Files.createTempDirectory("sf_own_format").resolve(name);
-            Files.write(file, text.getBytes(StandardCharsets.UTF_8));
-            engine.executeQuery("PUT file://" + file.toAbsolutePath() + " " + stage + " AUTO_COMPRESS=FALSE");
-        } catch (final IOException unwritten) {
-            throw new UncheckedIOException(unwritten);
-        }
+        stageLocalFile(stage.substring(1), name, text);
     }
 
     @Test

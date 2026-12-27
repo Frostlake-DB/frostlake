@@ -65,9 +65,15 @@ public class PythonImportsOnCPythonTest {
     }
 
     private void put(final String stage, final String name, final byte[] content) throws IOException {
-        final Path file = Files.createTempDirectory("fl_stage_put").resolve(name);
-        Files.write(file, content);
-        engine.execute("PUT file://" + file.toAbsolutePath() + " @" + stage + " AUTO_COMPRESS=FALSE");
+        final Path dir = Files.createTempDirectory("fl_stage_put");
+        final Path file = dir.resolve(name);
+        try {
+            Files.write(file, content);
+            engine.execute("PUT file://" + file.toAbsolutePath() + " @" + stage + " AUTO_COMPRESS=FALSE");
+        } finally {
+            Files.deleteIfExists(file);
+            Files.deleteIfExists(dir);
+        }
     }
 
     private static byte[] zip() throws IOException {

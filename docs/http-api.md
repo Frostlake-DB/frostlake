@@ -451,6 +451,9 @@ and the account that asks:
  "askingOrganization": "MYORG", "askingAccount": "ACCOUNT2", "askingLocator": "LOC2"}
 ```
 
+An account that refreshed before may name what it holds in `heldRun`, `heldState` and `heldMarks`: tables it holds are
+answered without their rows, and a database that stands as it did is answered `204`.
+
 `check` answers `200` with `{}`, `copy` answers `200` with the database as `application/x-frostlake-database-copy`,
 packed where the request accepts `gzip`. A refusal is `422` with its sentence in `errorMessage`. Where sessions are
 signed in to, both ask for `Authorization: Basic` of a user granted ACCOUNTADMIN: `401` without one, `403` for

@@ -172,6 +172,11 @@ final class ReplicaTestAccount {
         return engine().lastReplicaRefresh(replica);
     }
 
+    /** What the last refresh of a secondary database did. */
+    ReplicaRefreshOutcome refreshed(final String replica) {
+        return engine().lastReplicaRefresh(replica);
+    }
+
     /** Stops the account. */
     void close() {
         concurrent.shutdown();

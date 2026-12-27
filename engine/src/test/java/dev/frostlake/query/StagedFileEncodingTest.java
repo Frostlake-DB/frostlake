@@ -19,9 +19,6 @@ package dev.frostlake.query;
 import org.junit.jupiter.api.Test;
 
 import java.io.ByteArrayOutputStream;
-import java.io.IOException;
-import java.nio.file.Files;
-import java.nio.file.Path;
 
 /**
  * A staged-file query reads a CSV file in its format's ENCODING, a stage's own format's included, and a byte the set
@@ -49,25 +46,14 @@ public class StagedFileEncodingTest extends MeasuredCellsTestSupport {
         return out.toByteArray();
     }
 
-    /** PUTs a file of exactly these bytes onto a stage, uncompressed. */
-    private void stageBytes(final String stage, final String fileName, final byte[] content) {
-        try {
-            final Path file = Files.createTempDirectory("fl_stage_bytes").resolve(fileName);
-            Files.write(file, content);
-            engine.execute("PUT file://" + file.toAbsolutePath() + " @" + stage + " AUTO_COMPRESS=FALSE");
-        } catch (final IOException e) {
-            throw new RuntimeException("could not stage " + fileName, e);
-        }
-    }
-
     @Test
     public void aStagedFileIsReadInItsEncoding() {
         engine.execute("CREATE OR REPLACE STAGE enc_st");
-        stageBytes("enc_st", "latin.csv", bytes("caf", 0xE9, ",1\nok,2\n"));
-        stageBytes("enc_st", "good.csv", bytes("caf", 0xC3, 0xA9, ",3\n"));
-        stageBytes("enc_st", "bad.json", bytes("{\"a\":\"caf", 0xE9, "\",\"n\":1}\n"));
-        stageBytes("enc_st", "mixed.csv", bytes("x", 0xFF, "y,4\n"));
-        stageBytes("enc_st", "win.csv", bytes(0x80, "uro,5\n"));
+        stageLocalBytes("enc_st", "latin.csv", bytes("caf", 0xE9, ",1\nok,2\n"));
+        stageLocalBytes("enc_st", "good.csv", bytes("caf", 0xC3, 0xA9, ",3\n"));
+        stageLocalBytes("enc_st", "bad.json", bytes("{\"a\":\"caf", 0xE9, "\",\"n\":1}\n"));
+        stageLocalBytes("enc_st", "mixed.csv", bytes("x", 0xFF, "y,4\n"));
+        stageLocalBytes("enc_st", "win.csv", bytes(0x80, "uro,5\n"));
         engine.execute("CREATE OR REPLACE FILE FORMAT f_utf8 TYPE = CSV");
         engine.execute("CREATE OR REPLACE FILE FORMAT f_latin TYPE = CSV ENCODING = 'ISO-8859-1'");
         engine.execute("CREATE OR REPLACE FILE FORMAT f_win TYPE = CSV ENCODING = 'WINDOWS1252'");
@@ -75,7 +61,7 @@ public class StagedFileEncodingTest extends MeasuredCellsTestSupport {
         engine.execute("CREATE OR REPLACE FILE FORMAT f_json TYPE = JSON");
         engine.execute("CREATE OR REPLACE FILE FORMAT f_json_rep TYPE = JSON REPLACE_INVALID_CHARACTERS = TRUE");
         engine.execute("CREATE OR REPLACE STAGE enc_st2 FILE_FORMAT = (TYPE = CSV ENCODING = 'ISO-8859-1')");
-        stageBytes("enc_st2", "latin.csv", bytes("caf", 0xE9, ",1\nok,2\n"));
+        stageLocalBytes("enc_st2", "latin.csv", bytes("caf", 0xE9, ",1\nok,2\n"));
         assertCells(new String[][] {
             {"SELECT $1, $2 FROM @enc_st/latin.csv (FILE_FORMAT => 'f_utf8')",
                 "REFUSED Invalid UTF8 detected in string 'caf0xE9' |   File 'latin.csv', line 1, character 1 |   "

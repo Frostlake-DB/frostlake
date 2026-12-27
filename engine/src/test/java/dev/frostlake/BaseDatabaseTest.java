@@ -26,6 +26,7 @@ import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.extension.ExtendWith;
 
 import java.io.IOException;
+import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.ArrayList;
@@ -161,28 +162,25 @@ public abstract class BaseDatabaseTest {
      * directory; live, the JDBC driver uploads it.
      */
     protected void stageLocalFile(final String stage, final String fileName, final String content) {
-        try {
-            final Path dir = Files.createTempDirectory("fl_stage_put");
-            final Path file = dir.resolve(fileName);
-            Files.writeString(file, content);
-            engine.execute("PUT file://" + file.toAbsolutePath() + " @" + stage
-                + " AUTO_COMPRESS=FALSE");
-        } catch (final IOException e) {
-            throw new RuntimeException("could not stage " + fileName, e);
-        }
+        stageLocalBytes(stage, fileName, content.getBytes(StandardCharsets.UTF_8));
     }
 
     /**
      * {@link #stageLocalFile} for a file that is no text, a jar: the bytes are written to a fresh local temp file
-     * and PUT with {@code AUTO_COMPRESS=FALSE}.
+     * and PUT with {@code AUTO_COMPRESS=FALSE}. The local file goes once it is staged.
      */
     protected void stageLocalBytes(final String stage, final String fileName, final byte[] content) {
         try {
             final Path dir = Files.createTempDirectory("fl_stage_put");
             final Path file = dir.resolve(fileName);
-            Files.write(file, content);
-            engine.execute("PUT file://" + file.toAbsolutePath() + " @" + stage
-                + " AUTO_COMPRESS=FALSE");
+            try {
+                Files.write(file, content);
+                engine.execute("PUT file://" + file.toAbsolutePath() + " @" + stage
+                    + " AUTO_COMPRESS=FALSE");
+            } finally {
+                Files.deleteIfExists(file);
+                Files.deleteIfExists(dir);
+            }
         } catch (final IOException e) {
             throw new RuntimeException("could not stage " + fileName, e);
         }

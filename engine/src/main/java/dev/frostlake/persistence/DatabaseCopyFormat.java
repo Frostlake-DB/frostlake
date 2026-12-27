@@ -29,10 +29,15 @@ import java.io.ObjectInputFilter;
 import java.io.ObjectInputStream;
 import java.io.ObjectOutputStream;
 import java.io.OutputStream;
+import java.security.DigestOutputStream;
+import java.security.MessageDigest;
+import java.security.NoSuchAlgorithmException;
 import java.time.Instant;
 import java.util.ArrayList;
+import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Set;
 
 /**
  * A {@link DatabaseCopy} as a stream of bytes: a header, the database's objects as the snapshot format's own classes
@@ -43,17 +48,25 @@ final class DatabaseCopyFormat {
 
     /** "FLDC": what a stream that holds a copy begins with. */
     private static final int MAGIC = 0x464C4443;
-    private static final int VERSION = 1;
+    /** Every table with its rows: what a file keeps. */
+    private static final int WHOLE = 1;
+    /** Each table with its rows or, where the reader said it holds them, with their number alone. */
+    private static final int CHANGED = 2;
     /** How many rows are written as one object. */
     private static final int BATCH = 1024;
 
     private DatabaseCopyFormat() {
     }
 
-    static void write(final DatabaseCopy copy, final OutputStream stream) throws IOException {
+    /**
+     * Writes a copy.
+     *
+     * @param held the write marks of the tables whose rows are left out, or null for a whole copy
+     */
+    static void write(final DatabaseCopy copy, final OutputStream stream, final Set<Long> held) throws IOException {
         final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(stream));
         out.writeInt(MAGIC);
-        out.writeInt(VERSION);
+        out.writeInt(held == null ? WHOLE : CHANGED);
         out.writeUTF(copy.sourceOrganization());
         out.writeUTF(copy.sourceAccount());
         out.writeUTF(copy.sourceDatabase());
@@ -73,6 +86,13 @@ final class DatabaseCopyFormat {
             final List<Row> rows = table.rows();
             final List<Long> ids = table.ids();
             objects.writeInt(rows.size());
+            if (held != null) {
+                final boolean left = held.contains(Long.valueOf(table.writeMark()));
+                objects.writeBoolean(left);
+                if (left) {
+                    continue;
+                }
+            }
             for (int from = 0; from < rows.size(); from += BATCH) {
                 final int to = Math.min(rows.size(), from + BATCH);
                 final ArrayList<ArrayList<Object>> batch = new ArrayList<ArrayList<Object>>(to - from);
@@ -90,13 +110,14 @@ final class DatabaseCopyFormat {
         objects.flush();
     }
 
-    static DatabaseCopy read(final InputStream stream, final ObjectInputFilter classes) throws IOException {
+    static DatabaseCopy read(final InputStream stream, final ObjectInputFilter classes, final HeldReplica held)
+            throws IOException {
         final DataInputStream in = new DataInputStream(new BufferedInputStream(stream));
         if (in.readInt() != MAGIC) {
             throw new IOException("The stream does not hold a copy of a database");
         }
         final int version = in.readInt();
-        if (version != VERSION) {
+        if (version != WHOLE && version != CHANGED) {
             throw new IOException("A copy of a database written in format " + version + " cannot be read");
         }
         final String organization = in.readUTF();
@@ -118,6 +139,16 @@ final class DatabaseCopyFormat {
                 final String table = objects.readUTF();
                 final long writeMark = objects.readLong();
                 final int count = objects.readInt();
+                if (version == CHANGED && objects.readBoolean()) {
+                    final CopiedTable standing = held == null || !run.equals(held.run()) ? null
+                        : held.table(writeMark);
+                    if (standing == null || standing.rows().size() != count) {
+                        throw new IOException("The copy of a database leaves out the rows of table " + schema + "."
+                            + table + ", which are not held");
+                    }
+                    copy.add(new CopiedTable(schema, table, standing.rows(), standing.ids(), writeMark, true));
+                    continue;
+                }
                 final List<Row> rows = new ArrayList<Row>(count);
                 final List<Long> ids = new ArrayList<Long>(count);
                 while (rows.size() < count) {
@@ -135,6 +166,26 @@ final class DatabaseCopyFormat {
         } catch (final ClassNotFoundException | ClassCastException unreadable) {
             throw new IOException("The copy of a database cannot be read: " + unreadable.getMessage(), unreadable);
         }
+    }
+
+    /** What tells the state a copy is of from every other one: a digest of its objects and its tables' marks. */
+    static String state(final DatabaseCopy copy) throws IOException {
+        final MessageDigest digest;
+        try {
+            digest = MessageDigest.getInstance("SHA-256");
+        } catch (final NoSuchAlgorithmException absent) {
+            throw new IOException(absent);
+        }
+        final ObjectOutputStream objects = new ObjectOutputStream(new BufferedOutputStream(
+            new DigestOutputStream(OutputStream.nullOutputStream(), digest)));
+        objects.writeObject(copy.database());
+        for (final CopiedTable table : copy.tables()) {
+            objects.writeUTF(table.schema());
+            objects.writeUTF(table.table());
+            objects.writeLong(table.writeMark());
+        }
+        objects.flush();
+        return Base64.getEncoder().encodeToString(digest.digest());
     }
 
     @SuppressWarnings("unchecked")

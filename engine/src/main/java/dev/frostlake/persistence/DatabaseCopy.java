@@ -27,6 +27,7 @@ import java.util.Collections;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.Set;
 
 /**
  * One database's state, taken whole at one moment: what a refresh of a secondary database carries from its primary.
@@ -50,6 +51,7 @@ public final class DatabaseCopy {
     private final DatabaseSnapshot database;
     private final Map<String, CopiedTable> tables = new LinkedHashMap<String, CopiedTable>();
     private long heldNanos;
+    private String state;
 
     /**
      * @param sourceOrganization the primary's organization
@@ -174,7 +176,44 @@ public final class DatabaseCopy {
      * @throws IOException when the stream cannot be written
      */
     public void writeTo(final OutputStream out) throws IOException {
-        DatabaseCopyFormat.write(this, out);
+        DatabaseCopyFormat.write(this, out, null);
+    }
+
+    /**
+     * {@link #writeTo(OutputStream)} for a reader that holds some of the rows: a table whose write mark it named is
+     * written without them.
+     *
+     * @param out  the stream, left open
+     * @param held the write marks of the tables whose rows the reader holds from this run of the engine
+     * @throws IOException when the stream cannot be written
+     */
+    public void writeTo(final OutputStream out, final Set<Long> held) throws IOException {
+        DatabaseCopyFormat.write(this, out, held);
+    }
+
+    /**
+     * Draws what tells the state this copy is of from every other state of the database in this run of its engine:
+     * two copies it is the same for hold the same objects and the same rows.
+     *
+     * @return the state
+     * @throws IOException never: nothing is written
+     */
+    public String drawState() throws IOException {
+        return DatabaseCopyFormat.state(this);
+    }
+
+    /** The state {@link #noteState} noted, or null where none was told. */
+    public String state() {
+        return state;
+    }
+
+    /**
+     * Notes the state a copy read from a stream is of, as the engine that took it drew it.
+     *
+     * @param told the state, or null
+     */
+    public void noteState(final String told) {
+        this.state = told;
     }
 
     /**
@@ -185,19 +224,22 @@ public final class DatabaseCopy {
      * @throws IOException when the stream cannot be read or holds no copy
      */
     public static DatabaseCopy readFrom(final InputStream in) throws IOException {
-        return DatabaseCopyFormat.read(in, null);
+        return DatabaseCopyFormat.read(in, null, null);
     }
 
     /**
-     * {@link #readFrom(InputStream)} of a stream another process sent, which may hold objects of certain classes only.
+     * {@link #readFrom(InputStream)} of a stream another process sent, which may hold objects of certain classes
+     * only and leave out the rows this side holds.
      *
      * @param in      the stream, left open
      * @param classes what refuses every other class before an object of it is made
+     * @param held    the rows held, whose marks the sender was told, or null
      * @return the copy
      * @throws IOException when the stream cannot be read or holds no copy
      */
-    public static DatabaseCopy readFrom(final InputStream in, final ObjectInputFilter classes) throws IOException {
-        return DatabaseCopyFormat.read(in, classes);
+    public static DatabaseCopy readFrom(final InputStream in, final ObjectInputFilter classes, final HeldReplica held)
+            throws IOException {
+        return DatabaseCopyFormat.read(in, classes, held);
     }
 
     private static String key(final String schema, final String table) {

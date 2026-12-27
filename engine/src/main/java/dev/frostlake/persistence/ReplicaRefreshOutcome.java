@@ -53,7 +53,7 @@ public final class ReplicaRefreshOutcome {
         return tables;
     }
 
-    /** The rows it holds as the primary's own row objects. */
+    /** The rows it holds as row objects that were there: the primary's own, or its own from the refresh before. */
     public long rowsShared() {
         return rowsShared;
     }

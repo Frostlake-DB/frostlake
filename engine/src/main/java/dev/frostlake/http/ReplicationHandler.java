@@ -23,6 +23,7 @@ import tools.jackson.databind.ObjectMapper;
 
 import dev.frostlake.ConcurrentDatabaseEngine;
 import dev.frostlake.config.AccountIdentity;
+import dev.frostlake.persistence.CopiedTable;
 import dev.frostlake.persistence.DatabaseCopy;
 import dev.frostlake.replication.AccountName;
 import dev.frostlake.replication.InProcessReplicationPeer;
@@ -34,7 +35,10 @@ import org.slf4j.LoggerFactory;
 
 import java.io.IOException;
 import java.io.OutputStream;
+import java.net.HttpURLConnection;
+import java.util.HashSet;
 import java.util.Locale;
+import java.util.Set;
 import java.util.zip.GZIPOutputStream;
 
 /**
@@ -93,7 +97,7 @@ final class ReplicationHandler implements HttpHandler {
                 own.requirePrimary(database, asking);
                 copy = null;
             } else {
-                copy = own.copyOf(database, asking);
+                copy = own.copyOf(database, asking, null);
             }
         } catch (final RuntimeException refused) {
             HttpResponses.send(exchange, ReplicationProtocol.REFUSED, refusal(String.valueOf(refused.getMessage())));
@@ -103,12 +107,29 @@ final class ReplicationHandler implements HttpHandler {
             HttpResponses.send(exchange, 200, "{}");
             return;
         }
-        send(exchange, copy, asking);
+        final String state = copy.drawState();
+        exchange.getResponseHeaders().set(ReplicationProtocol.STATE_HEADER, state);
+        // Marks of another run of this engine say nothing of its tables now.
+        final boolean sameRun = copy.sourceRun().equals(text(asked, ReplicationProtocol.HELD_RUN));
+        if (sameRun && state.equals(text(asked, ReplicationProtocol.HELD_STATE))) {
+            exchange.sendResponseHeaders(HttpURLConnection.HTTP_NO_CONTENT, -1);
+            exchange.close();
+            logger.debug("Database {} stands as account {} holds it", copy.sourceDatabase(),
+                AccountName.of(asking).spelled());
+            return;
+        }
+        final Set<Long> held = new HashSet<Long>();
+        if (sameRun) {
+            for (final JsonNode mark : asked.path(ReplicationProtocol.HELD_MARKS)) {
+                held.add(Long.valueOf(mark.asLong()));
+            }
+        }
+        send(exchange, copy, asking, held);
     }
 
     /** Writes a copy as it is read off its rows: it is never held a second time. */
-    private static void send(final HttpExchange exchange, final DatabaseCopy copy, final AccountIdentity asking)
-            throws IOException {
+    private static void send(final HttpExchange exchange, final DatabaseCopy copy, final AccountIdentity asking,
+                             final Set<Long> held) throws IOException {
         final String takes = exchange.getRequestHeaders().getFirst("Accept-Encoding");
         final boolean packed = takes != null && takes.toLowerCase(Locale.ROOT).contains("gzip");
         exchange.getResponseHeaders().set("Content-Type", ReplicationProtocol.COPY_TYPE);
@@ -122,14 +143,22 @@ final class ReplicationHandler implements HttpHandler {
         final OutputStream out = exchange.getResponseBody();
         if (packed) {
             final GZIPOutputStream packing = new QuickGzipStream(out);
-            copy.writeTo(packing);
+            copy.writeTo(packing, held);
             packing.finish();
         } else {
-            copy.writeTo(out);
+            copy.writeTo(out, held);
         }
         out.close();
-        logger.info("Database {} replicated to account {}: {} rows of {} tables in {} ms", copy.sourceDatabase(),
-            AccountName.of(asking).spelled(), copy.rowCount(), copy.tables().size(),
+        long rows = 0;
+        int tables = 0;
+        for (final CopiedTable table : copy.tables()) {
+            if (!held.contains(Long.valueOf(table.writeMark()))) {
+                rows += table.rows().size();
+                tables++;
+            }
+        }
+        logger.info("Database {} replicated to account {}: {} rows of {} tables, {} tables unchanged, in {} ms",
+            copy.sourceDatabase(), AccountName.of(asking).spelled(), rows, tables, copy.tables().size() - tables,
             (System.nanoTime() - from) / 1_000_000L);
     }
 

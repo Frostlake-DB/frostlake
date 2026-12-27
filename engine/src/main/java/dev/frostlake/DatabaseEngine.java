@@ -80,6 +80,7 @@ import dev.frostlake.persistence.CounterMark;
 import dev.frostlake.persistence.DataDirectory;
 import dev.frostlake.persistence.DataDirectoryException;
 import dev.frostlake.persistence.DatabaseCopy;
+import dev.frostlake.persistence.HeldReplica;
 import dev.frostlake.persistence.InterruptHold;
 import dev.frostlake.persistence.LaterLogException;
 import dev.frostlake.persistence.LoggedRefreshRecord;
@@ -3625,6 +3626,27 @@ public class DatabaseEngine {
      */
     public ReplicaRefreshOutcome refreshReplica(final String databaseName, final DatabaseCopy copy) {
         return replication.apply(databaseName, copy);
+    }
+
+    /**
+     * What a secondary database holds of its primary since its last refresh by this run of the engine, which the
+     * next refresh need not be sent again. Asked for by the statement that refreshes it.
+     *
+     * @param databaseName the secondary database's stored name
+     * @return what it holds, or null where nothing is known of it
+     */
+    public HeldReplica heldReplica(final String databaseName) {
+        return replication.held(databaseName);
+    }
+
+    /**
+     * Ends a refresh whose primary stands as it stood at the refresh before: the secondary database stays as it is.
+     *
+     * @param databaseName the secondary database's stored name
+     * @param asked        the database the refresh asked for, refused where another one has its name by now
+     */
+    public void replicaUnchanged(final String databaseName, final Database asked) {
+        replication.unchanged(databaseName, asked);
     }
 
     /**

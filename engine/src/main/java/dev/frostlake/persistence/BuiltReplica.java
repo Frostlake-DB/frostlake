@@ -42,6 +42,16 @@ public final class BuiltReplica {
         this.content = content;
     }
 
+    /**
+     * The storage of one of its tables.
+     *
+     * @param key the table's name in the secondary database, as storage is kept under it
+     * @return the storage, or null
+     */
+    public TableStorage storageOf(final String key) {
+        return storages.get(key);
+    }
+
     /** How many tables the content holds. */
     public int tableCount() {
         return storages.size();

@@ -40,6 +40,7 @@ import java.net.ServerSocket;
 import java.net.URL;
 import java.util.ArrayList;
 import java.util.Arrays;
+import java.util.Collections;
 import java.util.List;
 import java.util.Properties;
 import java.util.concurrent.CountDownLatch;
@@ -49,6 +50,7 @@ import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertSame;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
@@ -197,6 +199,67 @@ public class ReplicationOverHttpTest {
         assertEquals("", secondary.say("SHOW VIEWS LIKE 'SMALL' IN SCHEMA sales_r.public"));
     }
 
+    private void assertSent(final long sent, final long kept) {
+        assertEquals(DONE, secondary.say(REFRESH));
+        assertEquals(sent + " sent, " + kept + " kept", secondary.refreshed("SALES_R").rowsCopied() + " sent, "
+            + secondary.refreshed("SALES_R").rowsShared() + " kept");
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aRefreshIsSentTheTablesThatChanged(final boolean parallelWrites) throws IOException {
+        serve(parallelWrites, "none", "CREATE DATABASE sales", "CREATE TABLE sales.public.a AS SELECT SEQ4() AS i"
+            + " FROM TABLE(GENERATOR(ROWCOUNT => 1000))", "CREATE TABLE sales.public.b AS SELECT 1 AS i", ENABLE);
+        ask(parallelWrites, url(), null, null);
+        secondary.run(REPLICA);
+        assertSent(1001, 0);
+        // Nothing changed: the content in place stays, tables and all.
+        final Object standing = secondary.engine().getStorageEngine().getSharedTableStorage("SALES_R.PUBLIC.A");
+        assertSent(0, 0);
+        assertSame(standing, secondary.engine().getStorageEngine().getSharedTableStorage("SALES_R.PUBLIC.A"));
+
+        onPrimary("INSERT INTO sales.public.b VALUES (2)");
+        assertSent(2, 1000);
+        assertEquals("1 ;; 2", secondary.say("SELECT i FROM sales_r.public.b ORDER BY 1"));
+        // An object that holds no rows, and a table's name, move no rows.
+        onPrimary("CREATE VIEW sales.public.v AS SELECT 7 AS s", "ALTER TABLE sales.public.a RENAME TO sales.public.c");
+        assertSent(0, 1002);
+        assertEquals("7", secondary.say("SELECT s FROM sales_r.public.v"));
+        assertEquals("1000", secondary.say("SELECT COUNT(*) FROM sales_r.public.c"));
+        onPrimary("ALTER TABLE sales.public.b SWAP WITH sales.public.c");
+        assertSent(0, 1002);
+        assertEquals("1000|2", secondary.say("SELECT (SELECT COUNT(*) FROM sales_r.public.b),"
+            + " (SELECT COUNT(*) FROM sales_r.public.c)"));
+
+        // What a refresh brings belongs to the database's owner, so a new owner's is applied.
+        secondary.run("CREATE ROLE keeper", "GRANT OWNERSHIP ON DATABASE sales_r TO ROLE keeper COPY CURRENT GRANTS",
+            "GRANT ROLE keeper TO ROLE accountadmin", "USE ROLE accountadmin");
+        assertSent(0, 1002);
+        assertEquals("KEEPER", secondary.say("SELECT table_owner FROM sales_r.information_schema.tables"
+            + " WHERE table_name = 'B'"));
+        // One made anew by the name holds nothing yet.
+        secondary.run("DROP DATABASE sales_r", REPLICA);
+        assertSent(1002, 0);
+    }
+
+    @Test
+    public void marksOfAnotherRunOfThePrimaryAreNotTaken() throws IOException {
+        serve(false, "none", "CREATE DATABASE sales", "CREATE TABLE sales.public.t AS SELECT 1 AS i", ENABLE);
+        final int port = server.getPort();
+        ask(false, url(), null, null);
+        secondary.run(REPLICA);
+        assertSent(1, 0);
+        server.stop();
+        final EngineConfig config = ReplicationAccounts.config(ReplicaTestAccount.ORGANIZATION, "PRIM", "LOCPRIM");
+        config.setProperty(EngineConfig.PROP_HTTP_PORT, String.valueOf(port));
+        config.setProperty(EngineConfig.PROP_REPLICATION_REGISTER, "false");
+        server = new DatabaseHttpServer(config);
+        server.start();
+        onPrimary("CREATE DATABASE sales", "CREATE TABLE sales.public.t AS SELECT 2 AS i", ENABLE);
+        assertSent(1, 0);
+        assertEquals("2", secondary.say("SELECT i FROM sales_r.public.t"));
+    }
+
     @Test
     public void whatTheAccountRefusesIsRefusedInItsWords() throws IOException {
         serve(false, "none", "CREATE DATABASE sales", "CREATE DATABASE private");
@@ -319,6 +382,24 @@ public class ReplicationOverHttpTest {
             assertEquals("3000", secondary.say("SELECT COUNT(*) FROM sales_r.public.t"));
             fake.stop(0);
             fakeThreads.shutdownNow();
+        }
+    }
+
+    /** A copy's length says nothing: one that ends anywhere in the buffers it is read through is whole. */
+    @Test
+    public void aCopyOfAnyLengthIsTaken() throws IOException {
+        serve(false, "none", "CREATE DATABASE sales", "CREATE TABLE sales.public.t (v VARCHAR)", ENABLE);
+        final int buffer = 8192;
+        ask(false, url(), null, null);
+        secondary.run(REPLICA);
+        onPrimary("INSERT INTO sales.public.t VALUES ('')");
+        final ByteArrayOutputStream small = new ByteArrayOutputStream();
+        server.getEngine().getEngine().copyOfDatabase("SALES").writeTo(small, Collections.<Long>emptySet());
+        final int upTo = buffer - small.size() % buffer;
+        for (int length = Math.max(1, upTo - 12); length < upTo + 12; length++) {
+            onPrimary("INSERT OVERWRITE INTO sales.public.t SELECT REPEAT('x', " + length + ")");
+            assertEquals(DONE, secondary.say(REFRESH), "a text of " + length);
+            assertEquals(String.valueOf(length), secondary.say("SELECT LENGTH(v) FROM sales_r.public.t"));
         }
     }
 

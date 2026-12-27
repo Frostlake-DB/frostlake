@@ -124,7 +124,7 @@ public class ReplicationPeersTest {
             final RuntimeException refused = assertThrows(RuntimeException.class, new Executable() {
                 @Override
                 public void execute() {
-                    far.copyOf("DB", AccountIdentity.of(asking.getConfig()));
+                    far.copyOf("DB", AccountIdentity.of(asking.getConfig()), null);
                 }
             });
             assertTrue(refused.getMessage().startsWith(
@@ -146,7 +146,7 @@ public class ReplicationPeersTest {
             primary.execute("ALTER DATABASE d ENABLE REPLICATION TO ACCOUNTS peers.s1");
             final ReplicationPeer peer = ReplicationPeers.find("PEERS", "P1", secondary);
             peer.requirePrimary("D", AccountIdentity.of(secondary.getConfig()));
-            final DatabaseCopy copy = peer.copyOf("D", AccountIdentity.of(secondary.getConfig()));
+            final DatabaseCopy copy = peer.copyOf("D", AccountIdentity.of(secondary.getConfig()), null);
             assertEquals("PEERS|P1|D", copy.sourceOrganization() + "|" + copy.sourceAccount() + "|"
                 + copy.sourceDatabase());
             final RuntimeException apply = assertThrows(RuntimeException.class, new Executable() {

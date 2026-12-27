@@ -18,6 +18,11 @@
 package dev.frostlake;
 
 import dev.frostlake.metastore.model.Database;
+import dev.frostlake.storage.TableStorage;
+
+import java.lang.ref.WeakReference;
+import java.util.HashMap;
+import java.util.Map;
 
 /**
  * Which copy of its primary a secondary database's content in place was made of: the run of the primary's engine and
@@ -30,7 +35,17 @@ final class ReplicaIdentities {
     final String sourceRun;
     final long sourceSequence;
 
-    ReplicaIdentities(final Database database, final String sourceRun, final long sourceSequence) {
+    /** The primary's state the content was copied from, or null where its account did not tell. */
+    final String sourceState;
+    /** Who owned the database, and so everything in it, when the content was put in place. */
+    final String owner;
+    /** The storage of each table in place by the write mark the primary's had; one the database lets go goes. */
+    final Map<Long, WeakReference<TableStorage>> storages = new HashMap<Long, WeakReference<TableStorage>>();
+
+    ReplicaIdentities(final Database database, final String sourceRun, final long sourceSequence,
+                      final String sourceState, final String owner) {
+        this.sourceState = sourceState;
+        this.owner = owner;
         this.database = database;
         this.sourceRun = sourceRun;
         this.sourceSequence = sourceSequence;
