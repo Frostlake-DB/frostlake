@@ -69,7 +69,6 @@ import dev.frostlake.metastore.model.TaskExecution;
 import dev.frostlake.metastore.model.TaskState;
 import dev.frostlake.metastore.model.User;
 import dev.frostlake.parser.SqlSyntaxException;
-import dev.frostlake.persistence.AppliedRefresh;
 import dev.frostlake.persistence.AutoSaveGuard;
 import dev.frostlake.persistence.CatalogSnapshot;
 import dev.frostlake.persistence.CheckpointDebt;
@@ -1138,8 +1137,7 @@ public class DatabaseEngine {
      */
     private void applyReplicaRefresh(final WalRecord refresh) {
         try {
-            final AppliedRefresh applied = replicaFiles().read(refresh.getReplicaRef());
-            replication.apply(refresh.getReplicaDatabase(), applied.copy(), applied.identities());
+            replication.applyLogged(refresh.getReplicaDatabase(), refresh.getReplicaRef());
         } catch (final IOException | RuntimeException failed) {
             logger.error("WAL replay could not apply a refresh of database {}", refresh.getReplicaDatabase(), failed);
             walReplayFailures.add(new WalReplayFailure(-1, "ALTER DATABASE " + refresh.getReplicaDatabase()

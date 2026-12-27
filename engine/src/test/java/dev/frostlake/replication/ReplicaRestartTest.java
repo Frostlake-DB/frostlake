@@ -33,11 +33,18 @@ import java.io.File;
 import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayList;
+import java.util.Arrays;
 import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Properties;
+import java.util.Set;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertThrows;
+import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * What a refresh gave a secondary database is there after its engine starts again: from a saved snapshot as an
@@ -212,7 +219,7 @@ public class ReplicaRestartTest {
         secondary = null;
         // What an engine leaves that stopped between its log's record of a refresh and the content's change in memory.
         final ReplicaRefreshFiles files = new ReplicaRefreshFiles(dir.resolve("wal-replicas"));
-        final String ref = files.publish(files.write(copy, new HashMap<String, String>()));
+        final String ref = files.publish(files.write(copy, new HashMap<String, String>(), null));
         final WriteAheadLog log = new WriteAheadLog(dir.resolve("wal.log"));
         log.appendReplicaRefresh("REP", ref);
         log.close();
@@ -287,5 +294,137 @@ public class ReplicaRestartTest {
         primary.run("INSERT INTO t VALUES (2, 'two')");
         secondary.refresh("REP", primary, "SRC");
         assertEquals(id, tableId("T"));
+    }
+
+    private void startWithALargeTable(final boolean parallelWrites) {
+        startPrimary(parallelWrites);
+        primary.run("CREATE TABLE large AS SELECT SEQ4() AS id, RANDSTR(40, RANDOM()) AS v"
+            + " FROM TABLE(GENERATOR(ROWCOUNT => 5000))");
+        secondary = ReplicaTestAccount.open("SEC", parallelWrites, logged());
+        secondary.replicate("rep", primary, "src");
+        secondary.refresh("REP", primary, "SRC");
+    }
+
+    private List<File> namedFiles() {
+        return new ArrayList<>(Arrays.asList(dir.resolve("wal-replicas").toFile().listFiles()));
+    }
+
+    private long smallestRefresh() {
+        long smallest = Long.MAX_VALUE;
+        for (final File file : namedFiles()) {
+            smallest = Math.min(smallest, file.length());
+        }
+        return smallest;
+    }
+
+    private String large(final ReplicaTestAccount account, final String table) {
+        return account.say("SELECT COUNT(*), HASH_AGG(id, v) FROM " + table);
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aRefreshWritesTheTablesThatChangedAndARestartFindsTheOthersWhereTheyStood(
+            final boolean parallelWrites) {
+        startWithALargeTable(parallelWrites);
+        final long whole = smallestRefresh();
+        assertTrue(whole > 200_000, String.valueOf(whole));
+        // Written over what a refresh before it brought, and over what a checkpoint holds; and under another name.
+        primary.run("INSERT INTO t VALUES (2, 'two')");
+        secondary.refresh("REP", primary, "SRC");
+        assertTrue(smallestRefresh() < whole / 5, String.valueOf(smallestRefresh()));
+        primary.run("ALTER TABLE large RENAME TO grown", "CREATE TABLE large AS SELECT 7 AS id, 'new' AS v");
+        secondary.refresh("REP", primary, "SRC");
+        final String grown = large(primary, "src.public.grown");
+        restartSecondary(parallelWrites, logged());
+        assertEquals("[]", String.valueOf(secondary.engine().getWalReplayFailures()));
+        assertEquals(grown, large(secondary, "rep.public.grown"));
+        assertEquals("7|new", secondary.say("SELECT * FROM rep.public.large"));
+        secondary.engine().checkpoint();
+        primary.run("INSERT INTO t VALUES (3, 'three')", "ALTER TABLE grown RENAME TO older");
+        secondary.refresh("REP", primary, "SRC");
+        assertTrue(smallestRefresh() < whole / 5, String.valueOf(smallestRefresh()));
+        restartSecondary(parallelWrites, logged());
+        assertEquals("[]", String.valueOf(secondary.engine().getWalReplayFailures()));
+        assertEquals(grown, large(secondary, "rep.public.older"));
+        assertEquals("3", secondary.say("SELECT COUNT(*) FROM rep.public.t"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aRefreshWhoseRowsAnotherSessionsRefreshReplacedWritesThemAll(final boolean parallelWrites) {
+        startWithALargeTable(parallelWrites);
+        final DatabaseCopy between = primary.engine().copyOfDatabase("SRC");
+        primary.run("INSERT INTO t VALUES (2, 'two')");
+        final boolean[] once = new boolean[1];
+        secondary.engine().listenToReplicaRefreshes(new QuietReplicaRefreshListener() {
+            @Override
+            public void built(final String database) {
+                if (once[0]) {
+                    return;
+                }
+                once[0] = true;
+                // The refresh of the statement has written its file, and has not put its content in place.
+                final Thread other = new Thread(new Runnable() {
+                    @Override
+                    public void run() {
+                        secondary.engine().applyReplica("REP", between);
+                    }
+                });
+                other.start();
+                try {
+                    other.join(30_000);
+                } catch (final InterruptedException interrupted) {
+                    Thread.currentThread().interrupt();
+                }
+                assertFalse(other.isAlive());
+            }
+        });
+        secondary.refresh("REP", primary, "SRC");
+        assertTrue(once[0]);
+        // The first refresh's, the other session's and this one's: the first and the last hold the large table.
+        int whole = 0;
+        for (final File file : namedFiles()) {
+            whole += file.length() > 200_000 ? 1 : 0;
+        }
+        assertEquals(3, refreshFiles());
+        assertEquals(2, whole);
+        final String large = large(primary, "src.public.large");
+        restartSecondary(parallelWrites, logged());
+        assertEquals("[]", String.valueOf(secondary.engine().getWalReplayFailures()));
+        assertEquals("1|one ;; 2|two", secondary.say("SELECT id, name FROM rep.public.t ORDER BY 1"));
+        assertEquals(large, large(secondary, "rep.public.large"));
+    }
+
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aRefreshOverOneThatIsLostIsRefusedAtTheRestartAndTheNextOneBringsEverything(
+            final boolean parallelWrites) throws IOException {
+        startWithALargeTable(parallelWrites);
+        final String first = large(primary, "src.public.large");
+        // As many rows as before, so that their number does not tell.
+        primary.run("UPDATE large SET v = 'lost' WHERE id < 100");
+        final Set<File> before = new HashSet<>(namedFiles());
+        secondary.refresh("REP", primary, "SRC");
+        final List<File> lost = namedFiles();
+        lost.removeAll(before);
+        assertEquals(1, lost.size());
+        primary.run("INSERT INTO t VALUES (2, 'two')");
+        secondary.refresh("REP", primary, "SRC");
+        secondary.close();
+        Files.delete(lost.get(0).toPath());
+        secondary = ReplicaTestAccount.open("SEC", parallelWrites, logged());
+        // The rows of the large table as the lost refresh brought them are nowhere, and no others stand in for them.
+        assertEquals(2, secondary.engine().getWalReplayFailures().size());
+        assertEquals("1|one", secondary.say("SELECT id, name FROM rep.public.t ORDER BY 1"));
+        assertEquals(first, large(secondary, "rep.public.large"));
+        // What the next refresh writes does not lean on what the log lacks, however often it is read again.
+        primary.run("INSERT INTO t VALUES (3, 'three')");
+        secondary.refresh("REP", primary, "SRC");
+        for (int i = 0; i < 2; i++) {
+            assertEquals("1|one ;; 2|two ;; 3|three", secondary.say("SELECT id, name FROM rep.public.t ORDER BY 1"));
+            assertEquals(large(primary, "src.public.large"), large(secondary, "rep.public.large"));
+            restartSecondary(parallelWrites, logged());
+            assertEquals(2, secondary.engine().getWalReplayFailures().size());
+        }
     }
 }

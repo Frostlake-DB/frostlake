@@ -18,6 +18,7 @@
 package dev.frostlake;
 
 import dev.frostlake.metastore.model.Database;
+import dev.frostlake.persistence.TablePlace;
 import dev.frostlake.storage.TableStorage;
 
 import java.lang.ref.WeakReference;
@@ -41,6 +42,9 @@ final class ReplicaIdentities {
     final String owner;
     /** The storage of each table in place by the write mark the primary's had; one the database lets go goes. */
     final Map<Long, WeakReference<TableStorage>> storages = new HashMap<Long, WeakReference<TableStorage>>();
+
+    /** Which table of the database holds the rows of each write mark. */
+    final Map<Long, TablePlace> places = new HashMap<Long, TablePlace>();
 
     ReplicaIdentities(final Database database, final String sourceRun, final long sourceSequence,
                       final String sourceState, final String owner) {

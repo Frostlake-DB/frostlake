@@ -33,9 +33,11 @@ import java.util.UUID;
 
 /**
  * The files an engine that keeps a write-ahead log holds the applied refreshes of its secondary databases in: each
- * the whole copy a refresh gave a database and the identities it gave what the copy brought, written before the log's
- * record names it, so that a restart applies the
- * refresh again from this engine's own disk and asks no other account for anything. A file is written under a name
+ * the copy a refresh gave a database and the identities it gave what the copy brought, written before the log's
+ * record names it, so that a restart applies the refresh again from this engine's own disk and asks no other account
+ * for anything. A table whose rows the database held before the refresh is written as the name of the table that
+ * held them: the restart reaches the record with the database as it stood then, from the refreshes before it or from
+ * the checkpoint. A file is written under a name
  * no record names, and takes the name its record gives it once it is whole; a checkpoint's snapshot holds what every
  * refresh before it applied, and the files go.
  */
@@ -59,10 +61,13 @@ public final class ReplicaRefreshFiles {
      *
      * @param copy       the copy
      * @param identities the identities the secondary's tables and tags take, by the primary's
+     * @param places     the tables of the secondary database that hold rows of the copy as the refresh is applied,
+     *                   by the rows' write mark, whose rows are not written; null to write all rows
      * @return the file, for {@link #publish}
      * @throws IOException when it cannot be written
      */
-    public Path write(final DatabaseCopy copy, final Map<String, String> identities) throws IOException {
+    public Path write(final DatabaseCopy copy, final Map<String, String> identities,
+                      final Map<Long, TablePlace> places) throws IOException {
         Files.createDirectories(directory);
         final Path file = directory.resolve("refresh-" + UUID.randomUUID() + UNFINISHED);
         try (FileOutputStream out = new FileOutputStream(file.toFile())) {
@@ -73,7 +78,7 @@ public final class ReplicaRefreshFiles {
                 head.writeUTF(identity.getValue());
             }
             head.flush();
-            copy.writeTo(out);
+            copy.writeLogged(out, places);
             out.flush();
             out.getFD().sync();
         }
@@ -98,11 +103,12 @@ public final class ReplicaRefreshFiles {
     /**
      * Reads what a record names.
      *
-     * @param ref the record's file name
+     * @param ref     the record's file name
+     * @param inPlace the rows the secondary database holds where the record stands in the log
      * @return the copy and the identities its refresh gave
      * @throws IOException when the file is missing or unreadable
      */
-    public AppliedRefresh read(final String ref) throws IOException {
+    public AppliedRefresh read(final String ref, final RowsInPlace inPlace) throws IOException {
         try (InputStream in = new BufferedInputStream(Files.newInputStream(directory.resolve(ref)))) {
             final DataInputStream head = new DataInputStream(in);
             final int count = head.readInt();
@@ -111,7 +117,7 @@ public final class ReplicaRefreshFiles {
                 final String key = head.readUTF();
                 identities.put(key, head.readUTF());
             }
-            return new AppliedRefresh(DatabaseCopy.readFrom(in), identities);
+            return new AppliedRefresh(DatabaseCopy.readLogged(in, inPlace), identities);
         }
     }
 

@@ -144,8 +144,9 @@ ALTER TASK ops.public.refresh_sales RESUME;
   refresh is not sent again, whatever its name is by now; the database's objects always are, and with them the rows of
   its dynamic tables. Where nothing at all changed the primary says so, and the secondary stays as it is: nothing is
   built and nothing is written to its log. What a secondary holds is known as long as both servers run: the first
-  refresh after either was started again brings every table. One that brings anything still writes the size of the
-  whole database to the secondary's log, where it keeps one (see [Restarts](#restarts)).
+  refresh after the primary was started again brings every table, and so does the first after the secondary was,
+  unless its write-ahead log applied a refresh again as it started. The log is written the changed tables too
+  (see [Restarts](#restarts)).
 - **What goes wrong changes nothing.** An account that cannot be reached, a server that is another account than the
   one named, an answer that breaks off: the refresh is refused (`Account 'MYORG.ACCOUNT1' could not be asked at
   http://account1.internal:18082: Connection refused`) and the secondary stays as it was and readable. A server that
@@ -255,8 +256,12 @@ statements above are logged and read again at the next start **without asking an
 there. `ALTER DATABASE … REFRESH` is never written to the log as a statement: each refresh writes the copy it
 applied to a file in `wal-replicas/` beside the log and logs a record that names the file, so a restart applies the
 refresh again from its own disk, at its place among the statements logged around it, and a checkpoint removes the
-files. A refresh therefore writes the size of the database to the secondary's disk. An engine of a version before
-this record stops its replay at the first one it meets and lists what it left out among its replay failures.
+files. The file holds the database's objects and the rows of the tables that changed; for any other table it names
+the one that held the rows before the refresh, which the restart finds as the refreshes before it, or the checkpoint,
+left it. Where one of those files is lost or cannot be read, the refreshes that lean on it are not applied either: the
+replay lists them among its failures, the secondary stays at the last refresh that could be applied, and the next
+refresh writes every row again. An engine of a version before this record stops its replay at the first one it meets
+and lists what it left out among its replay failures.
 
 ## Properties
 

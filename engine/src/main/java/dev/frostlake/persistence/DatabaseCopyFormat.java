@@ -37,6 +37,7 @@ import java.util.ArrayList;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.List;
+import java.util.Map;
 import java.util.Set;
 
 /**
@@ -48,10 +49,15 @@ final class DatabaseCopyFormat {
 
     /** "FLDC": what a stream that holds a copy begins with. */
     private static final int MAGIC = 0x464C4443;
-    /** Every table with its rows: what a file keeps. */
+    /** Every table with its rows. */
     private static final int WHOLE = 1;
     /** Each table with its rows or, where the reader said it holds them, with their number alone. */
     private static final int CHANGED = 2;
+    /**
+     * Each table with its rows or, where the secondary database held them before the refresh, with their number and
+     * the table that held them: what a refresh's file beside the write-ahead log keeps.
+     */
+    private static final int LOGGED = 3;
     /** How many rows are written as one object. */
     private static final int BATCH = 1024;
 
@@ -59,14 +65,17 @@ final class DatabaseCopyFormat {
     }
 
     /**
-     * Writes a copy.
+     * Writes a copy, whole where neither {@code held} nor {@code places} is given.
      *
-     * @param held the write marks of the tables whose rows are left out, or null for a whole copy
+     * @param held   the write marks of the tables whose rows the reader holds, which are left out, or null
+     * @param places the tables of the secondary database that hold rows of the copy, by the rows' write mark, whose
+     *               rows are left out, or null
      */
-    static void write(final DatabaseCopy copy, final OutputStream stream, final Set<Long> held) throws IOException {
+    static void write(final DatabaseCopy copy, final OutputStream stream, final Set<Long> held,
+                      final Map<Long, TablePlace> places) throws IOException {
         final DataOutputStream out = new DataOutputStream(new BufferedOutputStream(stream));
         out.writeInt(MAGIC);
-        out.writeInt(held == null ? WHOLE : CHANGED);
+        out.writeInt(places != null ? LOGGED : held != null ? CHANGED : WHOLE);
         out.writeUTF(copy.sourceOrganization());
         out.writeUTF(copy.sourceAccount());
         out.writeUTF(copy.sourceDatabase());
@@ -86,7 +95,15 @@ final class DatabaseCopyFormat {
             final List<Row> rows = table.rows();
             final List<Long> ids = table.ids();
             objects.writeInt(rows.size());
-            if (held != null) {
+            if (places != null) {
+                final TablePlace place = places.get(Long.valueOf(table.writeMark()));
+                objects.writeBoolean(place != null);
+                if (place != null) {
+                    objects.writeUTF(place.schema());
+                    objects.writeUTF(place.table());
+                    continue;
+                }
+            } else if (held != null) {
                 final boolean left = held.contains(Long.valueOf(table.writeMark()));
                 objects.writeBoolean(left);
                 if (left) {
@@ -110,14 +127,14 @@ final class DatabaseCopyFormat {
         objects.flush();
     }
 
-    static DatabaseCopy read(final InputStream stream, final ObjectInputFilter classes, final HeldReplica held)
-            throws IOException {
+    static DatabaseCopy read(final InputStream stream, final ObjectInputFilter classes, final HeldReplica held,
+                             final RowsInPlace inPlace) throws IOException {
         final DataInputStream in = new DataInputStream(new BufferedInputStream(stream));
         if (in.readInt() != MAGIC) {
             throw new IOException("The stream does not hold a copy of a database");
         }
         final int version = in.readInt();
-        if (version != WHOLE && version != CHANGED) {
+        if (version != WHOLE && version != CHANGED && (version != LOGGED || inPlace == null)) {
             throw new IOException("A copy of a database written in format " + version + " cannot be read");
         }
         final String organization = in.readUTF();
@@ -139,9 +156,13 @@ final class DatabaseCopyFormat {
                 final String table = objects.readUTF();
                 final long writeMark = objects.readLong();
                 final int count = objects.readInt();
-                if (version == CHANGED && objects.readBoolean()) {
-                    final CopiedTable standing = held == null || !run.equals(held.run()) ? null
-                        : held.table(writeMark);
+                if (version != WHOLE && objects.readBoolean()) {
+                    final CopiedTable standing;
+                    if (version == LOGGED) {
+                        standing = inPlace.rowsOf(new TablePlace(objects.readUTF(), objects.readUTF()));
+                    } else {
+                        standing = held == null || !run.equals(held.run()) ? null : held.table(writeMark);
+                    }
                     if (standing == null || standing.rows().size() != count) {
                         throw new IOException("The copy of a database leaves out the rows of table " + schema + "."
                             + table + ", which are not held");

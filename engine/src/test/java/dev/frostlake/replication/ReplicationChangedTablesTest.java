@@ -18,15 +18,23 @@ package dev.frostlake.replication;
 import dev.frostlake.config.EngineConfig;
 import dev.frostlake.http.DatabaseHttpServer;
 import dev.frostlake.http.SessionContext;
+import dev.frostlake.metastore.QualifiedName;
+import dev.frostlake.metastore.model.Schema;
+import dev.frostlake.metastore.model.Table;
 import dev.frostlake.storage.ResultSet;
 import dev.frostlake.storage.Row;
+import dev.frostlake.storage.TableRowsState;
+import dev.frostlake.storage.TableStorage;
 
 import org.junit.jupiter.api.AfterEach;
+import org.junit.jupiter.api.io.TempDir;
 import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.CsvSource;
 import org.junit.jupiter.params.provider.ValueSource;
 
 import java.io.IOException;
+import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
@@ -41,7 +49,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 /**
  * A primary changed at random by every kind of statement that changes a table's rows, its shape or its name, and a
  * secondary refreshed from it over HTTP in between, which is sent the changed tables only: after each refresh every
- * table and every stream of the secondary answers as the primary's does. {@code -Dreplication.steps} makes a run
+ * table and every stream of the secondary answers as the primary's does, and after a restart it holds the very rows
+ * it held, from its write-ahead log and its checkpoints. {@code -Dreplication.steps} makes a run
  * longer.
  */
 public class ReplicationChangedTablesTest {
@@ -51,7 +60,12 @@ public class ReplicationChangedTablesTest {
     private DatabaseHttpServer server;
     private SessionContext session;
     private ReplicaTestAccount secondary;
+    private Properties settings;
+    private boolean parallel;
     private long kept;
+
+    @TempDir
+    Path dir;
 
     @AfterEach
     public void tearDown() {
@@ -71,7 +85,12 @@ public class ReplicationChangedTablesTest {
         server = new DatabaseHttpServer(config);
         server.start();
         session = server.getEngine().getOrCreateSession("setup");
-        final Properties settings = new Properties();
+        // Made first: a data directory that holds anything else before its engine starts reads as a former version's.
+        Files.createDirectories(dir.resolve("stages"));
+        parallel = parallelWrites;
+        settings = new Properties();
+        settings.setProperty(EngineConfig.PROP_DURABILITY_WAL_ENABLED, "true");
+        settings.setProperty(EngineConfig.PROP_DURABILITY_WAL_FILE, dir.resolve("wal.log").toString());
         settings.setProperty(EngineConfig.PROP_REPLICATION_PEER_PREFIX + "REPORG.PRIM",
             "http://localhost:" + server.getPort());
         settings.setProperty(EngineConfig.PROP_REPLICATION_REGISTER, "false");
@@ -159,6 +178,34 @@ public class ReplicationChangedTablesTest {
         }
     }
 
+    /** Every row the secondary's tables hold, in order and with its identity. */
+    private String held() {
+        final StringBuilder out = new StringBuilder();
+        for (final Schema schema : secondary.engine().getCatalog().databaseExact("D_R").getAllSchemas()) {
+            for (final Table table : schema.allTables()) {
+                final TableStorage storage = secondary.engine().getStorageEngine().getSharedTableStorage(
+                    QualifiedName.key("D_R", schema.getName(), table.getName()));
+                out.append(schema.getName()).append('.').append(table.getName()).append('=');
+                if (storage != null) {
+                    final TableRowsState rows = storage.rowsState();
+                    for (int i = 0; i < rows.size(); i++) {
+                        out.append(rows.id(i)).append(rows.row(i).getValues());
+                    }
+                }
+                out.append('\n');
+            }
+        }
+        return out.toString();
+    }
+
+    private void restart(final String at) {
+        final String before = held();
+        secondary.close();
+        secondary = ReplicaTestAccount.open("SEC", parallel, settings);
+        assertEquals("[]", String.valueOf(secondary.engine().getWalReplayFailures()), at);
+        assertEquals(before, held(), at);
+    }
+
     private String text(final boolean onPrimary, final String from) {
         try {
             return String.valueOf(rows(onPrimary
@@ -191,6 +238,12 @@ public class ReplicationChangedTablesTest {
                 change(random, step);
             }
             assertSame(seed, step);
+            if (step % 23 == 11) {
+                secondary.engine().checkpoint();
+            }
+            if (step % 10 == 9) {
+                restart("seed " + seed + " step " + step);
+            }
         }
         assertTrue(kept > 0, "some rows were never sent again");
     }

@@ -16,7 +16,8 @@ for exactly that reason.
   is asked over HTTP: `CREATE DATABASE … AS REPLICA OF` checks the primary there and `ALTER DATABASE … REFRESH` fetches
   a copy of it, where both were refused as an unsupported feature. The refreshing account's other sessions run on
   meanwhile; an account that cannot be reached or an answer that breaks off leaves the secondary database as it was.
-  A refresh is sent the tables written since the one before it, and nothing where nothing changed.
+  A refresh is sent the tables written since the one before it, and nothing where nothing changed; a secondary
+  that keeps a write-ahead log writes those tables to it, not the whole database.
   With `http.authentication=password` the peer's user has to be granted ACCOUNTADMIN. The protocol is Frostlake's own:
   a Snowflake account does not take part ([docs/replication.md](docs/replication.md)).
 

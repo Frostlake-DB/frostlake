@@ -33,6 +33,7 @@ import dev.frostlake.metastore.model.Stream;
 import dev.frostlake.metastore.model.Table;
 import dev.frostlake.metastore.model.Task;
 import dev.frostlake.metastore.model.View;
+import dev.frostlake.persistence.AppliedRefresh;
 import dev.frostlake.persistence.BuiltReplica;
 import dev.frostlake.persistence.CopiedTable;
 import dev.frostlake.persistence.DatabaseCopy;
@@ -42,6 +43,8 @@ import dev.frostlake.persistence.PersistenceManager;
 import dev.frostlake.persistence.ReplicaRefreshFiles;
 import dev.frostlake.persistence.ReplicaRefreshListener;
 import dev.frostlake.persistence.ReplicaRefreshOutcome;
+import dev.frostlake.persistence.RowsInPlace;
+import dev.frostlake.persistence.TablePlace;
 import dev.frostlake.replication.EngineAside;
 import dev.frostlake.storage.TableRowsState;
 import dev.frostlake.storage.TableStorage;
@@ -83,6 +86,11 @@ final class DatabaseReplication {
     private final DatabaseEngine engine;
     /** Which copy each secondary database's content in place was made of, by the database's own name. */
     private final Map<String, ReplicaIdentities> identities = new ConcurrentHashMap<String, ReplicaIdentities>();
+    /**
+     * The secondary databases that lack a refresh the log holds, which the replay could not apply. What the log says
+     * of them next is read over another content than it was written over, unless it brings every row itself.
+     */
+    private final Set<String> lacking = ConcurrentHashMap.newKeySet();
     private volatile ReplicaRefreshListener listener;
     /** What the last refresh of each secondary database did, by the database's name. */
     private final Map<String, ReplicaRefreshOutcome> outcomes = new ConcurrentHashMap<String, ReplicaRefreshOutcome>();
@@ -259,6 +267,7 @@ final class DatabaseReplication {
         final EngineLockRelease aside = holds && !engine.getTransactionManager().hasActiveTransaction()
             ? EngineAside.ofStatement() : null;
         final ReplicaRefreshFiles files = engine.replays() ? null : engine.replicaFiles();
+        final ReplicaIdentities base = files == null ? null : loggedOver(databaseName, standing, copy);
         final long buildFrom = System.nanoTime();
         final BuiltReplica built;
         Path written = null;
@@ -271,15 +280,14 @@ final class DatabaseReplication {
             built = persistence.buildReplica(copy, databaseName, catalog, engine.getStorageEngine(), remembered,
                 owner);
             if (files != null) {
-                written = files.write(copy, built.identities());
+                written = files.write(copy, built.identities(), base == null ? null : base.places);
             }
             final ReplicaRefreshListener told = listener;
             if (told != null) {
                 told.built(databaseName);
             }
         } catch (final IOException unwritten) {
-            throw new RuntimeException("The refresh of database '" + databaseName + "' could not be written beside"
-                + " the write-ahead log: " + unwritten.getMessage(), unwritten);
+            throw unwritten(databaseName, unwritten);
         } finally {
             if (aside != null) {
                 DatabaseReads.restore(displaced);
@@ -287,21 +295,25 @@ final class DatabaseReplication {
             }
         }
         final long builtNanos = System.nanoTime() - buildFrom;
-        final long heldNanos;
-        final ExclusiveEngineLock alone = holds || engine.replays() ? null : engine.holdAlone();
-        try {
-            synchronized (engine) {
-                final long from = System.nanoTime();
-                put(databaseName, standing, copy, built, files, written);
-                heldNanos = System.nanoTime() - from;
+        long heldNanos = putAlone(databaseName, standing, copy, built, files, written, base);
+        if (heldNanos < 0) {
+            // Another session's refresh replaced the rows the file names, so all of them are written.
+            files.discard(written);
+            if (aside != null) {
+                aside.release();
+                displaced = DatabaseReads.bind(null);
             }
-        } catch (final RuntimeException refused) {
-            if (files != null && written != null) {
-                files.discard(written);
+            try {
+                written = files.write(copy, built.identities(), null);
+            } catch (final IOException unwritten) {
+                throw unwritten(databaseName, unwritten);
+            } finally {
+                if (aside != null) {
+                    DatabaseReads.restore(displaced);
+                    aside.reacquire();
+                }
             }
-            throw refused;
-        } finally {
-            DatabaseEngine.letAlone(alone);
+            heldNanos = putAlone(databaseName, standing, copy, built, files, written, null);
         }
         final ReplicaRefreshListener told = listener;
         if (told != null) {
@@ -311,6 +323,95 @@ final class DatabaseReplication {
             built.rowsCopied(), builtNanos, heldNanos, !holds || aside != null);
         outcomes.put(databaseName, outcome);
         return outcome;
+    }
+
+    private static RuntimeException unwritten(final String databaseName, final IOException failed) {
+        return new RuntimeException("The refresh of database '" + databaseName + "' could not be written beside"
+            + " the write-ahead log: " + failed.getMessage(), failed);
+    }
+
+    /**
+     * Applies a refresh the write-ahead log holds: the replay of its record, over the content the database held when
+     * the refresh was applied first.
+     *
+     * @param databaseName the secondary database's stored name
+     * @param ref          the file the record names
+     * @throws IOException when the file cannot be read, or names rows the database does not hold
+     */
+    void applyLogged(final String databaseName, final String ref) throws IOException {
+        // Until it is applied: what fails here leaves the database without it.
+        final boolean lacked = !lacking.add(databaseName);
+        final AppliedRefresh applied = engine.replicaFiles().read(ref, new RowsInPlace() {
+            @Override
+            public CopiedTable rowsOf(final TablePlace place) throws IOException {
+                if (lacked) {
+                    throw new IOException("It leaves out rows a refresh before it brought, which could not be"
+                        + " applied");
+                }
+                final TableStorage storage = engine.getStorageEngine().getSharedTableStorage(
+                    QualifiedName.key(databaseName, place.schema(), place.table()));
+                if (storage == null) {
+                    return null;
+                }
+                final TableRowsState rows = storage.rowsState();
+                return new CopiedTable(place.schema(), place.table(), rows.rows(), rows.ids(), 0, true);
+            }
+        });
+        apply(databaseName, applied.copy(), applied.identities());
+        lacking.remove(databaseName);
+    }
+
+    /** What the database holds of the copy already, or null where a restart might not find it held. */
+    private ReplicaIdentities loggedOver(final String databaseName, final Database standing,
+                                         final DatabaseCopy copy) {
+        final ReplicaIdentities inPlace = identities.get(databaseName);
+        return inPlace == null || inPlace.database != standing || !inPlace.sourceRun.equals(copy.sourceRun())
+            || lacking.contains(databaseName) ? null : inPlace;
+    }
+
+    /** Whether each table whose rows a refresh's file leaves out still holds them where the file says. */
+    private boolean standsAs(final ReplicaIdentities base, final String databaseName, final DatabaseCopy copy) {
+        for (final CopiedTable table : copy.tables()) {
+            final Long mark = Long.valueOf(table.writeMark());
+            final TablePlace place = base.places.get(mark);
+            if (place == null) {
+                continue;
+            }
+            final TableStorage storage = engine.getStorageEngine().getSharedTableStorage(
+                QualifiedName.key(databaseName, place.schema(), place.table()));
+            if (storage == null || base.storages.get(mark).get() != storage) {
+                return false;
+            }
+        }
+        return true;
+    }
+
+    /**
+     * Holds the engine alone and puts built content in place.
+     *
+     * @param base what the refresh's file leaves out, or null where it holds every row
+     * @return for how long the engine was held, in nanoseconds; -1 where nothing was done because the rows the file
+     *         leaves out are not in place any more
+     */
+    private long putAlone(final String databaseName, final Database standing, final DatabaseCopy copy,
+                          final BuiltReplica built, final ReplicaRefreshFiles files, final Path written,
+                          final ReplicaIdentities base) {
+        final ExclusiveEngineLock alone = engine.heldByCurrentThread() || engine.replays() ? null
+            : engine.holdAlone();
+        try {
+            synchronized (engine) {
+                final long from = System.nanoTime();
+                return put(databaseName, standing, copy, built, files, written, base)
+                    ? System.nanoTime() - from : -1;
+            }
+        } catch (final RuntimeException refused) {
+            if (files != null && written != null) {
+                files.discard(written);
+            }
+            throw refused;
+        } finally {
+            DatabaseEngine.letAlone(alone);
+        }
     }
 
     /** What the content just put in a secondary database's place was made of. */
@@ -323,6 +424,7 @@ final class DatabaseReplication {
                 table.table()));
             if (storage != null) {
                 made.storages.put(Long.valueOf(table.writeMark()), new WeakReference<TableStorage>(storage));
+                made.places.put(Long.valueOf(table.writeMark()), new TablePlace(table.schema(), table.table()));
             }
         }
         return made;
@@ -370,9 +472,14 @@ final class DatabaseReplication {
             + "' was replaced while it was refreshed."));
     }
 
-    /** Puts built content in a secondary database's place; the calling thread holds the engine alone. */
-    private void put(final String databaseName, final Database standing, final DatabaseCopy copy,
-                     final BuiltReplica built, final ReplicaRefreshFiles files, final Path written) {
+    /**
+     * Puts built content in a secondary database's place; the calling thread holds the engine alone.
+     *
+     * @return whether the refresh is done; false where the rows its file leaves out are not in place any more
+     */
+    private boolean put(final String databaseName, final Database standing, final DatabaseCopy copy,
+                        final BuiltReplica built, final ReplicaRefreshFiles files, final Path written,
+                        final ReplicaIdentities base) {
         final Catalog catalog = engine.getCatalog();
         final Database replica = catalog.findDatabase(databaseName);
         if (replica == null) {
@@ -394,7 +501,10 @@ final class DatabaseReplication {
             if (files != null && written != null) {
                 files.discard(written);
             }
-            return;
+            return true;
+        }
+        if (base != null && !standsAs(base, databaseName, copy)) {
+            return false;
         }
         if (files != null && written != null) {
             // The log holds the refresh from here: a restart applies it again, whatever becomes of this run.
@@ -419,7 +529,12 @@ final class DatabaseReplication {
         }
         replica.setReplicaIdentities(built.identities());
         identities.put(replica.getName(), identitiesOf(replica, copy, built));
+        if (!engine.replays()) {
+            // Its file held every row where the database lacked a refresh before it.
+            lacking.remove(replica.getName());
+        }
         engine.persistence().noteStatementExecuted();
+        return true;
     }
 
     /** The kind and full name of everything in a database a privilege is granted on by name. */

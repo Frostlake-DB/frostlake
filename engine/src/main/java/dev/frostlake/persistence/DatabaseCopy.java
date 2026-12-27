@@ -176,7 +176,7 @@ public final class DatabaseCopy {
      * @throws IOException when the stream cannot be written
      */
     public void writeTo(final OutputStream out) throws IOException {
-        DatabaseCopyFormat.write(this, out, null);
+        DatabaseCopyFormat.write(this, out, null, null);
     }
 
     /**
@@ -188,7 +188,32 @@ public final class DatabaseCopy {
      * @throws IOException when the stream cannot be written
      */
     public void writeTo(final OutputStream out, final Set<Long> held) throws IOException {
-        DatabaseCopyFormat.write(this, out, held);
+        DatabaseCopyFormat.write(this, out, held, null);
+    }
+
+    /**
+     * {@link #writeTo(OutputStream)} for the file a refresh leaves beside the write-ahead log: a table whose rows
+     * the secondary database holds already is written without them, and names the table that holds them.
+     *
+     * @param out    the stream, left open
+     * @param places the tables of the secondary database that hold rows of the copy, by the rows' write mark, or
+     *               null to write all rows
+     * @throws IOException when the stream cannot be written
+     */
+    void writeLogged(final OutputStream out, final Map<Long, TablePlace> places) throws IOException {
+        DatabaseCopyFormat.write(this, out, null, places);
+    }
+
+    /**
+     * Reads what {@link #writeLogged} wrote.
+     *
+     * @param in      the stream, left open
+     * @param inPlace the rows the secondary database holds as the refresh is applied again
+     * @return the copy
+     * @throws IOException when the stream cannot be read, holds no copy or leaves out rows that are not held
+     */
+    static DatabaseCopy readLogged(final InputStream in, final RowsInPlace inPlace) throws IOException {
+        return DatabaseCopyFormat.read(in, null, null, inPlace);
     }
 
     /**
@@ -224,7 +249,7 @@ public final class DatabaseCopy {
      * @throws IOException when the stream cannot be read or holds no copy
      */
     public static DatabaseCopy readFrom(final InputStream in) throws IOException {
-        return DatabaseCopyFormat.read(in, null, null);
+        return DatabaseCopyFormat.read(in, null, null, null);
     }
 
     /**
@@ -239,7 +264,7 @@ public final class DatabaseCopy {
      */
     public static DatabaseCopy readFrom(final InputStream in, final ObjectInputFilter classes, final HeldReplica held)
             throws IOException {
-        return DatabaseCopyFormat.read(in, classes, held);
+        return DatabaseCopyFormat.read(in, classes, held, null);
     }
 
     private static String key(final String schema, final String table) {
