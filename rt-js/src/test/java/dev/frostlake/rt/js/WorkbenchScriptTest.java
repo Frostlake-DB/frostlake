@@ -363,4 +363,153 @@ public class WorkbenchScriptTest {
         assertEquals("  one\ntw  o\n\nthree#10-10", tab(8, 8, false));
         assertEquals("one\ntw  o\n\nthree#1-1", tab(3, 3, true));
     }
+
+    @Test
+    public void signingOutLeavesNothingOnThePageAndDoesNotConnectAgain() throws IOException {
+        run("SELECT 'secret'");
+        window.act("document.getElementById('signin-password').value = 'pw';"
+            + " document.getElementById('signout').click()");
+        assertEquals("true|", window.eval("page.reloaded + '|' + document.getElementById('signin-password').value"));
+        try (WorkbenchWindow after = window.reloaded(server.getPort())) {
+            assertEquals("true,false", after.eval("[document.getElementById('app').hidden,"
+                + " document.getElementById('signin').hidden].join()"));
+            assertEquals("", after.eval("page.results()"));
+            after.act("document.getElementById('signin-form').dispatchEvent(new Event('submit'))");
+            assertEquals("false", after.eval("document.getElementById('app').hidden"));
+            // Reloaded without a sign-out, the page connects by itself.
+            try (WorkbenchWindow again = after.reloaded(server.getPort())) {
+                assertEquals("false", again.eval("document.getElementById('app').hidden"));
+            }
+        }
+    }
+
+    @Test
+    public void aLinkNeverNamesTheServerThePasswordGoesTo() throws IOException {
+        try (WorkbenchWindow linked = new WorkbenchWindow(server.getPort(), storage,
+                new LinkedHashMap<String, String>(), "?server=http://elsewhere.example")) {
+            assertEquals("false,false,", linked.eval("[document.getElementById('signin').hidden,"
+                + " document.getElementById('signin-url-row').hidden,"
+                + " document.getElementById('signin-url').value].join()"));
+        }
+        // The browser is to leave a refusal to the page, and not to ask for a password itself.
+        assertEquals("omit", window.eval("page.credentials"));
+    }
+
+    @Test
+    public void aPageTheBackButtonBringsBackOffersToReconnect() {
+        window.act("page.fire('pagehide'); page.fire('pageshow', 'persisted')");
+        assertEquals("false", window.eval("document.getElementById('banner').hidden"));
+        window.act("document.getElementById('banner-action').click()");
+        assertEquals("true", window.eval("document.getElementById('banner').hidden"));
+        assertEquals("5", say("SELECT 5"));
+    }
+
+    /** Opens the tree down to the objects of one kind in D.PUBLIC. */
+    private void openKind(final String heading) {
+        window.act("document.getElementById('tree-refresh').click()");
+        window.act("page.open('D')");
+        window.act("page.open('PUBLIC')");
+        window.act("page.open('" + heading + "')");
+    }
+
+    @Test
+    public void anObjectNamedByAReservedWordIsQuoted() {
+        run("CREATE DATABASE d; CREATE TABLE d.public.\"ORDER\" (\"GROUP\" INT);"
+            + " INSERT INTO d.public.\"ORDER\" VALUES (77)");
+        openKind("Tables");
+        window.act("page.open('ORDER')");
+        final String shown = window.eval("page.pane().textContent");
+        assertTrue(shown.contains("TABLE  D.PUBLIC.\"ORDER\""), shown);
+        assertTrue(shown.contains("77"), shown);
+        assertFalse(shown.contains("syntax error"), shown);
+    }
+
+    @Test
+    public void reloadReadsTheObjectAgain() {
+        run("CREATE DATABASE d; CREATE TASK d.public.k_1 SCHEDULE = '60 MINUTE' AS SELECT 1;"
+            + " CREATE TASK d.public.kx1 SCHEDULE = '60 MINUTE' AS SELECT 1");
+        openKind("Tasks");
+        window.act("page.open('K_1')");
+        assertTrue(window.eval("page.pane().textContent").contains("statesuspended"));
+        window.act("page.button('Resume').click()");
+        assertTrue(window.eval("page.pane().textContent").contains("statestarted"));
+        window.act("page.tab('Worksheet 1').click()");
+        run("DROP TASK d.public.k_1");
+        window.act("page.tab('K_1').click()");
+        window.act("page.button('Reload').click()");
+        assertTrue(window.eval("page.pane().textContent").contains("is no longer there"));
+    }
+
+    @Test
+    public void aFunctionIsNamedByItsWholeSignature() {
+        run("CREATE DATABASE d; CREATE FUNCTION d.public.fv(v VECTOR(FLOAT, 3), n NUMBER) RETURNS NUMBER AS 'n + 111';"
+            + " CREATE FUNCTION d.public.fd(a NUMBER, b NUMBER DEFAULT 2) RETURNS NUMBER AS 'a + 222'");
+        openKind("Functions");
+        window.act("page.open('FV(VECTOR(FLOAT, 3), NUMBER)')");
+        assertTrue(window.eval("page.pane().querySelector('pre').textContent").contains("n + 111"),
+            window.eval("page.pane().textContent"));
+        window.act("page.open('FD(NUMBER, NUMBER)')");
+        assertTrue(window.eval("page.pane().querySelector('pre').textContent").contains("a + 222"),
+            window.eval("page.pane().textContent"));
+    }
+
+    private String namesShown() {
+        return window.eval("document.getElementById('tree').querySelectorAll('.node').filter(function (node) {"
+            + " for (var at = node; at.parentNode; at = at.parentNode) { if (at.hidden) { return false; } }"
+            + " return true;"
+            + " }).map(function (node) { return node.children[0].querySelector('.name').textContent; }).join()");
+    }
+
+    @Test
+    public void aFilteredNodeShowsWhatIsUnderIt() {
+        run("CREATE DATABASE dwell; CREATE TABLE dwell.public.orders (i INT); CREATE TABLE dwell.public.other (i INT)");
+        window.act("document.getElementById('tree-refresh').click()");
+        final String filter = "document.getElementById('tree-filter').dispatchEvent(new Event('input'))";
+        window.act("document.getElementById('tree-filter').value = 'dwe'; " + filter);
+        assertEquals("DWELL", namesShown());
+        window.act("page.open('DWELL')");
+        assertEquals("DWELL,INFORMATION_SCHEMA,PUBLIC", namesShown());
+        window.act("page.open('PUBLIC')");
+        window.act("page.open('Tables')");
+        window.act("page.open('PUBLIC')");
+        // A name further down opens the way to it and leaves out its neighbours.
+        window.act("document.getElementById('tree-filter').value = 'orde'; " + filter);
+        assertEquals("DWELL,PUBLIC,Tables,ORDERS", namesShown());
+        window.act("document.getElementById('tree-filter').value = 'nothing'; " + filter);
+        assertEquals("", namesShown());
+    }
+
+    @Test
+    public void theHistoryReachesBackAndKeepsTheLatestSearch() {
+        run("SELECT 'nee' || 'dle'");
+        for (int i = 0; i < 1050; i++) {
+            window.send("SELECT " + i);
+        }
+        window.act("document.getElementById('hist-scope').value = 'all'; document.getElementById('hist-text').value"
+            + " = 'dle'; document.getElementById('hist-refresh').click()");
+        assertEquals("SELECT 'nee' || 'dle'",
+            window.eval("document.getElementById('hist-list').querySelectorAll('.sql')[0].textContent"));
+        // The first search's answer comes last.
+        window.act("page.held = '%slow%'; document.getElementById('hist-text').value = 'slow';"
+            + " document.getElementById('hist-refresh').click()");
+        window.act("document.getElementById('hist-text').value = 'dle';"
+            + " document.getElementById('hist-refresh').click()");
+        window.act("page.held = null");
+        assertEquals("SELECT 'nee' || 'dle'",
+            window.eval("document.getElementById('hist-list').querySelectorAll('.sql')[0].textContent"));
+    }
+
+    @Test
+    public void onlyTheLinesInSightArePainted() {
+        window.act("page.area().clientHeight = 200; page.type('/* one\\n' + 'x\\n'.repeat(4999) + '*/ SELECT 1')");
+        assertEquals("51|1|0", window.eval("[page.pane().querySelectorAll('.gutter div').length - 1,"
+            + " page.pane().querySelectorAll('.gutter div')[1].textContent,"
+            + " page.pane().querySelectorAll('.tk-kw').length].join('|')"));
+        window.act("page.area().scrollTop = 4990 * 20; page.area().dispatchEvent(new Event('scroll'))");
+        assertEquals("4951|5001|1|translateY(-800px)", window.eval("(function (lines) { return [lines[1].textContent,"
+            + " lines[lines.length - 1].textContent, page.pane().querySelectorAll('.tk-kw').length,"
+            + " lines[0].style.transform].join('|'); }(page.pane().querySelectorAll('.gutter div')))"));
+        // A comment that began far above is one still.
+        assertTrue(window.eval("page.pane().querySelector('.tk-com').textContent").startsWith("x"));
+    }
 }

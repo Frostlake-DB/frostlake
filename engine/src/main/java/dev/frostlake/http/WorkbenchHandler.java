@@ -41,10 +41,10 @@ final class WorkbenchHandler implements HttpHandler {
     private static final Map<String, String> FILES = files();
 
     /**
-     * What the page may load and reach: its own files, and the API of the server it is pointed at. Nothing inline,
-     * no plug-ins, and no other page may frame it.
+     * What the page may load and reach: its own files, and the API of the server it came from - no other, whatever a
+     * link to the page asks for. Nothing inline, no plug-ins, and no other page may frame it.
      */
-    private static final String POLICY = "default-src 'self'; connect-src *; img-src 'self' data: blob:; "
+    private static final String POLICY = "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; "
         + "object-src 'none'; base-uri 'none'; frame-ancestors 'none'";
 
     private static Map<String, String> files() {

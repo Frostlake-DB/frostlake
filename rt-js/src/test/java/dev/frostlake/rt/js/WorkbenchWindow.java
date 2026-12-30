@@ -20,6 +20,7 @@ import org.graalvm.polyglot.HostAccess;
 
 import java.io.IOException;
 import java.io.InputStream;
+import java.io.UncheckedIOException;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -39,7 +40,8 @@ public final class WorkbenchWindow implements AutoCloseable {
 
     private final String origin;
     private final Map<String, String> shared;
-    private final Map<String, String> own = new LinkedHashMap<String, String>();
+    private final Map<String, String> own;
+    private final String search;
     private final HttpClient client = HttpClient.newHttpClient();
     private final Context context;
 
@@ -48,6 +50,20 @@ public final class WorkbenchWindow implements AutoCloseable {
      * @param shared the browser's storage, which its windows share
      */
     WorkbenchWindow(final int port, final Map<String, String> shared) throws IOException {
+        this(port, shared, new LinkedHashMap<String, String>(), "");
+    }
+
+    /**
+     * @param port   the server's port on this machine
+     * @param shared the browser's storage, which its windows share
+     * @param own    the window's own storage, which a reload keeps
+     * @param search what the page's address ends in, from its question mark on
+     */
+    WorkbenchWindow(final int port, final Map<String, String> shared, final Map<String, String> own,
+                    final String search)
+            throws IOException {
+        this.own = own;
+        this.search = search;
         this.origin = "http://localhost:" + port;
         this.shared = shared;
         this.context = Context.newBuilder("js").allowHostAccess(HostAccess.EXPLICIT)
@@ -89,8 +105,18 @@ public final class WorkbenchWindow implements AutoCloseable {
     }
 
     @HostAccess.Export
+    public String search() {
+        return search;
+    }
+
+    @HostAccess.Export
     public String origin() {
         return origin;
+    }
+
+    /** The window after a reload: its script runs anew over the same storage. */
+    WorkbenchWindow reloaded(final int port) throws IOException {
+        return new WorkbenchWindow(port, shared, own, search);
     }
 
     /** Sends one request, as a page of the server's own origin does. */
@@ -135,6 +161,18 @@ public final class WorkbenchWindow implements AutoCloseable {
     public String storedKey(final boolean ofBrowser, final int at) {
         final List<String> keys = new ArrayList<String>(storage(ofBrowser).keySet());
         return at < keys.size() ? keys.get(at) : null;
+    }
+
+    /** Runs a statement on the server in a session of its own, beside the window. */
+    void send(final String sql) {
+        try {
+            send("POST", "/api/execute", "{\"sql\":\"" + sql + "\"}");
+        } catch (final IOException failure) {
+            throw new UncheckedIOException(failure);
+        } catch (final InterruptedException stopped) {
+            Thread.currentThread().interrupt();
+            throw new IllegalStateException(stopped);
+        }
     }
 
     /** Tells the window what another one stored, as the browser does. */

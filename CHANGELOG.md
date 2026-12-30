@@ -44,9 +44,18 @@ for exactly that reason.
   own in the worksheet's session.
 - **Tab in the Workbench's editor indents the selected lines**, and Shift+Tab moves them back; it replaced them with
   two spaces.
+- **The Workbench opens tables, tasks and other objects named by a reserved word**, such as `ORDER`: it left the name
+  unquoted. *Reload* reads an object's properties again, and a function with a `VECTOR(FLOAT, 3)` or a `DEFAULT` argument
+  shows its definition.
+- **The Workbench's history searches all 10,000 statements the server keeps**, not the latest 1,000, and a slow search
+  no longer replaces a later one's answer. A database the object filter matches shows its schemas.
+- **Typing in a long worksheet of the Workbench no longer slows down with its length.**
 
 ### Security
 
+- **The Workbench's page talks to the server it came from only.** A link to it with `?server=` in its address filled in
+  another server, which the password then went to. Signing out clears the results, objects and history from the page, and
+  the browser no longer asks for a password in a box of its own over the page's.
 - **A server that serves the Workbench and listens beyond its own machine takes the page's requests under
   `localhost`, an IP address or `http.host` only.** It took them under any host name, so a site could point a name of
   its own at the server and run statements from a visitor's browser. Where the page is opened under another name, list

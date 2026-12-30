@@ -51,8 +51,19 @@
 
   /* ---------- identifiers and literals ---------- */
 
+  /** The words that are no name without quotes. */
+  var RESERVED = Object.create(null);
+  ('ACCOUNT ALL ALTER AND ANY AS BETWEEN BY CASE CAST CHECK COLUMN CONNECT CONNECTION CONSTRAINT CREATE '
+    + 'CROSS CURRENT CURRENT_DATE CURRENT_TIME CURRENT_TIMESTAMP CURRENT_USER DATABASE DEFAULT DELETE '
+    + 'DISTINCT DROP ELSE EXISTS FALSE FOLLOWING FOR FROM FULL GRANT GROUP GSCLUSTER HAVING ILIKE IN '
+    + 'INCREMENT INNER INSERT INTERSECT INTO IS ISSUE JOIN LATERAL LEFT LIKE LOCALTIME LOCALTIMESTAMP MINUS '
+    + 'NATURAL NOT NULL OF ON OR ORDER ORGANIZATION QUALIFY REGEXP REVOKE RIGHT RLIKE ROW ROWS SAMPLE '
+    + 'SCHEMA SELECT SET SOME START TABLE TABLESAMPLE THEN TO TRIGGER TRUE TRY_CAST UNION UNIQUE UPDATE '
+    + 'USING VALUES VIEW WHEN WHENEVER WHERE WITH').split(' ')
+    .forEach(function (word) { RESERVED[word] = true; });
+
   function quoteIdent(name) {
-    return /^[A-Z_][A-Z0-9_$]*$/.test(name) ? name : '"' + String(name).replace(/"/g, '""') + '"';
+    return /^[A-Z_][A-Z0-9_$]*$/.test(name) && !RESERVED[name] ? name : '"' + String(name).replace(/"/g, '""') + '"';
   }
   function qualified(parts) { return parts.map(quoteIdent).join('.'); }
   function literal(text) { return "'" + String(text).replace(/\\/g, '\\\\').replace(/'/g, "''") + "'"; }
@@ -183,7 +194,7 @@
     if (body !== undefined) { headers['Content-Type'] = 'application/json'; }
     if (conn.auth) { headers.Authorization = conn.auth; }
     return fetch(conn.base + path, {
-      method: method, headers: headers, body: body === undefined ? undefined : JSON.stringify(body)
+      method: method, credentials: 'omit', headers: headers, body: body === undefined ? undefined : JSON.stringify(body)
     }).then(function (answer) {
       return answer.text().then(function (text) {
         var parsed = null;
@@ -208,7 +219,7 @@
     var headers = { 'Content-Type': 'application/json' };
     if (conn.auth) { headers.Authorization = conn.auth; }
     return fetch(conn.base + '/api/execute', {
-      method: 'POST', headers: headers, signal: signal,
+      method: 'POST', credentials: 'omit', headers: headers, signal: signal,
       body: JSON.stringify({ sql: sql, sessionId: session, requireSession: true, multiStatementCount: 0 })
     }).then(function (answer) {
       return answer.text().then(function (text) {
@@ -245,7 +256,7 @@
     conn.lost = true;
     el('conn-state').textContent = 'session lost';
     el('conn-state').className = 'pill bad';
-    el('banner-text').textContent = 'The server no longer holds this session (idle timeout or restart). '
+    el('banner-text').textContent = 'The server no longer holds this session (idle timeout, restart, or the page was left). '
       + 'Session variables, temporary tables and an open transaction are gone.';
     el('banner').hidden = false;
   }
@@ -254,7 +265,8 @@
     [conn.work, conn.meta].forEach(function (id) {
       if (!id) { return; }
       var headers = conn.auth ? { Authorization: conn.auth } : {};
-      try { fetch(conn.base + '/api/sessions/' + encodeURIComponent(id), { method: 'DELETE', headers: headers, keepalive: true }); }
+      try { fetch(conn.base + '/api/sessions/' + encodeURIComponent(id), { method: 'DELETE', headers: headers, credentials: 'omit',
+        keepalive: true }); }
       catch (e) { /* the page is going away */ }
     });
     conn.work = null;
@@ -263,7 +275,13 @@
 
   /* ---------- sign-in ---------- */
 
+  /**
+   * Whether the page asks which server it is for. A link may ask that it does, and never names the server itself: a
+   * password would follow the link to whoever wrote it.
+   */
   var hostedApart = location.protocol === 'file:' || new URLSearchParams(location.search).has('server');
+  /** Set over the reload a sign-out ends in, so that the page does not connect by itself again. */
+  var SIGNED_OUT = 'frostlake.workbench.signedout';
 
   function showSignIn(message, needsPassword) {
     el('app').hidden = true;
@@ -273,9 +291,7 @@
       ? 'This server asks who a session is for.' : 'Connect to a Frostlake server.';
     el('signin-error').hidden = !message;
     el('signin-error').textContent = message || '';
-    if (hostedApart && !el('signin-url').value) {
-      el('signin-url').value = new URLSearchParams(location.search).get('server') || 'http://localhost:18082';
-    }
+    if (location.protocol === 'file:' && !el('signin-url').value) { el('signin-url').value = 'http://localhost:18082'; }
     (hostedApart && !el('signin-url').value ? el('signin-url') : el('signin-user')).focus();
   }
 
@@ -323,8 +339,10 @@
   el('signout').addEventListener('click', function () {
     closeSessions();
     conn.auth = null;
-    el('signin-password').value = '';
-    showSignIn('', false);
+    el('signin-form').reset();
+    // The page starts over: no result, object, history or answer still on its way stays for whoever comes next.
+    try { sessionStorage.setItem(SIGNED_OUT, 'true'); } catch (e) { /* storage is off */ }
+    location.reload();
   });
   el('banner-action').addEventListener('click', function () {
     conn.work = null;
@@ -332,6 +350,10 @@
     connect().catch(function (failure) { showSignIn(failure.message || 'The server did not answer.', !!failure.signIn); });
   });
   window.addEventListener('pagehide', closeSessions);
+  // Brought back by the browser's Back button, the page is as it was left, and its sessions are closed.
+  window.addEventListener('pageshow', function (event) {
+    if (event.persisted && !el('app').hidden) { sessionLost(); }
+  });
 
   /* ---------- context bar ---------- */
 
@@ -515,10 +537,15 @@
     return node;
   }
 
+  /** Counts the readings of the database list, so that a slow answer never replaces a later one. */
+  var treeRequest = 0;
+
   function loadDatabases() {
     tree.textContent = '';
     tree.appendChild(h('div', { class: 'note', text: 'Loading…' }));
+    var request = ++treeRequest;
     ask('SHOW DATABASES' + (showDropped ? ' HISTORY' : '')).then(function (rows) {
+      if (request !== treeRequest) { return; }
       tree.textContent = '';
       rows.forEach(function (row) {
         var dropped = !!row.dropped_on;
@@ -534,6 +561,7 @@
       if (!rows.length) { tree.appendChild(h('div', { class: 'note', text: 'No databases' })); }
       applyTreeFilter();
     }).catch(function (failure) {
+      if (request !== treeRequest) { return; }
       tree.textContent = '';
       tree.appendChild(h('div', { class: 'note error', text: failure.message || 'Could not load' }));
     });
@@ -585,12 +613,21 @@
     });
   }
 
-  /** The argument types of a routine as SHOW lists them: "NAME(NUMBER, VARCHAR) RETURN VARCHAR" gives "(NUMBER, VARCHAR)". */
+  /**
+   * The argument types of a routine as a statement names it by them: SHOW lists "F(VECTOR(FLOAT, 3), DEFAULT NUMBER)
+   * RETURN VARCHAR", which is the routine F(VECTOR(FLOAT, 3), NUMBER).
+   */
   function signatureOf(row) {
     var listed = String(row.arguments || '');
-    var open = listed.indexOf('(');
-    var close = listed.indexOf(')', open);
-    return open < 0 || close < 0 ? '()' : listed.substring(open, close + 1);
+    var open = listed.indexOf('(', listed.indexOf(row.name) === 0 ? row.name.length : 0);
+    var depth = 0;
+    for (var at = open; at >= 0 && at < listed.length; at++) {
+      if (listed[at] === '(') { depth++; }
+      else if (listed[at] === ')' && --depth === 0) {
+        return listed.substring(open, at + 1).replace(/([(,]\s*)DEFAULT /g, '$1');
+      }
+    }
+    return '()';
   }
 
   function undrop(kind, path, then) {
@@ -601,20 +638,28 @@
     }).catch(function (failure) { toast(failure.message); });
   }
 
+  /** Narrows the tree to the names that hold the text in the filter box, with all that is under one of them. */
   function applyTreeFilter() {
     var wanted = el('tree-filter').value.trim().toLowerCase();
-    Array.prototype.forEach.call(tree.querySelectorAll('.node'), function (node) { node.hidden = false; });
-    if (!wanted) { return; }
-    // A node stays when its own name matches or anything loaded under it does.
-    var nodes = Array.prototype.slice.call(tree.querySelectorAll('.node')).reverse();
-    nodes.forEach(function (node) {
-      var own = node.dataset.name.indexOf(wanted) >= 0;
-      var below = Array.prototype.some.call(node.querySelectorAll('.node'), function (child) { return !child.hidden; });
-      var isGroup = !node.querySelector(':scope > .row .kind');
-      node.hidden = !(below || (own && !isGroup));
-      if (below) {
-        node.querySelector(':scope > .kids').hidden = false;
+    /** Shows a node where its name matches, or one above or below it does; answers whether one at or below it does. */
+    function show(node, within) {
+      var row = node.children[0];
+      var kids = node.children[1];
+      // A heading such as Tables is no object's name.
+      var own = node.dataset.name.indexOf(wanted) >= 0 && row.querySelector('.kind') !== null;
+      var below = false;
+      Array.prototype.forEach.call(kids.children, function (child) {
+        if (child.classList.contains('node') && show(child, within || own)) { below = true; }
+      });
+      node.hidden = !(own || below || within);
+      if (below && wanted) {
+        kids.hidden = false;
+        row.querySelector('.twist').textContent = '▾';
       }
+      return own || below;
+    }
+    Array.prototype.forEach.call(tree.children, function (node) {
+      if (node.classList.contains('node')) { show(node, !wanted); }
     });
   }
   el('tree-filter').addEventListener('input', applyTreeFilter);
@@ -873,11 +918,23 @@
     return text.replace(/&/g, '&amp;').replace(/</g, '&lt;').replace(/>/g, '&gt;');
   }
 
-  function coloured(text, bad) {
-    var list = tokens(text);
+  /** How many lines are painted above and below the ones in sight. */
+  var LINES_AROUND = 40;
+
+  function coloured(text, bad) { return colouredPart(tokens(text), 0, text.length, bad); }
+
+  /** The part of a text from one position to another as coloured HTML, given the whole text's tokens. */
+  function colouredPart(list, from, to, bad) {
     var html = '';
-    list.forEach(function (token, at) {
-      var body = escapeHtml(token.text);
+    var low = 0;
+    var high = list.length;
+    while (low < high) {
+      var middle = (low + high) >> 1;
+      if (list[middle].start + list[middle].text.length <= from) { low = middle + 1; } else { high = middle; }
+    }
+    for (var at = low; at < list.length && list[at].start < to; at++) {
+      var token = list[at];
+      var body = escapeHtml(token.text.substring(from - token.start, to - token.start));
       var cls = null;
       if (token.type === 'com') { cls = 'tk-com'; }
       else if (token.type === 'str') { cls = 'tk-str'; }
@@ -891,7 +948,7 @@
         cls = (cls ? cls + ' ' : '') + 'tk-bad';
       }
       html += cls ? '<span class="' + cls + '">' + body + '</span>' : body;
-    });
+    }
     return html + '\n';
   }
 
@@ -1166,8 +1223,10 @@
     var area = h('textarea', { spellcheck: 'false', autocapitalize: 'off', autocomplete: 'off', wrap: 'off',
       'aria-label': 'SQL' });
     area.value = sheet.text;
-    var paint = h('pre', { 'aria-hidden': 'true' });
-    var gutter = h('div', { class: 'gutter' });
+    var paintLines = h('div');
+    var paint = h('pre', { 'aria-hidden': 'true' }, [paintLines]);
+    var gutterLines = h('div');
+    var gutter = h('div', { class: 'gutter' }, [gutterLines]);
     var editor = h('div', { class: 'editor' }, [gutter, h('div', { class: 'code' }, [paint, area])]);
     var runButton = h('button', { type: 'button', class: 'primary', text: 'Run', title: 'Run the selection, or the statement at the cursor (Ctrl+Enter)' });
     var runAll = h('button', { type: 'button', text: 'Run all', title: 'Run every statement of the worksheet (Ctrl+Shift+Enter)' });
@@ -1198,21 +1257,46 @@
     var badAt = null;
     var running = null;
 
+    /** The text's tokens and where its lines start, as of the last change; and the lines painted, from and to. */
+    var painted = { tokens: [], starts: [0], from: 0, to: 0 };
+
     function repaint() {
-      paint.innerHTML = coloured(area.value, badAt);
-      var lines = area.value.split('\n').length;
-      var badLine = badAt === null ? -1 : area.value.substring(0, badAt).split('\n').length;
-      gutter.textContent = '';
-      for (var line = 1; line <= lines; line++) {
-        gutter.appendChild(h('div', { class: line === badLine ? 'bad' : null, text: String(line) }));
-      }
+      var text = area.value;
+      var starts = [0];
+      for (var at = text.indexOf('\n'); at >= 0; at = text.indexOf('\n', at + 1)) { starts.push(at + 1); }
+      painted = { tokens: tokens(text), starts: starts, from: 0, to: 0 };
+      gutter.style.minWidth = 'calc(' + String(starts.length).length + 'ch + 15px)';
       sync();
     }
+
+    /** Paints the lines in sight and some around them, where they are not painted yet, and moves them into place. */
     function sync() {
-      paint.scrollTop = area.scrollTop;
-      paint.scrollLeft = area.scrollLeft;
-      gutter.scrollTop = area.scrollTop;
+      var height = parseFloat(getComputedStyle(area).lineHeight) || 19.5;
+      var top = area.scrollTop || 0;
+      var lines = painted.starts.length;
+      var from = Math.min(Math.floor(top / height), lines - 1);
+      var to = Math.min(from + Math.ceil((area.clientHeight || 0) / height) + 1, lines);
+      if (from < painted.from || to > painted.to) {
+        painted.from = Math.max(0, from - LINES_AROUND);
+        painted.to = Math.min(lines, to + LINES_AROUND);
+        var end = painted.to < lines ? painted.starts[painted.to] : area.value.length;
+        paintLines.innerHTML = colouredPart(painted.tokens, painted.starts[painted.from], end, badAt);
+        numberLines();
+      }
+      var down = painted.from * height - top;
+      paintLines.style.transform = 'translate(' + -(area.scrollLeft || 0) + 'px, ' + down + 'px)';
+      gutterLines.style.transform = 'translateY(' + down + 'px)';
     }
+
+    function numberLines() {
+      gutterLines.textContent = '';
+      for (var line = painted.from; line < painted.to; line++) {
+        var end = line + 1 < painted.starts.length ? painted.starts[line + 1] : Infinity;
+        gutterLines.appendChild(h('div', { class: badAt !== null && badAt >= painted.starts[line] && badAt < end ? 'bad' : null,
+          text: String(line + 1) }));
+      }
+    }
+    if (window.ResizeObserver) { new ResizeObserver(function () { sync(); }).observe(area); }
     area.addEventListener('scroll', sync);
     area.addEventListener('input', function () {
       sheet.text = area.value;
@@ -1560,7 +1644,6 @@
         newSheet('SELECT *\nFROM ' + object.path + '\nLIMIT 100;', object.name);
       } }));
     }
-    var refresh = function () { fill(); };
     acts.appendChild(h('button', { type: 'button', class: 'quiet', text: 'Reload', onclick: function () { refresh(); } }));
 
     /** Runs a statement in the browsing session: a DDL statement would commit what the worksheets have open. */
@@ -1568,9 +1651,32 @@
       return function () {
         run(conn.meta, sql).then(function (body) {
           toast(body.success ? 'Done' : (body.errorMessage || 'Failed'));
-          fill();
+          refresh();
         }).catch(function (failure) { toast(failure.message); });
       };
+    }
+
+    /** Reads the object's properties again, then shows it: the list it was opened from may be long out of date. */
+    var reading = 0;
+    function refresh() {
+      var request = ++reading;
+      // LIKE narrows what is listed; which row is the object's is judged by its whole name.
+      var like = object.name.indexOf('\\') < 0 ? ' LIKE ' + literal(object.name) : '';
+      ask('SHOW ' + kind.show + like + ' IN SCHEMA ' + qualified([object.database, object.schema])).then(function (rows) {
+        if (request !== reading) { return; }
+        var row = rows.filter(function (other) {
+          return other.name === object.name && (!kind.routine || signatureOf(other) === object.signature);
+        })[0];
+        if (!row) { throw { message: object.path + ' is no longer there, or the role does not see it.' }; }
+        object.row = row;
+        fill();
+      }).catch(function (failure) {
+        if (request !== reading) { return; }
+        detail.textContent = '';
+        detail.appendChild(h('h2', { text: kind.key + '  ' + named }));
+        detail.appendChild(acts);
+        detail.appendChild(h('div', { class: 'res-error', text: failure.message || 'Could not load' }));
+      });
     }
 
     function fill() {
@@ -1636,12 +1742,16 @@
 
   /* ---------- history ---------- */
 
+  /** Counts the searches, so that a slow answer never replaces a later one's. */
+  var historyRequest = 0;
+
   function loadHistory() {
+    var request = ++historyRequest;
     var list = el('hist-list');
     var mine = el('hist-scope').value === 'mine' && conn.workNumber !== null;
     var source = mine
-      ? 'SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(SESSION_ID => ' + conn.workNumber + ', RESULT_LIMIT => 1000)'
-      : 'SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY(RESULT_LIMIT => 1000)';
+      ? 'SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(SESSION_ID => ' + conn.workNumber + ', RESULT_LIMIT => 10000)'
+      : 'SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY(RESULT_LIMIT => 10000)';
     var where = [];
     if (el('hist-status').value === 'SUCCESS') { where.push("EXECUTION_STATUS = 'SUCCESS'"); }
     else if (el('hist-status').value === 'FAILED') { where.push("EXECUTION_STATUS NOT IN ('SUCCESS', 'RUNNING', 'QUEUED')"); }
@@ -1657,6 +1767,7 @@
       + 'WAREHOUSE_NAME, TO_VARCHAR(SESSION_ID) AS SESSION_ID, TO_VARCHAR(START_TIME) AS START_TIME, '
       + 'TOTAL_ELAPSED_TIME, ROWS_PRODUCED FROM TABLE(' + source + ')'
       + (where.length ? ' WHERE ' + where.join(' AND ') : '') + ' ORDER BY START_TIME DESC LIMIT 200').then(function (rows) {
+      if (request !== historyRequest) { return; }
       list.textContent = '';
       if (!rows.length) { list.appendChild(h('div', { class: 'note muted', text: 'Nothing matches.' })); }
       rows.forEach(function (row) {
@@ -1675,6 +1786,7 @@
         ]));
       });
     }).catch(function (failure) {
+      if (request !== historyRequest) { return; }
       list.textContent = '';
       list.appendChild(h('div', { class: 'note error', text: failure.message || 'Could not load' }));
     });
@@ -1764,7 +1876,13 @@
   window.frostlakeWorkbench = { statements: statements, tokens: tokens, csvOf: csvOf, jsonOf: jsonOf, pretty: pretty,
     readAnswer: readAnswer, compareNumbers: compareNumbers };
 
-  if (hostedApart) {
+  var signedOut = false;
+  try {
+    signedOut = sessionStorage.getItem(SIGNED_OUT) !== null;
+    sessionStorage.removeItem(SIGNED_OUT);
+  } catch (e) { /* storage is off */ }
+
+  if (hostedApart || signedOut) {
     showSignIn('', false);
   } else {
     connect().catch(function (failure) {

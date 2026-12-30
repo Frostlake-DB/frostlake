@@ -117,6 +117,8 @@ public class WorkbenchPageTest {
         final String policy = header(page, "Content-Security-Policy");
         assertTrue(policy.contains("default-src 'self'"), policy);
         assertTrue(policy.contains("frame-ancestors 'none'"), policy);
+        // The password a user types goes to this server, whatever the link that opened the page says.
+        assertTrue(policy.contains("connect-src 'self';"), policy);
         assertEquals("nosniff", header(page, "X-Content-Type-Options"));
         assertFalse(page.body().contains("<script>"), "no inline script, which the policy would not run");
         assertFalse(page.body().contains("style=\""), "no inline style either");

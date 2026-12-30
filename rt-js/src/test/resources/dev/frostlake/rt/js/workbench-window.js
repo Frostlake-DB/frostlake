@@ -29,6 +29,7 @@ var page = {};
     this.selectionStart = 0;
     this.selectionEnd = 0;
     this.files = [];
+    this.style = {};
     var self = this;
     this.classList = {
       list: function () { return self.className.split(/\s+/).filter(Boolean); },
@@ -47,7 +48,8 @@ var page = {};
       if (text !== '') { this.appendChild(new Text(String(text))); }
     },
     set innerHTML(html) {
-      this.textContent = html.replace(/<[^>]*>/g, '').replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&');
+      this.textContent = '';
+      parse(html).childNodes.slice().forEach(function (kid) { this.appendChild(kid); }, this);
     },
     get value() { return this.text; },
     set value(text) { this.text = String(text); this.selectionStart = this.selectionEnd = this.text.length; },
@@ -82,6 +84,7 @@ var page = {};
     },
     click: function () { if (!this.disabled) { this.dispatchEvent(new Event('click')); } },
     focus: function () { document.activeElement = this; },
+    reset: function () { this.querySelectorAll('input').forEach(function (input) { input.text = ''; }); },
     select: function () { this.setSelectionRange(0, this.text.length); },
     setSelectionRange: function (start, end) { this.selectionStart = start; this.selectionEnd = end; },
     setRangeText: function (text, start, end) {
@@ -123,6 +126,8 @@ var page = {};
     querySelector: function (selector) { return this.querySelectorAll(selector)[0] || null; }
   };
 
+  Text.prototype.remove = Element.prototype.remove;
+
   window.Event = function (type) { this.type = type; };
 
   function parse(html) {
@@ -137,7 +142,7 @@ var page = {};
             node.setAttribute(name, value === undefined ? '' : value);
           });
           if (!VOID[open]) { at = node; }
-        } else { at.appendChild(new Text(text)); }
+        } else { at.appendChild(new Text(text.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&amp;/g, '&'))); }
         return '';
       });
     return root;
@@ -157,8 +162,16 @@ var page = {};
 
   var frame = new Element('window');
   window.addEventListener = function (type, listener) { frame.addEventListener(type, listener); };
-  window.location = { protocol: 'http:', search: '', origin: host.origin() };
-  window.URLSearchParams = function () { this.has = function () { return false; }; this.get = function () { return null; }; };
+  page.reloaded = false;
+  window.location = { protocol: 'http:', search: host.search(), origin: host.origin(),
+    reload: function () { page.reloaded = true; } };
+  /** What the page is styled as: the tests give the editor a height of its own. */
+  window.getComputedStyle = function () { return { lineHeight: '20px' }; };
+  window.URLSearchParams = function (search) {
+    this.has = function (name) { return search.substring(1).split('&').some(function (part) {
+      return part.split('=')[0] === name;
+    }); };
+  };
   window.navigator = {};
   window.confirm = function () { return true; };
   window.AbortController = function () { this.signal = {}; this.abort = function () { return undefined; }; };
@@ -185,6 +198,7 @@ var page = {};
   var requests = [];
   window.fetch = function (url, options) {
     return new Promise(function (resolve, reject) {
+      page.credentials = (options || {}).credentials;
       requests.push({ url: url, options: options || {}, resolve: resolve, reject: reject });
     });
   };
@@ -216,6 +230,7 @@ var page = {};
   page.runTimers = function () { var due = timers; timers = []; due.forEach(function (timer) { timer.run(); }); };
   page.fire = function (type, key, value) {
     var event = new Event(type);
+    event.persisted = key === 'persisted';
     event.key = key;
     event.newValue = value;
     frame.dispatchEvent(event);

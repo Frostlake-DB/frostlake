@@ -27,16 +27,18 @@ its sessions run as that user. Opened under a host name that is not `http.host`,
 point it at the server and send statements from a page of their own; the same holds behind a proxy or a container's
 published port with a name of its own.
 
-The page can also be opened apart from the server - from a file, or from another site - by adding
-`?server=http://host:port` to its address; the server then has to list that page's origin in
-`http.cors.allowedOrigins`.
+The page a server serves talks to that server only. Its files can also be opened apart from it - from disk, or from
+another site - and then ask for the server's URL (on another site, with `?server` in the page's address); the server has
+to list that page's origin in `http.cors.allowedOrigins`. The URL is always typed: an address in a link is not taken
+over, since the password would go to whoever wrote the link.
 
 ## What it does
 
 **Connect.** The page opens two sessions: one its worksheets run in, and one it browses with, so looking at the
 object tree or the history never moves a worksheet's `LAST_QUERY_ID()` or its transaction, and nor do the page's own
 buttons (*Resume*, *Undrop*). Both are released when
-the page is closed or on *Sign out*. A session the server no longer holds (idle timeout, restart) is reported, with
+the page is closed or on *Sign out*, which also clears the results, the opened objects and the history from the page; the
+worksheets stay in the browser. A session the server no longer holds (idle timeout, restart) is reported, with
 a *Reconnect* that opens new ones.
 
 **Context bar.** Role, warehouse, database and schema of the worksheet session, each a picker that runs the `USE`.
@@ -44,7 +46,8 @@ It follows what worksheets run (`USE`, `ALTER SESSION`, a procedure that moves t
 
 **Objects.** Databases > schemas > tables, views, materialized views, dynamic tables, stages, file formats,
 sequences, streams, tasks, pipes, functions and procedures, loaded level by level with `SHOW ... IN ...`; every
-node reloads on its own, and the filter box narrows the names loaded so far. *Show dropped* lists dropped
+node reloads on its own, and the filter box narrows the names loaded so far to those that hold its text, with what is
+under them. *Show dropped* lists dropped
 databases, schemas and tables (`SHOW ... HISTORY`) with an *Undrop*. Opening an object shows
 
 - what `SHOW` reports about it (owner, comment, times, row count),
@@ -53,7 +56,7 @@ databases, schemas and tables (`SHOW ... HISTORY`) with an *Undrop*. Opening an 
 - a stage's files (`LIST`), a stream's offset state, a pipe's status, and for a task *Resume*, *Suspend* and
   *Execute now*.
 
-The arrow beside a name inserts it, fully qualified, into the worksheet.
+*Reload* reads all of it again. The arrow beside a name inserts it, fully qualified, into the worksheet.
 
 **Worksheets.** Several, as tabs; kept in the browser's local storage, and renamed (double-click the tab),
 duplicated, deleted, imported from and exported to `.sql` files. Windows of one browser share them: each shows what
@@ -81,8 +84,8 @@ NULL is nothing; in the JSON a column name that comes again is numbered (`N_2`).
 whole result, so put a `LIMIT` on a query that answers more than a browser should hold.
 
 **History.** The account's statements, newest first (`QUERY_HISTORY`): text, status, time, duration, rows, user,
-role and warehouse, filtered by status, text, user, time range, or to the worksheet session alone. A statement
-opens with its full text and error, and can be opened in a worksheet, run again, cancelled while it runs
+role and warehouse, filtered by status, text, user, time range, or to the worksheet session alone; the 200 latest that match are listed. A
+statement opens with its full text and error, and can be opened in a worksheet, run again, cancelled while it runs
 (`SYSTEM$CANCEL_QUERY`), or asked for its result again (`RESULT_SCAN`) while the server still holds it. The
 history is the server's in-memory record of its last 10,000 statements and starts empty after a restart.
 
