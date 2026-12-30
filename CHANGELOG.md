@@ -25,6 +25,9 @@ for exactly that reason.
 
 ### Fixed
 
+- **A write that consumes a stream runs on an account that holds a secondary database.** `INSERT … SELECT` from a
+  stream, a `MERGE` or a `CREATE TABLE … AS SELECT` reading one, and `TABLE(GETNEXTVAL(…))` on a sequence, were refused
+  as `… does not exist or not authorized`, naming a schema of the secondary database, though neither was in it.
 - **The Workbench shows, sorts and exports numbers with every digit.** `12345678901234567890` read
   `12345678901234567000` and `1.10` read `1.1`, in the grid, the copies, the CSV and the JSON. An empty text is `""`
   in the CSV, where a NULL is nothing.

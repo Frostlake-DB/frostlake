@@ -318,6 +318,37 @@ public class SecondaryDatabaseReadOnlyTest {
     }
 
     @Test
+    public void aStreamAndASequenceOfAnotherDatabaseMoveBesideIt() {
+        // Neither name is one the secondary database holds, and it holds a schema without any such object.
+        for (final String sql : new String[] {"CREATE TABLE loc.s.src (a INT, b VARCHAR)",
+            "CREATE TABLE loc.s.dst (a INT, b VARCHAR)", "CREATE STREAM loc.s.own ON TABLE loc.s.src",
+            "CREATE SEQUENCE loc.s.nums", "INSERT INTO loc.s.src VALUES (1, 'x')"}) {
+            engine.execute(sql);
+        }
+        assertEngineAnswer("1", engine, "INSERT INTO loc.s.dst SELECT a, b FROM loc.s.own");
+        assertEngineAnswer("0", engine, "SELECT COUNT(*) FROM loc.s.own");
+        engine.execute("INSERT INTO loc.s.src VALUES (1, 'y'), (2, 'z')");
+        assertEngineAnswer("1|1", engine, "MERGE INTO loc.s.dst d USING loc.s.own o ON d.a = o.a"
+            + " WHEN MATCHED THEN UPDATE SET b = o.b WHEN NOT MATCHED THEN INSERT VALUES (o.a, o.b)");
+        assertEngineAnswer("0", engine, "SELECT COUNT(*) FROM loc.s.own");
+        assertEngineAnswer("1|y ;; 2|z", engine, "SELECT a, b FROM loc.s.dst ORDER BY a");
+        engine.execute("INSERT INTO loc.s.src VALUES (3, 'w')");
+        assertEngineAnswer("Table TAKEN successfully created.", engine,
+            "CREATE TABLE loc.s.taken AS SELECT a FROM loc.s.own");
+        assertEngineAnswer("0", engine, "SELECT COUNT(*) FROM loc.s.own");
+        assertEngineAnswer("1", engine, "SELECT * EXCLUDE column1 FROM TABLE(GETNEXTVAL(loc.s.nums))");
+        assertEngineAnswer("2", engine, "SELECT loc.s.nums.NEXTVAL");
+        // One of the same name as the secondary's moves too, and the secondary's still does not.
+        engine.execute("CREATE STREAM loc.s.st ON TABLE loc.s.src");
+        engine.execute("CREATE SEQUENCE loc.s.sq");
+        engine.execute("INSERT INTO loc.s.src VALUES (4, 'v')");
+        assertEngineAnswer("1", engine, "INSERT INTO loc.s.dst SELECT a, b FROM loc.s.st");
+        assertEngineAnswer("1", engine, "SELECT * EXCLUDE column1 FROM TABLE(GETNEXTVAL(loc.s.sq))");
+        assertEngineAnswer(READ_ONLY, engine, "INSERT INTO loc.s.dst SELECT a, b FROM rep.s.st");
+        assertEngineAnswer(READ_ONLY, engine, "SELECT * FROM TABLE(GETNEXTVAL(rep.s.sq))");
+    }
+
+    @Test
     public void aProcedureAndABlockAreRefusedAtTheStatementThatWrites() {
         final String refused = "REFUSED Uncaught exception of type 'STATEMENT_ERROR' on line 1 at position 6 :"
             + " Database 'REP' is read-only";

@@ -174,7 +174,7 @@ final class SecondaryDatabaseWrites {
                 continue;
             }
             for (final Schema schema : database.getAllSchemas()) {
-                if (schema.getStreamExact(stream.getName()) == stream) {
+                if (schema.findStreamExact(stream.getName()) == stream) {
                     throw ReplicationRefusals.readOnly(database.getName());
                 }
             }
@@ -230,7 +230,7 @@ final class SecondaryDatabaseWrites {
                 continue;
             }
             for (final Schema schema : database.getAllSchemas()) {
-                if (schema.getSequenceExact(sequence.getName()) == sequence) {
+                if (schema.findSequenceExact(sequence.getName()) == sequence) {
                     throw ReplicationRefusals.readOnly(database.getName());
                 }
             }

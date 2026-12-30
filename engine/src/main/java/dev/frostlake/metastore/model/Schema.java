@@ -1243,6 +1243,16 @@ public class Schema extends SqlObject {
     }
 
     /**
+     * The stream of EXACTLY this name, or null where the schema holds none.
+     *
+     * @param name the canonical name
+     * @return the stream, or null
+     */
+    public Stream findStreamExact(final String name) {
+        return streams.findExact(name);
+    }
+
+    /**
      * Drops the stream of EXACTLY this name.
      *
      * @param name the canonical name
@@ -1420,6 +1430,16 @@ public class Schema extends SqlObject {
      */
     public Sequence getSequenceExact(final String name) {
         return sequences.getExact(name);
+    }
+
+    /**
+     * The sequence of exactly this canonical name, or null where the schema holds none.
+     *
+     * @param name the canonical name
+     * @return the sequence, or null
+     */
+    public Sequence findSequenceExact(final String name) {
+        return sequences.findExact(name);
     }
 
     /**
