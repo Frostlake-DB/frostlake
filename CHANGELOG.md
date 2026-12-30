@@ -20,6 +20,34 @@ for exactly that reason.
   that keeps a write-ahead log writes those tables to it, not the whole database.
   With `http.authentication=password` the peer's user has to be granted ACCOUNTADMIN. The protocol is Frostlake's own:
   a Snowflake account does not take part ([docs/replication.md](docs/replication.md)).
+- **`GET /api/sessions/{id}` tells where a session stands** - role, warehouse, database, schema and user - without
+  running a statement in it.
+
+### Fixed
+
+- **The Workbench shows, sorts and exports numbers with every digit.** `12345678901234567890` read
+  `12345678901234567000` and `1.10` read `1.1`, in the grid, the copies, the CSV and the JSON. An empty text is `""`
+  in the CSV, where a NULL is nothing.
+- **The Workbench's buttons leave the worksheets' transaction open.** *Resume*, *Suspend*, *Execute now* and *Undrop*
+  ran in the worksheets' session and committed what it had open.
+- **Two windows with the Workbench keep each other's worksheets.** Each window stored its own list over the other's.
+- **The Workbench's *Cancel* belongs to the worksheet that runs**, one at a time, as they share a session: it canceled
+  another worksheet's statement. A run whose connection is lost is reported as failed, not as done.
+
+- **The Workbench's *Run all* keeps a statement whole.** It cut `CREATE PROCEDURE … AS BEGIN … END` and a task's
+  block at every semicolon, ran everything after a block with `BEGIN TRANSACTION` in it as part of the block, and read
+  the slashes of `PUT file:///…` as a comment.
+- **The Workbench leaves `LAST_QUERY_ID()` alone** after a `CALL`, a `USE` or an `EXECUTE`, where it ran a query of its
+  own in the worksheet's session.
+- **Tab in the Workbench's editor indents the selected lines**, and Shift+Tab moves them back; it replaced them with
+  two spaces.
+
+### Security
+
+- **A server that serves the Workbench and listens beyond its own machine takes the page's requests under
+  `localhost`, an IP address or `http.host` only.** It took them under any host name, so a site could point a name of
+  its own at the server and run statements from a visitor's browser. Where the page is opened under another name, list
+  its origin in `http.cors.allowedOrigins`.
 
 ## 0.8.0 — 2026-12-26
 

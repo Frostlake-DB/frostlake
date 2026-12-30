@@ -12,7 +12,8 @@ http.maxConnections=100
 # is never opened to every origin. A request without an Origin - a driver, curl - is not affected.
 # http.cors.allowedOrigins=https://localhost:18443,https://sheets.example.com
 # The Workbench, a browser page served by the server itself at /ui/: object browser, worksheets, query history.
-# Off by default. With it on, requests that page sends from the server's own origin are answered as well.
+# Off by default. With it on, requests that page sends from the server's own origin are answered as well: under
+# localhost, an IP address or http.host. Opened under another host name, list its origin in http.cors.allowedOrigins.
 # http.ui.enabled=true
 # The Snowflake REST APIs under /api/v2: how long a request waits for its operation before it is answered
 # 202 Accepted with a result handle, and how long a handle stays fetchable at /api/v2/results/<handle>.

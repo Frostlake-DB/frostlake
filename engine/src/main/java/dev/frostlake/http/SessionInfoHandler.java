@@ -23,6 +23,7 @@ import dev.frostlake.ConcurrentDatabaseEngine;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import tools.jackson.databind.ObjectMapper;
+import tools.jackson.databind.node.ObjectNode;
 
 import java.io.IOException;
 
@@ -33,6 +34,7 @@ import java.io.IOException;
  * {@code POST /api/sessions/{id}/heartbeat} puts off: the heartbeat a client that sets CLIENT_SESSION_KEEP_ALIVE
  * sends, as the account's drivers do. {@code POST /api/sessions/{id}/cancel} cancels the statement running in the
  * session, which ends with "SQL execution canceled", as a driver's {@code Statement.cancel()} ends it.
+ * {@code GET /api/sessions/{id}} tells where the session stands, running nothing in it.
  */
 final class SessionInfoHandler implements HttpHandler {
 
@@ -67,6 +69,8 @@ final class SessionInfoHandler implements HttpHandler {
                     "{\"activeSessions\":%d}", engine.getActiveSessionCount()));
             } else if ("POST".equals(method) && rest.isEmpty()) {
                 create(exchange);
+            } else if ("GET".equals(method) && rest.length() > 1 && rest.indexOf('/', 1) < 0) {
+                describe(exchange, rest.substring(1));
             } else if ("DELETE".equals(method) && rest.length() > 1 && rest.indexOf('/', 1) < 0) {
                 release(exchange, rest.substring(1));
             } else if ("POST".equals(method) && isAction(rest, HEARTBEAT)) {
@@ -129,6 +133,29 @@ final class SessionInfoHandler implements HttpHandler {
         created.setNewSession(true);
         created.reportNamespace(session, engine.sessionUser(session));
         HttpResponses.send(exchange, 200, MAPPER.writeValueAsString(created));
+    }
+
+    /**
+     * Where the session stands: its role, warehouse, database and schema, and its user. No statement runs, so the
+     * session's LAST_QUERY_ID() and its history are left as they are, and nothing waits for the engine.
+     */
+    private void describe(final HttpExchange exchange, final String sessionId) throws IOException {
+        final SessionContext session = engine.findSession(sessionId);
+        if (session == null) {
+            HttpResponses.send(exchange, 404, MAPPER.writeValueAsString(
+                SqlResponse.error(null, HttpResponses.unknownSession(sessionId))));
+            return;
+        }
+        final ObjectNode answer = MAPPER.createObjectNode();
+        answer.put("success", true);
+        answer.put("sessionId", sessionId);
+        answer.put("role", engine.sessionRole(session));
+        answer.put("warehouse", engine.sessionWarehouse(session));
+        final ObjectNode namespace = answer.putObject("namespace");
+        namespace.put("database", session.getCurrentDatabase());
+        namespace.put("schema", session.getCurrentSchema());
+        namespace.put("user", engine.sessionUser(session));
+        HttpResponses.send(exchange, 200, MAPPER.writeValueAsString(answer));
     }
 
     private void release(final HttpExchange exchange, final String sessionId) throws IOException {

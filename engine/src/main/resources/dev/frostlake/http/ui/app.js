@@ -2,7 +2,10 @@
 (function () {
   'use strict';
 
-  var STORE = 'frostlake.workbench.v1';
+  /** Each worksheet is stored under a key of its own, so that a window writes only the ones it changed. */
+  var STORE = 'frostlake.workbench.sheet.';
+  var ACTIVE = 'frostlake.workbench.active';
+  var FORMER_STORE = 'frostlake.workbench.v1';
   var RENDER_STEP = 500;
   var el = function (id) { return document.getElementById(id); };
 
@@ -54,6 +57,123 @@
   function qualified(parts) { return parts.map(quoteIdent).join('.'); }
   function literal(text) { return "'" + String(text).replace(/\\/g, '\\\\').replace(/'/g, "''") + "'"; }
 
+  /* ---------- JSON whose numbers keep their digits ---------- */
+
+  /** Where the string that opens at a quote ends: the position after its closing quote. */
+  function stringEnd(text, from) {
+    var end = from + 1;
+    for (;;) {
+      end = text.indexOf('"', end);
+      if (end < 0) { return text.length; }
+      var back = end - 1;
+      while (text[back] === '\\') { back--; }
+      if ((end - back) % 2 === 1) { return end + 1; }
+      end++;
+    }
+  }
+
+  /**
+   * Reads JSON as JSON.parse does, but for a number a JavaScript number does not print as it was written - more
+   * digits than it holds, the zeros of 1.10 - which is read as its text.
+   */
+  function readJson(text) {
+    var out = [];
+    var kept = 0;
+    var i = 0;
+    while (i < text.length) {
+      var code = text.charCodeAt(i);
+      if (code === 34) {
+        i = stringEnd(text, i);
+      } else if (code === 45 || (code >= 48 && code <= 57)) {
+        var end = i + 1;
+        while (end < text.length && /[0-9.eE+-]/.test(text[end])) { end++; }
+        var written = text.substring(i, end);
+        if (String(Number(written)) !== written) {
+          out.push(text.substring(kept, i), '"', written, '"');
+          kept = end;
+        }
+        i = end;
+      } else {
+        i++;
+      }
+    }
+    out.push(text.substring(kept));
+    return JSON.parse(out.join(''));
+  }
+
+  /** An answer's body: exact in its NUMBER columns, while a FLOAT is the double it is. */
+  function readAnswer(text) {
+    var body = readJson(text);
+    ((body && body.resultSets) || []).forEach(function (set) {
+      (set.columns || []).forEach(function (column, at) {
+        if (!FLOATING[column.dataType]) { return; }
+        (set.rows || []).forEach(function (row) {
+          if (typeof row[at] === 'string' && PLAIN_NUMBER.test(row[at])) { row[at] = Number(row[at]); }
+        });
+      });
+    });
+    return body;
+  }
+
+  var FLOATING = { FLOAT: 1, DOUBLE: 1, REAL: 1 };
+  var PLAIN_NUMBER = /^-?\d+(\.\d+)?([eE][+-]?\d+)?$/;
+
+  /** The order of two numbers, each a number or its text, by every digit. */
+  function compareNumbers(a, b) {
+    var x = Number(a);
+    var y = Number(b);
+    if (x !== x || y !== y) { return x !== x ? (y !== y ? 0 : 1) : -1; }
+    if (x !== y) { return x < y ? -1 : 1; }
+    var left = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(a));
+    var right = /^(-?)(\d+)(?:\.(\d+))?$/.exec(String(b));
+    if (!left || !right) { return 0; }
+    var scale = Math.max((left[3] || '').length, (right[3] || '').length);
+    var whole = [left, right].map(function (parts) {
+      var digits = BigInt(parts[2] + (parts[3] || '').padEnd(scale, '0'));
+      return parts[1] ? -digits : digits;
+    });
+    return whole[0] < whole[1] ? -1 : whole[0] > whole[1] ? 1 : 0;
+  }
+
+  /** Lays JSON text out over lines, every value as it is written; what is no object and no array stays as it is. */
+  function pretty(value) {
+    if (typeof value !== 'string') { return JSON.stringify(value, null, 2); }
+    var parsed;
+    try { parsed = JSON.parse(value); } catch (e) { return value; }
+    if (parsed === null || typeof parsed !== 'object') { return value; }
+    var out = '';
+    var depth = 0;
+    var i = 0;
+    function line() { return '\n' + '  '.repeat(depth); }
+    while (i < value.length) {
+      var c = value[i];
+      if (c === '"') {
+        var end = stringEnd(value, i);
+        out += value.substring(i, end);
+        i = end;
+        continue;
+      }
+      if (c === '{' || c === '[') {
+        var next = i + 1;
+        while (/\s/.test(value[next])) { next++; }
+        if (value[next] === '}' || value[next] === ']') {
+          out += c + value[next];
+          i = next + 1;
+          continue;
+        }
+        depth++;
+        out += c + line();
+      } else if (c === '}' || c === ']') {
+        depth--;
+        out += line() + c;
+      } else if (c === ',') { out += c + line(); }
+      else if (c === ':') { out += ': '; }
+      else if (!/\s/.test(c)) { out += c; }
+      i++;
+    }
+    return out;
+  }
+
   /* ---------- the server ---------- */
 
   var conn = { base: '', auth: null, user: null, work: null, meta: null, workNumber: null, lost: false };
@@ -93,7 +213,7 @@
     }).then(function (answer) {
       return answer.text().then(function (text) {
         var body = null;
-        try { body = JSON.parse(text); } catch (e) { body = null; }
+        try { body = readAnswer(text); } catch (e) { body = null; }
         if (answer.status === 404) { sessionLost(); throw { lost: true, message: 'The session is gone.' }; }
         if (!body) { throw { message: 'HTTP ' + answer.status + (text ? ': ' + text.substring(0, 300) : '') }; }
         if (body.error && body.success === undefined) { throw { message: body.error }; }
@@ -231,13 +351,29 @@
 
   /** Reads where the worksheet session stands; `whole` also reloads what the pickers offer. */
   function refreshContext(whole) {
-    return run(conn.work, 'SELECT CURRENT_ROLE(), CURRENT_WAREHOUSE(), CURRENT_DATABASE(), CURRENT_SCHEMA()')
-      .then(function (body) {
-        var row = body.success && body.resultSets[0] ? body.resultSets[0].rows[0] : [null, null, null, null];
-        var moved = context.role !== row[0] || context.database !== row[2];
-        context.role = row[0]; context.warehouse = row[1]; context.database = row[2]; context.schema = row[3];
-        return alignBrowsing().then(function () { return whole || moved ? loadPickers() : showContext(); });
-      }).catch(function () { /* a lost session is reported by run */ });
+    return standing().then(function (now) {
+      var moved = whole || context.role !== now.role || context.database !== now.database;
+      context = now;
+      return moved ? alignBrowsing().then(loadPickers) : showContext();
+    }).catch(function () { /* a lost session is reported by the next statement */ });
+  }
+
+  /** Where the worksheet session stands, asked of the server without a statement, which LAST_QUERY_ID() would name. */
+  function standing() {
+    return request('GET', '/api/sessions/' + encodeURIComponent(conn.work)).then(function (answer) {
+      var body = answer.body;
+      if (answer.status === 200 && body && body.namespace) {
+        return { role: body.role, warehouse: body.warehouse, database: body.namespace.database,
+          schema: body.namespace.schema };
+      }
+      if (answer.status !== 405) { throw { message: 'HTTP ' + answer.status }; }
+      // A server of an earlier version tells it to a statement only.
+      return run(conn.work, 'SELECT CURRENT_ROLE(), CURRENT_WAREHOUSE(), CURRENT_DATABASE(), CURRENT_SCHEMA()')
+        .then(function (told) {
+          var row = told.success && told.resultSets[0] ? told.resultSets[0].rows[0] : [null, null, null, null];
+          return { role: row[0], warehouse: row[1], database: row[2], schema: row[3] };
+        });
+    });
   }
 
   /** The browsing session follows the worksheet session's role, so the tree shows what the worksheets reach. */
@@ -265,10 +401,12 @@
   }
 
   function showContext() {
+    // The session keeps a database its role does not see, or one dropped since; to a statement it has none.
+    var seen = offered.databases.indexOf(context.database) >= 0;
     fillSelect(el('ctx-role'), offered.roles, context.role);
     fillSelect(el('ctx-warehouse'), offered.warehouses, context.warehouse);
-    fillSelect(el('ctx-database'), offered.databases, context.database);
-    fillSelect(el('ctx-schema'), offered.schemas, context.schema);
+    fillSelect(el('ctx-database'), offered.databases, seen ? context.database : null);
+    fillSelect(el('ctx-schema'), offered.schemas, seen ? context.schema : null);
   }
 
   function pick(kind, select) {
@@ -456,7 +594,8 @@
   }
 
   function undrop(kind, path, then) {
-    run(conn.work, 'UNDROP ' + kind + ' ' + path).then(function (body) {
+    // In the browsing session: a DDL statement would commit what the worksheets have open.
+    run(conn.meta, 'UNDROP ' + kind + ' ' + path).then(function (body) {
       toast(body.success ? 'Restored ' + path : (body.errorMessage || 'UNDROP failed'));
       then();
     }).catch(function (failure) { toast(failure.message); });
@@ -486,6 +625,13 @@
 
   var tabs = [];
   var active = null;
+  /** The worksheet that runs: they share one session, which runs one statement at a time and is canceled whole. */
+  var busy = null;
+
+  function setBusy(tab) {
+    busy = tab;
+    tabs.forEach(function (other) { if (other.sheet) { other.ready(); } });
+  }
   var strip = el('tab-strip');
   var panes = el('panes');
 
@@ -504,6 +650,7 @@
     tab.pane.hidden = true;
     panes.appendChild(tab.pane);
     tabs.push(tab);
+    if (tab.sheet) { tab.ready(); }
     showTab(tab);
     return tab;
   }
@@ -515,48 +662,116 @@
       other.pane.hidden = other !== tab;
     });
     if (tab.shown) { tab.shown(); }
-    saveSheets();
+    noteActive();
   }
 
   function closeTab(tab) {
+    if (busy === tab) { toast('The worksheet is running: cancel it first'); return; }
     if (tab.sheet && tab.sheet.text.trim() && !window.confirm('Delete the worksheet "' + tab.sheet.name + '"?')) { return; }
+    if (tab.sheet) {
+      clearTimeout(tab.saving);
+      tab.saving = null;
+      try { localStorage.removeItem(STORE + tab.sheet.id); } catch (e) { /* storage is off */ }
+    }
+    dropTab(tab);
+  }
+
+  function dropTab(tab) {
     var at = tabs.indexOf(tab);
     tabs.splice(at, 1);
     tab.button.remove();
     tab.pane.remove();
     if (!tabs.some(function (other) { return other.sheet; })) { newSheet(); }
     else if (active === tab) { showTab(tabs[Math.max(0, at - 1)]); }
-    saveSheets();
   }
 
   /* ---------- worksheets: storage ---------- */
 
-  function saveSheets() {
-    var sheets = tabs.filter(function (tab) { return tab.sheet; }).map(function (tab) { return tab.sheet; });
-    try {
-      localStorage.setItem(STORE, JSON.stringify({ sheets: sheets, active: active && active.sheet ? active.sheet.id : null }));
-    } catch (e) { /* storage is full or off: the sheets live for this visit */ }
+  /** Stores a worksheet as it stands; `soon` waits for a pause in the typing. */
+  function saveSheet(tab, soon) {
+    clearTimeout(tab.saving);
+    tab.saving = null;
+    if (soon) {
+      tab.saving = setTimeout(function () { saveSheet(tab, false); }, 400);
+      return;
+    }
+    try { localStorage.setItem(STORE + tab.sheet.id, JSON.stringify(tab.sheet)); return true; }
+    catch (e) { return false; /* storage is full or off: the sheet lives for this visit */ }
   }
 
-  function storedSheets() {
-    try { return JSON.parse(localStorage.getItem(STORE)) || {}; } catch (e) { return {}; }
+  /** Stores what a pause in the typing has not stored yet: the page is going away. */
+  function savePending() {
+    tabs.forEach(function (tab) { if (tab.saving) { saveSheet(tab, false); } });
   }
+  window.addEventListener('pagehide', savePending);
+
+  function readSheet(text) {
+    try {
+      var sheet = JSON.parse(text);
+      return sheet && typeof sheet.id === 'string' && typeof sheet.text === 'string' ? sheet : null;
+    } catch (e) { return null; }
+  }
+
+  /** The stored worksheets, oldest first, with the ones a former version kept together under one key. */
+  function storedSheets() {
+    var sheets = [];
+    try {
+      var former = localStorage.getItem(FORMER_STORE);
+      if (former) {
+        var moved = true;
+        (JSON.parse(former).sheets || []).forEach(function (sheet, at) {
+          sheet.made = at;
+          if (localStorage.getItem(STORE + sheet.id) === null) { moved = saveSheet({ sheet: sheet }, false) && moved; }
+        });
+        if (moved) { localStorage.removeItem(FORMER_STORE); }
+      }
+    } catch (e) { /* unreadable: left where it is */ }
+    try {
+      for (var i = 0; i < localStorage.length; i++) {
+        var key = localStorage.key(i);
+        var sheet = key.indexOf(STORE) === 0 ? readSheet(localStorage.getItem(key)) : null;
+        if (sheet) { sheets.push(sheet); }
+      }
+    } catch (e) { /* storage is off */ }
+    return sheets.sort(function (a, b) { return (a.made || 0) - (b.made || 0); });
+  }
+
+  /** Which worksheet the window shows is the window's own. */
+  function noteActive() {
+    try { if (active && active.sheet) { sessionStorage.setItem(ACTIVE, active.sheet.id); } } catch (e) { /* off */ }
+  }
+
+  /** Another window stored or deleted a worksheet this one shows too. */
+  window.addEventListener('storage', function (event) {
+    if (!event.key || event.key.indexOf(STORE) !== 0) { return; }
+    var id = event.key.substring(STORE.length);
+    var tab = tabs.filter(function (other) { return other.sheet && other.sheet.id === id; })[0];
+    // What is being typed here, or runs here, is not taken away: it is stored again by the next change.
+    if (!tab || tab.saving || busy === tab) { return; }
+    if (event.newValue === null) {
+      if (tab !== active) { dropTab(tab); }
+      return;
+    }
+    var sheet = readSheet(event.newValue);
+    if (sheet) { tab.take(sheet); }
+  });
 
   function newSheet(text, name) {
     var taken = tabs.filter(function (tab) { return tab.sheet; }).map(function (tab) { return tab.sheet.name; });
     var number = 1;
     while (!name && taken.indexOf('Worksheet ' + number) >= 0) { number++; }
-    return addTab(sheetTab({ id: 's' + Date.now() + Math.floor(Math.random() * 1000),
+    var tab = addTab(sheetTab({ id: 's' + Date.now() + Math.floor(Math.random() * 1000000), made: Date.now(),
       name: name || 'Worksheet ' + number, text: text || '' }));
+    saveSheet(tab, false);
+    return tab;
   }
 
   function renameSheet(tab) {
     var name = window.prompt('Worksheet name', tab.sheet.name);
     if (name && name.trim()) {
       tab.sheet.name = name.trim();
-      tab.label.textContent = tab.sheet.name;
-      tab.button.title = tab.sheet.name;
-      saveSheets();
+      tab.named();
+      saveSheet(tab, false);
     }
   }
 
@@ -591,6 +806,8 @@
     + 'WAREHOUSE WHEN WHERE WHILE WINDOW WITH WITHIN').split(' ');
   var KEYWORD_SET = {};
   KEYWORDS.forEach(function (word) { KEYWORD_SET[word] = true; });
+
+  var LOCATION = /^(file|s3|azure|gcs|https?)$/i;
 
   /** Splits SQL text into tokens: {type, text, start}; types are ws, com, str, quoted, num, word, semi, sym. */
   function tokens(text) {
@@ -637,7 +854,12 @@
       } else if (/[A-Za-z_$]/.test(c)) {
         end = i + 1;
         while (end < n && /[A-Za-z0-9_$]/.test(text[end])) { end++; }
-        push('word', end);
+        // A location written without quotes, file:///tmp/a.csv, whose slashes start no comment.
+        if (text.substr(end, 3) === '://' && LOCATION.test(text.substring(i, end))) {
+          end += 3;
+          while (end < n && /[^ \t\r\n',;)]/.test(text[end])) { end++; }
+          push('str', end);
+        } else { push('word', end); }
       } else if (c === ';') {
         push('semi', i + 1);
       } else {
@@ -673,41 +895,84 @@
     return html + '\n';
   }
 
+  function words(list) {
+    var set = Object.create(null);
+    list.split(' ').forEach(function (word) { set[word] = true; });
+    return set;
+  }
+
+  /** The words a statement starts after, so that a BEGIN there opens a block. */
+  var STATEMENT_BEFORE = words('BEGIN THEN ELSE DO LOOP REPEAT');
+  /** What never follows a block's BEGIN: it is a transaction's, or a column or an alias of that name. */
+  var NO_BLOCK_AFTER = words('TRANSACTION WORK NAME FROM ELSE WHEN THEN AND OR IS IN AS');
+  /** The words an END closes a branch or a loop with, neither a block nor a CASE. */
+  var CLOSED_BY_WORD = words('IF LOOP FOR WHILE REPEAT');
+  /** What an END follows where it is a column or an alias of that name. */
+  var NAME_AFTER = words('SELECT DISTINCT AS BY ON WHERE AND OR NOT');
+
   /**
-   * Where each statement of a text begins and ends. A semicolon ends a statement outside quotes and comments;
-   * inside a scripting block (DECLARE or BEGIN ... END) it does not.
+   * Where each statement of a text begins and ends. A semicolon ends a statement outside quotes and comments; inside
+   * a scripting block - DECLARE or BEGIN ... END, as a statement of its own or as the body a CREATE gives - it does
+   * not. A block opens and closes where the server's own reader has it: BEGIN, CASE and END are names too.
    */
   function statements(text) {
     var list = tokens(text).filter(function (token) { return token.type !== 'ws' && token.type !== 'com'; });
     var out = [];
     var first = null;
-    var depth = 0;
-    var block = false;
+    var opener = null;
+    var open = [];
     var declaring = false;
+    var parens = 0;
+    var selected = false;
+    function wordAt(at) {
+      var token = list[at];
+      if (!token || token.type !== 'word') { return null; }
+      var before = list[at - 1];
+      // After a dot or a colon every word is a name: t.end, v:end.
+      return before && (before.text === '.' || before.text === ':') ? null : token.text.toUpperCase();
+    }
+    /** Whether the token before starts a statement's place: the text's own, a block's, or a CREATE's body. */
+    function startsHere(at) {
+      if (list[at] === first) { return true; }
+      var before = wordAt(at - 1);
+      if (open.length || declaring) {
+        return list[at - 1].type === 'semi' || STATEMENT_BEFORE[before] === true || list[at - 1].text === '(';
+      }
+      return (before === 'AS' || before === 'THEN') && parens === 0 && !selected
+        && (opener === 'CREATE' || opener === 'ALTER' || opener === 'WITH');
+    }
+    function opensBlock(at) {
+      var next = list[at + 1];
+      return next !== undefined && next.type !== 'semi' && (next.type !== 'sym' || next.text === '(')
+        && NO_BLOCK_AFTER[wordAt(at + 1)] !== true && startsHere(at);
+    }
+    function closes(at) {
+      var before = list[at - 1];
+      if (open[open.length - 1] === 'CASE') { return NAME_AFTER[wordAt(at - 1)] !== true && before.text !== '('; }
+      return (before.type !== 'sym' || before.text === ')') && NAME_AFTER[wordAt(at - 1)] !== true;
+    }
     for (var i = 0; i < list.length; i++) {
       var token = list[i];
-      var word = token.type === 'word' ? token.text.toUpperCase() : null;
-      var next = list[i + 1];
-      var nextWord = next && next.type === 'word' ? next.text.toUpperCase() : null;
+      var word = wordAt(i);
       if (first === null) {
         if (token.type === 'semi') { continue; }
         first = token;
-        depth = 0;
-        declaring = word === 'DECLARE';
-        block = declaring || (word === 'BEGIN' && !(next && next.type === 'semi')
-          && ['TRANSACTION', 'WORK', 'NAME'].indexOf(nextWord) < 0 && next !== undefined);
-        if (block && word === 'BEGIN') { depth = 1; }
-        continue;
+        opener = word;
+        open = [];
+        declaring = false;
+        parens = 0;
+        selected = false;
       }
-      if (block) {
-        if (word === 'BEGIN') { depth++; declaring = false; }
-        else if (word === 'CASE') { depth++; }
-        else if (word === 'END') {
-          if (['IF', 'LOOP', 'FOR', 'WHILE', 'REPEAT'].indexOf(nextWord) < 0) { depth--; }
-          if (nextWord === 'CASE') { i++; }
-        }
+      if (token.text === '(') { parens++; }
+      else if (token.text === ')') { parens--; }
+      else if (word === 'SELECT' && parens === 0) { selected = true; }
+      else if (word === 'DECLARE' && !open.length && startsHere(i)) { declaring = true; }
+      else if (word === 'BEGIN' && opensBlock(i)) { open.push('BEGIN'); declaring = false; }
+      else if (word === 'CASE' && (open.length || declaring)) { open.push('CASE'); }
+      else if (word === 'END' && open.length && CLOSED_BY_WORD[wordAt(i + 1)] !== true && closes(i)) {
+        if (open.pop() === 'CASE' && wordAt(i + 1) === 'CASE') { i++; }
       }
-      if (token.type === 'semi' && (!block || (depth <= 0 && !declaring))) {
+      if (token.type === 'semi' && !open.length && !declaring) {
         out.push({ start: first.start, end: token.start });
         first = null;
       }
@@ -744,14 +1009,6 @@
     return String(value);
   }
 
-  function pretty(value) {
-    var parsed = value;
-    if (typeof value === 'string') {
-      try { parsed = JSON.parse(value); } catch (e) { return value; }
-    }
-    return JSON.stringify(parsed, null, 2);
-  }
-
   function showCell(title, value) {
     el('cell-view-title').textContent = title;
     el('cell-view-body').textContent = pretty(value);
@@ -761,14 +1018,37 @@
   el('cell-view-copy').addEventListener('click', function () { copyText(el('cell-view-body').textContent); });
 
   function csvOf(columns, rows) {
+    // An empty text is quoted: nothing between two commas is a NULL.
     function field(value) {
       if (value === null || value === undefined) { return ''; }
+      if (value === '') { return '""'; }
       var text = typeof value === 'object' ? JSON.stringify(value) : String(value);
       return /[",\r\n]/.test(text) ? '"' + text.replace(/"/g, '""') + '"' : text;
     }
     var lines = [columns.map(function (column) { return field(column.name); }).join(',')];
     rows.forEach(function (row) { lines.push(row.map(field).join(',')); });
     return lines.join('\r\n') + '\r\n';
+  }
+
+  /** The rows as a JSON array of objects: a number with its digits, and a name that comes again numbered. */
+  function jsonOf(columns, rows) {
+    var taken = Object.create(null);
+    columns.forEach(function (column) { taken[column.name] = true; });
+    var used = Object.create(null);
+    var keys = columns.map(function (column) {
+      var name = column.name;
+      var number = 2;
+      while (used[name] || (name !== column.name && taken[name])) { name = column.name + '_' + number++; }
+      used[name] = true;
+      return JSON.stringify(name);
+    });
+    return '[' + rows.map(function (row) {
+      return '\n  {' + keys.map(function (key, at) {
+        var value = row[at] === undefined ? null : row[at];
+        var exact = NUMERIC[columns[at].dataType] && typeof value === 'string' && PLAIN_NUMBER.test(value);
+        return '\n    ' + key + ': ' + (exact ? value : JSON.stringify(value));
+      }).join(',') + '\n  }';
+    }).join(',') + (rows.length ? '\n' : '') + ']\n';
   }
 
   function download(name, type, text) {
@@ -815,7 +1095,7 @@
           var x = a[at]; var y = b[at];
           if (x === null || x === undefined) { return y === null || y === undefined ? 0 : 1; }
           if (y === null || y === undefined) { return -1; }
-          var result = numeric ? Number(x) - Number(y) : cellText(x).localeCompare(cellText(y));
+          var result = numeric ? compareNumbers(x, y) : cellText(x).localeCompare(cellText(y));
           return order.down ? -result : result;
         });
       }
@@ -873,12 +1153,7 @@
         download((name || 'result') + '.csv', 'text/csv', csvOf(columns, rows()));
       } }), ' ',
       h('button', { type: 'button', class: 'quiet', text: 'JSON', onclick: function () {
-        var keys = columns.map(function (column) { return column.name; });
-        download((name || 'result') + '.json', 'application/json', JSON.stringify(rows().map(function (row) {
-          var item = {};
-          keys.forEach(function (key, at) { item[key] = row[at]; });
-          return item;
-        }), null, 2));
+        download((name || 'result') + '.json', 'application/json', jsonOf(columns, rows()));
       } })
     ]);
     draw();
@@ -943,8 +1218,7 @@
       sheet.text = area.value;
       badAt = null;
       repaint();
-      clearTimeout(tab.saving);
-      tab.saving = setTimeout(saveSheets, 400);
+      saveSheet(tab, true);
     });
 
     function replaceRange(start, end, text, selectStart, selectEnd) {
@@ -955,6 +1229,26 @@
         area.dispatchEvent(new Event('input'));
       }
       if (selectStart !== undefined) { area.setSelectionRange(selectStart, selectEnd); }
+    }
+
+    /** Moves the lines the selection touches one step right, or left as far as they are indented. */
+    function shiftLines(left) {
+      var value = area.value;
+      var start = area.selectionStart;
+      var end = area.selectionEnd;
+      var from = value.lastIndexOf('\n', start - 1) + 1;
+      var to = value.indexOf('\n', Math.max(end - 1, start));
+      if (to < 0) { to = value.length; }
+      var before = value.substring(from, to);
+      var first = null;
+      var after = before.split('\n').map(function (line) {
+        var moved = left ? line.replace(/^( {1,2}|\t)/, '') : line ? '  ' + line : line;
+        if (first === null) { first = moved.length - line.length; }
+        return moved;
+      }).join('\n');
+      if (after === before) { return; }
+      var caret = Math.max(from, start + first);
+      replaceRange(from, to, after, caret, start === end ? caret : Math.max(caret, end + after.length - before.length));
     }
 
     function toggleComment() {
@@ -1006,12 +1300,16 @@
         findBox.select();
       } else if (event.key === 'Tab' && !mod) {
         event.preventDefault();
-        replaceRange(area.selectionStart, area.selectionEnd, '  ');
+        if (event.shiftKey || area.selectionStart !== area.selectionEnd) { shiftLines(event.shiftKey); }
+        else { replaceRange(area.selectionStart, area.selectionEnd, '  '); }
       }
     });
 
     function execute(whole) {
-      if (running) { return; }
+      if (busy) {
+        toast(busy === tab ? 'The worksheet is running' : '"' + busy.sheet.name + '" is still running');
+        return;
+      }
       var text = area.value;
       var from = 0;
       var sql;
@@ -1035,19 +1333,22 @@
       badAt = null;
       repaint();
       running = { abort: new AbortController(), stopped: false };
-      runButton.disabled = true; runAll.disabled = true; cancel.disabled = false;
-      tab.dot.hidden = false;
+      setBusy(tab);
       var began = Date.now();
       var views = [];
       var onServer = 0;
+      var answered = 0;
+      var asking = null;
       // Each statement is its own request, in order, and the first failure ends the run: a scripting block is
       // sent whole, and what ran before a failure keeps its result.
       function step(at) {
         if (at >= parts.length || running.stopped) { return Promise.resolve(); }
         var part = parts[at];
+        asking = part;
         state.textContent = 'Running ' + (at + 1) + ' of ' + parts.length + '\u2026';
         var started = Date.now();
         return run(conn.work, part.text, running.abort.signal).then(function (body) {
+          answered++;
           onServer += body.executionTimeMs || 0;
           (body.resultSets || []).forEach(function (set) {
             views.push({ title: 'Result ' + (views.length + 1), set: set, sql: part.text.trim(),
@@ -1065,35 +1366,32 @@
           return step(at + 1);
         });
       }
-      step(0).then(function () {
-        showViews(views, Date.now() - began, onServer, parts.length);
-      }).catch(function (failure) {
-        if (views.length) { showViews(views, Date.now() - began, onServer, parts.length); }
-        else { showFailure(failure.name === 'AbortError' ? 'The request was dropped.' : failure.message); }
+      step(0).catch(function (failure) {
+        // Where no answer came, what the statement did is not known; the ones after it were not sent.
+        var message = failure.name === 'AbortError' ? 'The request was dropped before the server answered.'
+          : failure instanceof TypeError ? 'The connection to the server was lost before it answered.' : failure.message;
+        views.push({ title: 'Error', bad: true, unanswered: true, sql: asking.text.trim(),
+          error: (message || 'The request failed.')
+          + (failure.message && failure.message !== message ? '\n\n' + failure.message : '')
+          + (failure.lost ? '' : '\n\nThe statement may have run.') });
       }).then(function () {
+        showViews(views, Date.now() - began, onServer, parts.length, answered);
         running = null;
-        runButton.disabled = false; runAll.disabled = false; cancel.disabled = true;
-        tab.dot.hidden = true;
+        setBusy(null);
         afterRun(sql);
       });
     }
 
     cancel.addEventListener('click', function () {
+      if (!running) { return; }
       state.textContent = 'Canceling…';
-      if (running) { running.stopped = true; }
+      running.stopped = true;
       request('POST', '/api/sessions/' + encodeURIComponent(conn.work) + '/cancel', {}).catch(function () {
         if (running) { running.abort.abort(); }
       });
     });
     runButton.addEventListener('click', function () { execute(false); area.focus(); });
     runAll.addEventListener('click', function () { execute(true); area.focus(); });
-
-    function showFailure(message) {
-      state.textContent = 'Failed';
-      resTabs.textContent = '';
-      resBody.textContent = '';
-      resBody.appendChild(h('div', { class: 'res-error', text: message || 'The request failed.' }));
-    }
 
     /** Where a failure's "line L at position P" points in the worksheet, when the statement that failed is known. */
     function failurePlace(message, part) {
@@ -1107,12 +1405,13 @@
       return part.start + offset + Number(found[2]);
     }
 
-    function showViews(views, elapsed, onServer, asked) {
+    function showViews(views, elapsed, onServer, asked, answered) {
+      tab.views = views;
       resTabs.textContent = '';
       resBody.textContent = '';
       var failed = views.some(function (view) { return view.bad; });
       var results = views.length - (failed ? 1 : 0);
-      state.textContent = (failed ? 'Failed' : running && running.stopped ? 'Canceled' : 'Done') + ' \u2014 '
+      state.textContent = (failed ? 'Failed' : answered < asked ? 'Canceled' : 'Done') + ' \u2014 '
         + (results === 1 ? '1 result' : results + ' results') + (asked > 1 ? ' of ' + asked + ' statements' : '') + ', '
         + onServer + ' ms on the server, ' + elapsed + ' ms in all';
       if (!views.length) {
@@ -1144,7 +1443,6 @@
         resBody.appendChild(view.grid.node);
         resBody.appendChild(view.grid.more);
       }
-      tab.views = views;
       pickView(views[views.length - 1].bad ? views[views.length - 1] : views[0]);
     }
 
@@ -1152,7 +1450,8 @@
     function afterRun(sql) {
       if (conn.lost) { return; }
       var views = (tab.views || []).filter(function (view) { return !view.bad; });
-      var ids = !views.length || conn.workNumber === null ? Promise.resolve() : ask(
+      var unanswered = (tab.views || []).some(function (view) { return view.unanswered; });
+      var ids = !views.length || unanswered || conn.workNumber === null ? Promise.resolve() : ask(
         'SELECT QUERY_ID FROM TABLE(SNOWFLAKE.INFORMATION_SCHEMA.QUERY_HISTORY_BY_SESSION(SESSION_ID => '
         + conn.workNumber + ', RESULT_LIMIT => ' + Math.min(1000, (tab.views || []).length + 5) + '))').then(function (rows) {
         // Newest first; a failed statement has a row too, and no result.
@@ -1175,7 +1474,32 @@
     var tab = { title: sheet.name, sheet: sheet, pane: pane,
       shown: function () { repaint(); area.focus(); },
       insert: function (text) { replaceRange(area.selectionStart, area.selectionEnd, text); },
-      runText: function (sql) { area.value = sql; sheet.text = sql; repaint(); execute(true); } };
+      runText: function (sql) {
+        area.value = sql;
+        sheet.text = sql;
+        saveSheet(tab, false);
+        repaint();
+        execute(true);
+      },
+      named: function () { tab.label.textContent = sheet.name; tab.button.title = sheet.name; },
+      /** Shows the worksheet as another window stored it. */
+      take: function (other) {
+        sheet.name = other.name;
+        tab.named();
+        if (sheet.text !== other.text) {
+          sheet.text = other.text;
+          area.value = other.text;
+          badAt = null;
+          repaint();
+        }
+      },
+      ready: function () {
+        var free = busy === null;
+        runButton.disabled = !free;
+        runAll.disabled = !free;
+        cancel.disabled = busy !== tab;
+        tab.dot.hidden = busy !== tab;
+      } };
     repaint();
     return tab;
   }
@@ -1239,9 +1563,10 @@
     var refresh = function () { fill(); };
     acts.appendChild(h('button', { type: 'button', class: 'quiet', text: 'Reload', onclick: function () { refresh(); } }));
 
+    /** Runs a statement in the browsing session: a DDL statement would commit what the worksheets have open. */
     function act(sql) {
       return function () {
-        run(conn.work, sql).then(function (body) {
+        run(conn.meta, sql).then(function (body) {
           toast(body.success ? 'Done' : (body.errorMessage || 'Failed'));
           fill();
         }).catch(function (failure) { toast(failure.message); });
@@ -1429,13 +1754,15 @@
   /* ---------- start ---------- */
 
   var stored = storedSheets();
-  (stored.sheets && stored.sheets.length ? stored.sheets : [null]).forEach(function (sheet) {
-    if (sheet) { addTab(sheetTab(sheet)); } else { newSheet('SELECT CURRENT_VERSION();'); }
-  });
-  var wanted = tabs.filter(function (tab) { return tab.sheet && tab.sheet.id === stored.active; })[0];
+  var shownLast = null;
+  try { shownLast = sessionStorage.getItem(ACTIVE); } catch (e) { /* storage is off */ }
+  stored.forEach(function (sheet) { addTab(sheetTab(sheet)); });
+  if (!stored.length) { newSheet('SELECT CURRENT_VERSION();'); }
+  var wanted = tabs.filter(function (tab) { return tab.sheet && tab.sheet.id === shownLast; })[0];
   if (wanted) { showTab(wanted); }
 
-  window.frostlakeWorkbench = { statements: statements, tokens: tokens, csvOf: csvOf };
+  window.frostlakeWorkbench = { statements: statements, tokens: tokens, csvOf: csvOf, jsonOf: jsonOf, pretty: pretty,
+    readAnswer: readAnswer, compareNumbers: compareNumbers };
 
   if (hostedApart) {
     showSignIn('', false);

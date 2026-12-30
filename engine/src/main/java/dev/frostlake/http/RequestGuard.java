@@ -39,7 +39,9 @@ import java.util.Set;
  *       in {@code http.cors.allowedOrigins}, none by default, and answered {@code 403} otherwise. A request
  *       without the header is no page's: a driver, a command line. Where the server serves its own page
  *       ({@code http.ui.enabled}), the origin that page was loaded from - the scheme, host and port the request
- *       itself is sent to - is served too.</li>
+ *       itself is sent to - is served too, under a name nobody can point elsewhere: {@code localhost}, the
+ *       configured {@code http.host} or an IP address. Under any other name the page's origin has to be listed:
+ *       whoever owns a name can point it at this server after a page was loaded from it.</li>
  *   <li><b>Content-Type</b> — a body sent to a SQL endpoint has to be declared {@code application/json}, else
  *       {@code 415}: a form and a plain text are the bodies a page of another site may send unasked.</li>
  * </ul>
@@ -132,15 +134,44 @@ final class RequestGuard {
 
     /**
      * Whether an origin is the one the request itself is sent to: the page that sends it was loaded from this
-     * server under the same host and port, over either scheme.
+     * server under the same host and port, over either scheme, and the host is one only this server answers to.
      */
-    private static boolean isOwnOrigin(final String origin, final String host) {
+    private boolean isOwnOrigin(final String origin, final String host) {
         if (host == null || host.trim().isEmpty()) {
+            return false;
+        }
+        final String name = hostName(host);
+        if (!hostNames.contains(name) && !isAddress(name)) {
             return false;
         }
         final String named = normalOrigin(origin);
         final String own = host.trim().toLowerCase(Locale.ROOT);
         return named.equals("http://" + own) || named.equals("https://" + own);
+    }
+
+    /** Whether a host name is an IP address: four numbers of at most 255 each, or an IPv6 literal in its brackets. */
+    private static boolean isAddress(final String name) {
+        if (name.startsWith("[")) {
+            return name.endsWith("]") && name.indexOf(':') > 0;
+        }
+        final String[] parts = name.split("\\.", -1);
+        if (parts.length != 4) {
+            return false;
+        }
+        for (final String part : parts) {
+            if (part.isEmpty() || part.length() > 3) {
+                return false;
+            }
+            for (int i = 0; i < part.length(); i++) {
+                if (part.charAt(i) < '0' || part.charAt(i) > '9') {
+                    return false;
+                }
+            }
+            if (Integer.parseInt(part) > 255) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /** Whether the request carries a body: one of a declared length above zero, or a chunked one. */

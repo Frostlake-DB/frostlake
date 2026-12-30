@@ -16,13 +16,16 @@ Then open `http://localhost:<port>/ui/`. With the property set the server
 
 - serves the page's three files under `/ui/` (and nothing else from the jar), and
 - answers the requests the page sends from the server's **own origin** - the scheme, host and port the page was
-  loaded from. Every other origin is still refused unless `http.cors.allowedOrigins` lists it
-  ([Browser pages (CORS)](http-api.md#browser-pages-cors)).
+  loaded from - under `localhost`, an IP address or the configured `http.host`. Every other origin is still refused
+  unless `http.cors.allowedOrigins` lists it ([Browser pages (CORS)](http-api.md#browser-pages-cors)).
 
 A server bound to the loopback interface (the default) is reached by a browser on the same machine only. To use
 the page from another machine, bind the server to an address that machine reaches (`http.host`), turn on
 `http.authentication=password`, and serve HTTPS (`http.tls.port`): the page then asks for a user and a password and
-its sessions run as that user.
+its sessions run as that user. Opened under a host name that is not `http.host`, the page's origin has to be listed:
+`http.cors.allowedOrigins=https://warehouse.example:18443`. A name is not taken on trust, because whoever owns one can
+point it at the server and send statements from a page of their own; the same holds behind a proxy or a container's
+published port with a name of its own.
 
 The page can also be opened apart from the server - from a file, or from another site - by adding
 `?server=http://host:port` to its address; the server then has to list that page's origin in
@@ -31,7 +34,8 @@ The page can also be opened apart from the server - from a file, or from another
 ## What it does
 
 **Connect.** The page opens two sessions: one its worksheets run in, and one it browses with, so looking at the
-object tree or the history never moves a worksheet's `LAST_QUERY_ID()` or its transaction. Both are released when
+object tree or the history never moves a worksheet's `LAST_QUERY_ID()` or its transaction, and nor do the page's own
+buttons (*Resume*, *Undrop*). Both are released when
 the page is closed or on *Sign out*. A session the server no longer holds (idle timeout, restart) is reported, with
 a *Reconnect* that opens new ones.
 
@@ -52,23 +56,28 @@ databases, schemas and tables (`SHOW ... HISTORY`) with an *Undrop*. Opening an 
 The arrow beside a name inserts it, fully qualified, into the worksheet.
 
 **Worksheets.** Several, as tabs; kept in the browser's local storage, and renamed (double-click the tab),
-duplicated, deleted, imported from and exported to `.sql` files.
+duplicated, deleted, imported from and exported to `.sql` files. Windows of one browser share them: each shows what
+another one stored, unless something is being typed there, and a worksheet stays what was typed last.
 
 | key | does |
 |---|---|
+| `Tab`, `Shift+Tab` | indent the selected lines, or move them back |
 | `Ctrl+Enter` | run the selection, or the statement the cursor is in |
 | `Ctrl+Shift+Enter` | run the whole worksheet |
 | `Ctrl+/` | comment or uncomment the selected lines |
 | `Ctrl+F` | find |
 
-Statements are sent one at a time, in order, and the first failure ends the run; a Snowflake Scripting block
-(`DECLARE ... BEGIN ... END;`) is sent whole. *Cancel* cancels the statement that is running. Each statement gets
-its own result tab with the row count, the time it took and its query id. A failure shows the server's message
-with its code and SQLSTATE, and marks the place in the editor where the message names one.
+Statements are sent one at a time, in order, and the first failure ends the run; a Snowflake Scripting block (`DECLARE
+... BEGIN ... END;`) is sent whole, as is a procedure, a task or an alert whose body is one. The worksheets share one
+session, so one of them runs at a time, and its *Cancel* cancels the statement that is running. A run whose connection
+is lost names the statement that got no answer, which may have run. Each statement gets its own result tab with the
+row count, the time it took and its query id. A failure shows the server's message with its code and SQLSTATE, and
+marks the place in the editor where the message names one.
 
 **Result grid.** Column names and types, `NULL` shown as such, a sticky header, sorting by a column, a filter
 over the rows fetched, copy of a cell (`Ctrl+C`), a row (click its number) or everything, and download as CSV or
-JSON. A VARIANT, OBJECT or ARRAY cell opens formatted. The grid draws 500 rows at a time; the server sends the
+JSON. A NUMBER is shown, sorted and exported with every digit the server sent. In the CSV an empty text is `""` and a
+NULL is nothing; in the JSON a column name that comes again is numbered (`N_2`). A VARIANT, OBJECT or ARRAY cell opens formatted. The grid draws 500 rows at a time; the server sends the
 whole result, so put a `LIMIT` on a query that answers more than a browser should hold.
 
 **History.** The account's statements, newest first (`QUERY_HISTORY`): text, status, time, duration, rows, user,

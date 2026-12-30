@@ -306,6 +306,14 @@ it is held to the read-only rule, whatever the request itself says (see *Read-on
 It answers `{"success": true, "sessionId": "…", "newSession": true, …}`. When the database or schema selects
 nothing, it answers `{"success": false, "errorMessage": "…", "sessionId": null}` and leaves no session behind.
 
+### `GET /api/sessions/{id}`
+
+Tells where the session stands: `{"success": true, "sessionId": "…", "role": "…", "warehouse": "…", "namespace":
+{"database": "…", "schema": "…", "user": "…"}}`, a name null where the session has none; or 404
+`{"success": false, …}` when the id names no live session. No statement runs in the session, so `LAST_QUERY_ID()` still
+names the client's own. The database and schema are the ones the session keeps, as in every answer's `namespace`;
+`CURRENT_DATABASE()` is NULL where the role does not see them.
+
 ### `DELETE /api/sessions/{id}`
 
 Releases a session, rolling back a transaction it left open: 200 `{"success": true, …}`, or 404
@@ -853,7 +861,7 @@ reaches. So before any handler runs, a request is refused for the three things o
 | check | refused as | rule |
 |---|---|---|
 | `Host` | `421` | A server bound to the loopback interface (the default, `http.host=localhost`) answers to `localhost`, `127.0.0.1`, `[::1]` and the configured `http.host`, with any port. Another name is one pointed at the machine from outside. A server bound to any other address checks no name. |
-| `Origin` | `403` | A request that names an origin — every request a page sends across origins, and every `POST` — is served only for an origin listed in `http.cors.allowedOrigins`, or, where the server serves its own page (`http.ui.enabled`, see [web-ui.md](web-ui.md)), for the origin the request itself is sent to. A request without the header is no page's: a driver, `curl`. |
+| `Origin` | `403` | A request that names an origin — every request a page sends across origins, and every `POST` — is served only for an origin listed in `http.cors.allowedOrigins`, or, where the server serves its own page (`http.ui.enabled`, see [web-ui.md](web-ui.md)), for the origin the request itself is sent to, where that is `localhost`, an IP address or the configured `http.host`. A request without the header is no page's: a driver, `curl`. |
 | `Content-Type` | `415` | A body sent to `/api/execute`, `/api/sessions` or `/api/replication` has to be declared `application/json` (parameters such as `; charset=utf-8` allowed). |
 
 A body is read at most to `http.maxRequestBytes` bytes (256 MiB by default; 0 sets no bound), as sent and, for a

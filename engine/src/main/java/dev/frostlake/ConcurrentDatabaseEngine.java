@@ -825,6 +825,25 @@ public class ConcurrentDatabaseEngine {
     }
 
     /**
+     * A session's current warehouse: its own once a statement of it has run, else the one its first statement starts
+     * from.
+     *
+     * @param session the session
+     * @return the warehouse's name, or null for none
+     */
+    public String sessionWarehouse(final SessionContext session) {
+        if (session.isWarehouseSettled()) {
+            return session.getCurrentWarehouse();
+        }
+        engine.getSecurityManager().getSessionContext().bindSettings(session.getSettings());
+        try {
+            return engine.getCatalog().sessionStartWarehouse();
+        } finally {
+            engine.getSecurityManager().getSessionContext().unbindSettings();
+        }
+    }
+
+    /**
      * A session parameter's value - the session's own, its user's or the account's, the zone this engine's account
      * sets among them (see {@link AccountParameters}) - read from the session's own settings, as SHOW PARAMETERS reads
      * it.
