@@ -212,6 +212,32 @@ public class TableStorage implements RowsLocked {
         }
     }
 
+    /**
+     * Goes on from the history of the storage this one replaces under the same table: a refresh of a secondary
+     * database puts the table's rows in a storage of their own. The lists of the rows both hold are shared, as they
+     * are between two snapshots of one storage.
+     *
+     * @param before   the storage replaced
+     * @param versions its snapshots, oldest first, their rows in this table's columns
+     */
+    public void continueHistory(final TableStorage before, final List<TableSnapshot> versions) {
+        restoreHistory(before.createdMillis, before.createdSequence, before.historyEvicted, versions);
+        final TableSnapshot last = versions.get(versions.size() - 1);
+        if (!(last.rows instanceof ChunkedList) || !(last.rowIds instanceof ChunkedIds)) {
+            return;
+        }
+        @SuppressWarnings("unchecked")
+        final ChunkedList<Row> lastRows = (ChunkedList<Row>) last.rows;
+        rowsState();
+        synchronized (rows) {
+            synchronized (rowIds) {
+                lastTakenRows = ChunkedList.sharing(lastTakenRows, lastRows);
+                lastTakenIds = ChunkedIds.sharing(lastTakenIds, (ChunkedIds) last.rowIds);
+                lastSnapshotRows = lastRows;
+            }
+        }
+    }
+
     /** The earliest instant the table's next snapshot may carry: its creation's, or the last snapshot's. */
     long earliestSnapshotMillis() {
         synchronized (snapshots) {

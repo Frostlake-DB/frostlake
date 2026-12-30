@@ -346,4 +346,35 @@ public class RowLimitWordLinesTest extends MeasuredCellsTestSupport {
             "REFUSED SQL compilation error: | syntax error line 1 at position 21 unexpected ''x''.",
             "SELECT 1; SELECT TOP 'x' a FROM t");
     }
+
+    @Test
+    public void aReservedWordAsATablesNameIsRefusedBeforeARowLimit() {
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 16 unexpected 'BY'. | syntax error "
+                + "line 1 at position 25 unexpected '1'.",
+            "SELECT * FROM a.BY LIMIT 1");
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 18 unexpected 'ALL'. | syntax error "
+                + "line 1 at position 28 unexpected '1'. | syntax error line 1 at position 37 unexpected '2'.",
+            "SELECT * FROM a.b.ALL LIMIT 1 OFFSET 2");
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 31 unexpected 'BY'. | syntax error "
+                + "line 1 at position 40 unexpected '1'.",
+            "SELECT a FROM (SELECT 1 FROM b.BY LIMIT 1)");
+    }
+
+    @Test
+    public void aRowLimitWordAfterADotIsANamesPart() {
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected '1'.",
+            "SELECT * FROM a.LIMIT 1");
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 22 unexpected '('.",
+            "SELECT * FROM a.LIMIT (1)");
+        // The table has no alias yet, so the clause's word may be one.
+        assertAnswer(
+            "REFUSED SQL compilation error: | syntax error line 1 at position 28 unexpected '-'. | syntax error "
+                + "line 1 at position 28 unexpected '-'.",
+            "SELECT * FROM a.LIMIT LIMIT -1");
+    }
 }

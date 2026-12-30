@@ -52,6 +52,11 @@ public final class BuiltReplica {
         return storages.get(key);
     }
 
+    /** The content, under the secondary database's name. */
+    public Database content() {
+        return content;
+    }
+
     /** How many tables the content holds. */
     public int tableCount() {
         return storages.size();

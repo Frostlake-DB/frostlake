@@ -91,7 +91,7 @@ final class RowLimitWordLines {
             return bracketLines(sql, spoken, bracketed);
         }
         final int end = spoken.size() - 1;
-        if (isRowLimitWord(spoken.get(at)) && at + 1 == end) {
+        if (isRowLimitWord(spoken, at) && at + 1 == end) {
             // The clause's value is missing where the input ends.
             return lines.size() != 1 || mayBeAlias(sql, spoken, at) ? lines : told(spoken.get(end));
         }
@@ -100,10 +100,10 @@ final class RowLimitWordLines {
         while (word > 0 && spoken.get(word).getType() == FrostlakeLexer.LPAREN && at - word <= 2) {
             word--;
         }
-        if (spoken.get(at).getType() == FrostlakeLexer.LPAREN && isRowLimitWord(spoken.get(at - 1))) {
+        if (spoken.get(at).getType() == FrostlakeLexer.LPAREN && isRowLimitWord(spoken, at - 1)) {
             word = at - 1;
         }
-        if (!isRowLimitWord(spoken.get(word)) || !mayBeAlias(sql, spoken, word)) {
+        if (!isRowLimitWord(spoken, word) || !mayBeAlias(sql, spoken, word)) {
             return lines;
         }
         final Token after = spoken.get(word + 1);
@@ -167,7 +167,7 @@ final class RowLimitWordLines {
             }
         }
         for (int i = 1; i + 1 < spoken.size(); i++) {
-            if (spoken.get(i).getType() != FrostlakeLexer.LPAREN && isRowLimitWord(spoken.get(i - 1))
+            if (spoken.get(i).getType() != FrostlakeLexer.LPAREN && isRowLimitWord(spoken, i - 1)
                     && SyntaxErrorListener.sentence(spoken.get(i)).equals(firstLine)) {
                 final List<String> told = new ArrayList<>();
                 told.add(firstLine);
@@ -211,7 +211,7 @@ final class RowLimitWordLines {
      */
     private static int bracketedWord(final String sql, final List<Token> spoken, final int at) {
         for (int word = at - 1; word >= 0 && spoken.get(word).getType() != FrostlakeLexer.SEMI; word--) {
-            if (isRowLimitWord(spoken.get(word)) && word + 2 < spoken.size()
+            if (isRowLimitWord(spoken, word) && word + 2 < spoken.size()
                     && spoken.get(word + 1).getType() == FrostlakeLexer.LPAREN) {
                 final Token inside = spoken.get(word + 2);
                 if (WORDS.contains(inside.getType()) || inside.getType() == FrostlakeLexer.QUOTED_IDENTIFIER
@@ -283,6 +283,10 @@ final class RowLimitWordLines {
                 repaired.setCharAt(i, ' ');
             }
         }
+        if (sql.contentEquals(repaired)) {
+            // The value was a count already: reading on would read this very text again.
+            return new ArrayList<>();
+        }
         return new ArrayList<>(SyntaxErrorListener.linesReportedFor(repaired.toString(), true));
     }
 
@@ -292,9 +296,11 @@ final class RowLimitWordLines {
         return lines;
     }
 
-    private static boolean isRowLimitWord(final Token token) {
-        return token.getType() == FrostlakeLexer.LIMIT || token.getType() == FrostlakeLexer.OFFSET
-            || token.getType() == FrostlakeLexer.FETCH;
+    /** Whether a token is one of the words; after a dot it is a name's part, and neither an alias nor a clause. */
+    private static boolean isRowLimitWord(final List<Token> spoken, final int at) {
+        final int type = spoken.get(at).getType();
+        return (type == FrostlakeLexer.LIMIT || type == FrostlakeLexer.OFFSET || type == FrostlakeLexer.FETCH)
+            && (at == 0 || spoken.get(at - 1).getType() != FrostlakeLexer.DOT);
     }
 
     /** Whether the statement reads whole when it ends at the word: the word is then the alias of what stands before it. */

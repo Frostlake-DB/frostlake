@@ -123,6 +123,8 @@ final class DatabaseCopyApplier {
                 final CopiedTable rows = copy.table(schema.getName(), table.getName());
                 if (rows != null) {
                     storage.adopt(rows.rows(), rows.ids());
+                    // The lists the table's first version takes, made here where nothing is held.
+                    storage.rowsState();
                     if (rows.isShared()) {
                         built.rowsShared += rows.rows().size();
                     } else {

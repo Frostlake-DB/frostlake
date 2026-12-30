@@ -199,6 +199,27 @@ public class ReplicationOverHttpTest {
         assertEquals("", secondary.say("SHOW VIEWS LIKE 'SMALL' IN SCHEMA sales_r.public"));
     }
 
+    @ParameterizedTest
+    @ValueSource(booleans = {false, true})
+    public void aStreamOverATableSentAgainFindsTheRowsThatChangedAlone(final boolean parallelWrites)
+            throws IOException {
+        serve(parallelWrites, "none", "CREATE DATABASE sales", "USE SCHEMA sales.public",
+            "CREATE TABLE t (id INT, f FLOAT, d DECFLOAT, b BINARY, u UUID, z TIMESTAMP_TZ, v VARIANT, o OBJECT, "
+                + "a ARRAY, s ARRAY(NUMBER(10, 0)), e VECTOR(FLOAT, 3), m INTERVAL YEAR TO MONTH)",
+            "INSERT INTO t SELECT SEQ4(), 0.1::FLOAT, 1.25::DECFLOAT, TO_BINARY('00FF', 'HEX'), "
+                + "'6ba7b810-9dad-11d1-80b4-00c04fd430c8'::UUID, '2024-07-01 10:00:00 +05:30'::TIMESTAMP_TZ, "
+                + "PARSE_JSON('{\"a\": [1, 2.50, null]}'), OBJECT_CONSTRUCT('d', '2024-01-02'::DATE), "
+                + "ARRAY_CONSTRUCT(1, 'two', NULL), [1, 2]::ARRAY(NUMBER(10, 0)), [1.5, -2, 0]::VECTOR(FLOAT, 3), "
+                + "INTERVAL '1-2' YEAR TO MONTH FROM TABLE(GENERATOR(ROWCOUNT => 5))", ENABLE);
+        ask(parallelWrites, url(), null, null);
+        secondary.run(REPLICA, REFRESH, "CREATE DATABASE loc", "CREATE VIEW loc.public.w AS SELECT * FROM"
+            + " sales_r.public.t", "CREATE STREAM loc.public.st ON VIEW loc.public.w");
+        onPrimary("UPDATE sales.public.t SET f = 0.2 WHERE id = 1", "INSERT INTO sales.public.t (id) VALUES (9)");
+        assertEquals(DONE, secondary.say(REFRESH));
+        assertEquals("1|0.1|DELETE ;; 1|0.2|INSERT ;; 9|null|INSERT",
+            secondary.say("SELECT id, f, METADATA$ACTION FROM loc.public.st ORDER BY id, METADATA$ACTION"));
+    }
+
     private void assertSent(final long sent, final long kept) {
         assertEquals(DONE, secondary.say(REFRESH));
         assertEquals(sent + " sent, " + kept + " kept", secondary.refreshed("SALES_R").rowsCopied() + " sent, "

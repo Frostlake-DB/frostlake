@@ -284,18 +284,30 @@ public class StorageEngine {
         if (dirty.isEmpty()) {
             return;
         }
+        snapshotTogether(dirty);
+        dirty.clear();
+    }
+
+    /**
+     * Takes one time-travel snapshot of each of some tables, all at one place in the order of snapshots.
+     *
+     * @param written the tables, as the commit or the refresh that wrote them left them
+     */
+    public void snapshotTogether(final Collection<TableStorage> written) {
+        if (!timeTravelEnabled || written.isEmpty()) {
+            return;
+        }
         // One place and one instant for all of them, drawn once every table stands as the commit left it: with a
         // number for each, a statement of another session that ended between two of them would be a point holding
         // half of the commit.
         long instant = StatementClock.commitInstant().toEpochMilli();
-        for (final TableStorage table : dirty) {
+        for (final TableStorage table : written) {
             instant = Math.max(instant, table.earliestSnapshotMillis());
         }
         final long sequence = SnapshotSequence.next();
-        for (final TableStorage table : dirty) {
+        for (final TableStorage table : written) {
             table.takeSnapshot(sequence, instant);
         }
-        dirty.clear();
     }
 
     public void createTable(final String qualifiedName, final Table tableMetadata) {

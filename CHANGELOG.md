@@ -25,9 +25,16 @@ for exactly that reason.
 
 ### Fixed
 
+- **A stream over a secondary database's table reads on after a refresh.** A stream on a view of such a table was refused
+  after the next `ALTER DATABASE … REFRESH` with `Change tracking is not enabled or has been missing for the time range
+  requested`, whether or not a row had changed; where the primary tracked the table's changes itself, the stream was
+  read but missed the rows the refresh brought. The table keeps its change tracking and its versions over a refresh now,
+  and the rows a refresh changed are the stream's changes. A stream that is refused already has to be made again.
 - **A write that consumes a stream runs on an account that holds a secondary database.** `INSERT … SELECT` from a
   stream, a `MERGE` or a `CREATE TABLE … AS SELECT` reading one, and `TABLE(GETNEXTVAL(…))` on a sequence, were refused
   as `… does not exist or not authorized`, naming a schema of the secondary database, though neither was in it.
+- **A reserved word as a table's name before a `LIMIT` is a syntax error again.** `SELECT * FROM db.public.ALL LIMIT 1`
+  and `SELECT * FROM a.LIMIT 1` worked for seconds and ended in an internal error, HTTP 500 on the server.
 - **The Workbench shows, sorts and exports numbers with every digit.** `12345678901234567890` read
   `12345678901234567000` and `1.10` read `1.1`, in the grid, the copies, the CSV and the JSON. An empty text is `""`
   in the CSV, where a NULL is nothing.

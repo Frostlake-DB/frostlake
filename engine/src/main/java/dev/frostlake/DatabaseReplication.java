@@ -54,6 +54,7 @@ import java.io.IOException;
 import java.lang.ref.WeakReference;
 import java.nio.file.Path;
 import java.util.HashMap;
+import java.util.IdentityHashMap;
 import java.util.LinkedHashSet;
 import java.util.Map;
 import java.util.Objects;
@@ -268,6 +269,9 @@ final class DatabaseReplication {
             ? EngineAside.ofStatement() : null;
         final ReplicaRefreshFiles files = engine.replays() ? null : engine.replicaFiles();
         final ReplicaIdentities base = files == null ? null : loggedOver(databaseName, standing, copy);
+        // What the refresh changes of the tracked tables is told beside the engine where the tables can be noted under
+        // the statement's hold, and under the hold that puts the content in place otherwise.
+        final RefreshedTables noted = holds ? new RefreshedTables(standing, engine.getStorageEngine()) : null;
         final long buildFrom = System.nanoTime();
         final BuiltReplica built;
         Path written = null;
@@ -279,6 +283,9 @@ final class DatabaseReplication {
         try {
             built = persistence.buildReplica(copy, databaseName, catalog, engine.getStorageEngine(), remembered,
                 owner);
+            if (noted != null) {
+                noted.compare(built, sameRows(databaseName, standing, copy, built));
+            }
             if (files != null) {
                 written = files.write(copy, built.identities(), base == null ? null : base.places);
             }
@@ -295,7 +302,7 @@ final class DatabaseReplication {
             }
         }
         final long builtNanos = System.nanoTime() - buildFrom;
-        long heldNanos = putAlone(databaseName, standing, copy, built, files, written, base);
+        long heldNanos = putAlone(databaseName, standing, copy, built, noted, files, written, base);
         if (heldNanos < 0) {
             // Another session's refresh replaced the rows the file names, so all of them are written.
             files.discard(written);
@@ -313,7 +320,7 @@ final class DatabaseReplication {
                     aside.reacquire();
                 }
             }
-            heldNanos = putAlone(databaseName, standing, copy, built, files, written, null);
+            heldNanos = putAlone(databaseName, standing, copy, built, noted, files, written, null);
         }
         final ReplicaRefreshListener told = listener;
         if (told != null) {
@@ -361,6 +368,25 @@ final class DatabaseReplication {
         lacking.remove(databaseName);
     }
 
+    /** For each storage a refresh brings whose rows the database holds already, the storage that holds them. */
+    private Map<TableStorage, TableStorage> sameRows(final String databaseName, final Database standing,
+                                                     final DatabaseCopy copy, final BuiltReplica built) {
+        final Map<TableStorage, TableStorage> same = new IdentityHashMap<TableStorage, TableStorage>();
+        final ReplicaIdentities inPlace = identities.get(databaseName);
+        if (inPlace == null || inPlace.database != standing || !inPlace.sourceRun.equals(copy.sourceRun())) {
+            return same;
+        }
+        for (final CopiedTable table : copy.tables()) {
+            final WeakReference<TableStorage> kept = inPlace.storages.get(Long.valueOf(table.writeMark()));
+            final TableStorage brought = built.storageOf(QualifiedName.key(databaseName, table.schema(),
+                table.table()));
+            if (kept != null && kept.get() != null && brought != null) {
+                same.put(brought, kept.get());
+            }
+        }
+        return same;
+    }
+
     /** What the database holds of the copy already, or null where a restart might not find it held. */
     private ReplicaIdentities loggedOver(final String databaseName, final Database standing,
                                          final DatabaseCopy copy) {
@@ -394,14 +420,14 @@ final class DatabaseReplication {
      *         leaves out are not in place any more
      */
     private long putAlone(final String databaseName, final Database standing, final DatabaseCopy copy,
-                          final BuiltReplica built, final ReplicaRefreshFiles files, final Path written,
-                          final ReplicaIdentities base) {
+                          final BuiltReplica built, final RefreshedTables noted, final ReplicaRefreshFiles files,
+                          final Path written, final ReplicaIdentities base) {
         final ExclusiveEngineLock alone = engine.heldByCurrentThread() || engine.replays() ? null
             : engine.holdAlone();
         try {
             synchronized (engine) {
                 final long from = System.nanoTime();
-                return put(databaseName, standing, copy, built, files, written, base)
+                return put(databaseName, standing, copy, built, noted, files, written, base)
                     ? System.nanoTime() - from : -1;
             }
         } catch (final RuntimeException refused) {
@@ -478,8 +504,8 @@ final class DatabaseReplication {
      * @return whether the refresh is done; false where the rows its file leaves out are not in place any more
      */
     private boolean put(final String databaseName, final Database standing, final DatabaseCopy copy,
-                        final BuiltReplica built, final ReplicaRefreshFiles files, final Path written,
-                        final ReplicaIdentities base) {
+                        final BuiltReplica built, final RefreshedTables noted, final ReplicaRefreshFiles files,
+                        final Path written, final ReplicaIdentities base) {
         final Catalog catalog = engine.getCatalog();
         final Database replica = catalog.findDatabase(databaseName);
         if (replica == null) {
@@ -515,8 +541,16 @@ final class DatabaseReplication {
                     + unlogged.getMessage(), unlogged);
             }
         }
+        RefreshedTables tables = new RefreshedTables(replica, engine.getStorageEngine());
+        if (noted != null && noted.foundWhat(tables)) {
+            tables = noted;
+        } else {
+            tables.compare(built, sameRows(databaseName, replica, copy, built));
+        }
+        tables.findReaders(catalog);
         final Set<String> before = namesIn(replica);
         engine.persistence().swapReplica(replica, built, engine.getStorageEngine());
+        tables.goOn(built);
         // What the database held and holds no more is gone, and so is what was granted on it: an object that
         // comes by the name later is another one.
         before.removeAll(namesIn(replica));

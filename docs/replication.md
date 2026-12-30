@@ -222,7 +222,10 @@ the secondary after the next.
 - A table of the secondary is a table of its own account - its identity there is not the primary's, and stays the
   same from refresh to refresh and over a restart while the primary's table is the same table.
 - Time travel on a secondary table reaches back to its last refresh: the primary's history does not arrive, and a
-  refresh gives the table one version.
+  refresh gives the table one version. A table whose changes are tracked - on the primary, or because a stream of the
+  secondary's account reads it over a view - keeps the versions of the refreshes before it as well.
+- A stream of another database of the secondary's account, on a view over a secondary table, reads on over a refresh:
+  the rows the refresh changed are its changes, an updated row an update.
 - A view or a routine may name another database: it arrives, and fails on the secondary until that database is
   there too. Any other reference that leaves the database refuses the refresh - `Dangling references in the
   snapshot. Correct the errors before refreshing again. The following references are missing (referred entity <-
